@@ -44,6 +44,23 @@ func stripToolCallTextTail(text string, tails []string) (stripped string, ok boo
 	return trimmed, true
 }
 
+// replaceJSONText sets the JSON string at path in body to text, when the
+// value found there is the string old. Otherwise the text cannot be
+// rewritten: ok is false and body is returned as it came. The check catches
+// a body whose path leads to a value other than the one decoded, such as the
+// first of two duplicate keys.
+func replaceJSONText(body []byte, path, old, text string) (edited []byte, ok bool) {
+	current := ojson.GetBytes(body, path)
+	if current.Type != ojson.String || current.String() != old {
+		return body, false
+	}
+	edited, err := ojson.SetBytes(body, path, text)
+	if err != nil {
+		return body, false
+	}
+	return edited, true
+}
+
 // toolCallTailRun describes text made of whole copies of one literal, with
 // only white space between and after them, then possibly the start of
 // another copy.
