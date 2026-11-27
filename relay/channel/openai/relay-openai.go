@@ -370,6 +370,26 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 
 	applyUsagePostProcessing(info, &simpleResponse.Usage, responseBody)
 
+	// After usage, which counts the upstream's text, and before any conversion.
+	if tails := info.ChannelOtherSettings.ToolCallTextTails(info.UpstreamModelName); len(tails) > 0 {
+		for i := range simpleResponse.Choices {
+			message := &simpleResponse.Choices[i].Message
+			text, isText := message.Content.(string)
+			if !isText || len(message.ParseToolCalls()) == 0 {
+				continue
+			}
+			stripped, ok := stripToolCallTextTail(text, tails)
+			if !ok {
+				continue
+			}
+			message.SetStringContent(stripped)
+			responseBody, err = ojson.SetBytes(responseBody, fmt.Sprintf("choices.%d.message.content", i), stripped)
+			if err != nil {
+				return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
+			}
+		}
+	}
+
 	switch info.RelayFormat {
 	case types.RelayFormatOpenAI:
 		if usageModified {
