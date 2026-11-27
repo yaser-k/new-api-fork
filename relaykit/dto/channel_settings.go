@@ -128,6 +128,7 @@ type ChannelOtherSettings struct {
 	DisableStore                          bool                  `json:"disable_store,omitempty"`              // 是否禁用 store 透传（默认允许透传，禁用后可能导致 Codex 无法使用）
 	AllowIncludeObfuscation               bool                  `json:"allow_include_obfuscation,omitempty"`  // 是否允许 stream_options.include_obfuscation 透传（默认过滤以避免关闭流混淆保护）
 	ResponseDropFields                    []string              `json:"response_drop_fields,omitempty"`       // JSON paths removed from Claude-format answers forwarded as they came
+	ToolCallTextTailStrip                 map[string][]string   `json:"tool_call_text_tail_strip,omitempty"`  // per upstream model, literals removed from the end of an answer's text when a tool call follows
 	DisableTaskPollingSleep               bool                  `json:"disable_task_polling_sleep,omitempty"` // 是否跳过异步任务轮询间隔
 	AwsKeyType                            AwsKeyType            `json:"aws_key_type,omitempty"`
 	AwsApiType                            AwsApiType            `json:"aws_api_type,omitempty"`
@@ -156,6 +157,22 @@ func (s *ChannelOtherSettings) IsOpenRouterEnterprise() bool {
 		return false
 	}
 	return *s.OpenRouterEnterprise
+}
+
+// ToolCallTextTails returns the literals that tool_call_text_tail_strip names
+// for an upstream model, without empty ones. Nil means that the model's
+// answers are forwarded unchanged.
+func (s *ChannelOtherSettings) ToolCallTextTails(upstreamModel string) []string {
+	if s == nil {
+		return nil
+	}
+	var tails []string
+	for _, tail := range s.ToolCallTextTailStrip[upstreamModel] {
+		if tail != "" {
+			tails = append(tails, tail)
+		}
+	}
+	return tails
 }
 
 // ValidateToolLossPolicy validates the channel-level request-phase tool-loss
