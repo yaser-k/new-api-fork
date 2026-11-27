@@ -105,6 +105,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 
 	accumulator := service.NewResponsesUsageAccumulator(info)
 	var channelFailure *types.NewAPIError
+	tailFilter := newResponsesToolCallTailFilter(responsesToolCallTextTails(info))
 
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 
@@ -122,15 +123,34 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		if channelFailure == nil {
 			channelFailure = service.ResponsesChannelFailure(&streamResponse)
 		}
-		if err := helper.ResponseChunkData(c, streamResponse, data); err != nil {
-			sr.Stop(err)
-			return
+		if tailFilter == nil {
+			if err := helper.ResponseChunkData(c, streamResponse, data); err != nil {
+				sr.Stop(err)
+				return
+			}
+		} else {
+			for _, event := range tailFilter.Events(&streamResponse, data) {
+				if err := helper.ResponseChunkData(c, dto.ResponsesStreamResponse{Type: event.Type}, event.Data); err != nil {
+					sr.Stop(err)
+					return
+				}
+			}
 		}
 		if (streamResponse.Type == "response.completed" || streamResponse.Type == "response.done") &&
 			streamResponse.Response != nil && info.StreamStatus.ResponseOutcome() == string(relaycommon.ResponseOutcomeCompleted) {
 			sr.Done()
 		}
 	})
+
+	// Events still held when the upstream ended, failed or was cut go out as
+	// they came.
+	if tailFilter != nil {
+		for _, event := range tailFilter.Release() {
+			if err := helper.ResponseChunkData(c, dto.ResponsesStreamResponse{Type: event.Type}, event.Data); err != nil {
+				break
+			}
+		}
+	}
 
 	common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, info.StreamStatus)
 	info.StreamStatus.RequireTerminal()
