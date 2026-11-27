@@ -38,8 +38,37 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	info.ObserveResponseModel(responsesResponse.Model)
 	responseBody = rewriteSGLangResponsesCreatedAt(info, responseBody, "created_at", responsesResponse.CreatedAt)
 
+	// The client's copy loses the tool call text tail of a message that a
+	// function call follows; usage and vendor tool counts read the upstream's
+	// body. A text that cannot be rewritten leaves the body as it came.
+	clientBody := responseBody
+	if tails := responsesToolCallTextTails(info); len(tails) > 0 {
+		edited, rewritten := responseBody, true
+		output := responsesResponse.Output
+		for i := 0; rewritten && i+1 < len(output); i++ {
+			if output[i].Type != "message" || output[i+1].Type != dto.BuildInCallFunctionCall {
+				continue
+			}
+			for j, part := range output[i].Content {
+				if part.Type != "output_text" {
+					continue
+				}
+				text, ok := stripToolCallTextTail(part.Text, tails)
+				if !ok {
+					continue
+				}
+				if edited, rewritten = replaceJSONText(edited, fmt.Sprintf("output.%d.content.%d.text", i, j), part.Text, text); !rewritten {
+					break
+				}
+			}
+		}
+		if rewritten {
+			clientBody = edited
+		}
+	}
+
 	// 写入新的 response body
-	service.IOCopyBytesGracefully(c, resp, responseBody)
+	service.IOCopyBytesGracefully(c, resp, clientBody)
 
 	// compute usage
 	usage := &dto.Usage{}
@@ -110,6 +139,15 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		info.ChannelStreamFailure = channelFailure
 	}
 	return accumulator.Finish(), nil
+}
+
+// responsesToolCallTextTails returns the channel's tool_call_text_tail_strip
+// literals for the upstream model of a Responses request.
+func responsesToolCallTextTails(info *relaycommon.RelayInfo) []string {
+	if !info.HasChannelMeta() {
+		return nil
+	}
+	return info.ChannelOtherSettings.ToolCallTextTails(info.UpstreamModelName)
 }
 
 func rewriteSGLangResponsesCreatedAt(info *relaycommon.RelayInfo, payload []byte, path string, createdAt dto.IntValue) []byte {
