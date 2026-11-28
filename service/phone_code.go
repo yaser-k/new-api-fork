@@ -127,6 +127,8 @@ func SendPhoneCode(ctx context.Context, purpose string, phone string, client Pho
 	}
 	code, err := model.IssuePhoneCode(ctx, purpose, phone)
 	if err != nil {
+		// Nothing was sent, so the wait the reservation started is dropped.
+		model.VoidPhoneCode(ctx, purpose, phone, "")
 		return nil, err
 	}
 	message := PhoneCodeMessage{
