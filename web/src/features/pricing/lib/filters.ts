@@ -244,14 +244,15 @@ export function sortModels(
   }
 
   if (MODEL_ORDER_SORTS.has(sortBy)) {
-    // Models missing from the order follow it by name
+    // Models missing from the order follow it by name, followed by the
+    // retired models, which take no place in it
     const order = modelOrder?.[sortBy as keyof ModelOrder] ?? []
     const rank = new Map(order.map((name, index) => [name, index]))
-    sorted.sort(
-      (a, b) =>
-        (rank.get(a.model_name) ?? order.length) -
-          (rank.get(b.model_name) ?? order.length) || compareModelNames(a, b)
-    )
+    const position = (model: PricingModel) =>
+      model.retired
+        ? order.length + 1
+        : (rank.get(model.model_name) ?? order.length)
+    sorted.sort((a, b) => position(a) - position(b) || compareModelNames(a, b))
     return sorted
   }
 

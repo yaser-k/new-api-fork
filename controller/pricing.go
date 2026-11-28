@@ -178,7 +178,8 @@ func GetModelSquareUsage(c *gin.Context) {
 	for _, total := range totals {
 		usage[total.ModelName] = total
 	}
-	pricing := model.GetPricing()
+	// A retired model is not on the model square, so it has no place to order.
+	pricing := withoutRetiredPricing(model.GetPricing(), operation_setting.GetModelRetirementsCopy())
 	vendors := make(map[int]model.PricingVendor)
 	for _, vendor := range model.GetVendors() {
 		vendors[vendor.ID] = vendor

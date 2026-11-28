@@ -58,7 +58,22 @@ type pricingRetirementResponse struct {
 	Data []struct {
 		ModelName string `json:"model_name"`
 	} `json:"data"`
+	ModelOrder    map[string][]string   `json:"model_order"`
 	RetiredModels []pricingRetiredModel `json:"retired_models"`
+}
+
+// withManualModelSquareOrder pins the model square's recommended order and
+// leaves usage out of it.
+func withManualModelSquareOrder(t *testing.T, models ...string) {
+	t.Helper()
+	original := *operation_setting.GetModelSquareSetting()
+	originalDataExport := common.DataExportEnabled
+	t.Cleanup(func() {
+		*operation_setting.GetModelSquareSetting() = original
+		common.DataExportEnabled = originalDataExport
+	})
+	common.DataExportEnabled = false
+	*operation_setting.GetModelSquareSetting() = operation_setting.ModelSquareSetting{SortMode: "manual", SortMetric: "tokens", SortDays: 7, SortModels: models}
 }
 
 func setupPricingRetirementTest(t *testing.T) {
@@ -76,6 +91,7 @@ func setupPricingRetirementTest(t *testing.T) {
 
 func TestGetPricingListsRetiredModelsNewestFirst(t *testing.T) {
 	setupPricingRetirementTest(t)
+	withManualModelSquareOrder(t, "zz-priced-retired-model", "zz-live-model")
 	withRetiredModels(t, `{
 		"zz-old-model": {"retired_at": "2026-03-01", "successor": "zz-live-model"},
 		"zz-priced-retired-model": {"retired_at": "2026-09-30", "successor": "zz-live-model", "notice_url": "https://example.com/notice", "note": "Replaced"},
@@ -106,6 +122,7 @@ func TestGetPricingListsRetiredModelsNewestFirst(t *testing.T) {
 		}
 		assert.Contains(t, names, "zz-live-model")
 		assert.NotContains(t, names, "zz-priced-retired-model", "a retired model is shown as retired, not priced")
+		assert.Equal(t, []string{"zz-live-model"}, payload.ModelOrder["recommended"], "a retired model takes no place in the model square order")
 		assert.Equal(t, []pricingRetiredModel{
 			{ModelName: "zz-another-model", RetiredAt: "2026-09-30", Successor: "zz-live-model"},
 			{ModelName: "zz-priced-retired-model", RetiredAt: "2026-09-30", Successor: "zz-live-model", NoticeURL: "https://example.com/notice", Note: "Replaced"},
@@ -130,6 +147,14 @@ func TestGetPricingListsRetiredModelsNewestFirst(t *testing.T) {
 		assert.Equal(t, "", raw.RetiredModels[3]["successor"])
 	}
 	assert.Equal(t, 1, bytes.Count(logs.Bytes(), []byte(`retired model "zz-priced-retired-model" still has live pricing`)), logs.String())
+
+	// The admin's order preview offers only the models of the square.
+	preview := modelSquareData[[]modelSquareUsage](t, GetModelSquareUsage, "/api/models/square_usage?days=7", "")
+	previewNames := make([]string, 0, len(preview))
+	for _, row := range preview {
+		previewNames = append(previewNames, row.ModelName)
+	}
+	assert.Equal(t, []string{"zz-live-model"}, previewNames)
 }
 
 func TestGetPricingRetiredModelsWithShowAllGroups(t *testing.T) {

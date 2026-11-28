@@ -343,6 +343,45 @@ describe('retired model sorting', () => {
       ).toEqual(['example-model-v1', 'example-model-v0'])
     }
   })
+
+  it('puts retired models after every live model in the server-ordered sorts', () => {
+    const models = [...toRetiredEntries(retiredModels), ...liveModels]
+    const order = {
+      recommended: ['other-model', 'example-model-v1'],
+      requests: ['example-model-v1', 'other-model'],
+      tokens: [],
+    }
+    expect(
+      sortModels(models, SORT_OPTIONS.RECOMMENDED, order).map(
+        (model) => model.model_name
+      )
+    ).toEqual([
+      'other-model',
+      'example-model-v2',
+      'example-model-v0',
+      'example-model-v1',
+    ])
+    expect(
+      sortModels(models, SORT_OPTIONS.MOST_REQUESTS, order).map(
+        (model) => model.model_name
+      )
+    ).toEqual([
+      'other-model',
+      'example-model-v2',
+      'example-model-v0',
+      'example-model-v1',
+    ])
+    expect(
+      sortModels(models, SORT_OPTIONS.MOST_TOKENS, order).map(
+        (model) => model.model_name
+      )
+    ).toEqual([
+      'example-model-v2',
+      'other-model',
+      'example-model-v0',
+      'example-model-v1',
+    ])
+  })
 })
 
 describe('retired model page', () => {
