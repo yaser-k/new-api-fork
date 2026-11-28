@@ -30,7 +30,8 @@ import (
 // the pre-consumed hold, unless its category is one Anthropic bills; a
 // mid-stream refusal is billed as usual. Streamed and non-streamed responses
 // settle the same amount on the Anthropic and Bedrock paths, for Messages and
-// Chat Completions clients.
+// Chat Completions clients. Thinking tokens that the usage breaks out of
+// output_tokens are part of output_tokens and are billed once, inside it.
 func TestClaudeRefusalSettlement(t *testing.T) {
 	oldMode := gin.Mode()
 	gin.SetMode(gin.TestMode)
@@ -74,15 +75,21 @@ func TestClaudeRefusalSettlement(t *testing.T) {
 		}
 		return fmt.Sprintf(`{"type":"refusal","category":%q,"explanation":"declined"}`, category)
 	}
-	nonStreamBody := func(category, text string, outputTokens int) string {
+	outputUsage := func(outputTokens, thinkingTokens int) string {
+		if thinkingTokens == 0 {
+			return fmt.Sprintf(`"output_tokens":%d`, outputTokens)
+		}
+		return fmt.Sprintf(`"output_tokens":%d,"output_tokens_details":{"thinking_tokens":%d}`, outputTokens, thinkingTokens)
+	}
+	nonStreamBody := func(category, text string, outputTokens, thinkingTokens int) string {
 		content := `[]`
 		if text != "" {
 			content = fmt.Sprintf(`[{"type":"text","text":%q}]`, text)
 		}
-		return fmt.Sprintf(`{"id":"msg_1","type":"message","role":"assistant","model":"claude-fable-5","content":%s,"stop_reason":"refusal","stop_details":%s,"usage":{"input_tokens":412,"output_tokens":%d}}`,
-			content, stopDetails(category), outputTokens)
+		return fmt.Sprintf(`{"id":"msg_1","type":"message","role":"assistant","model":"claude-fable-5","content":%s,"stop_reason":"refusal","stop_details":%s,"usage":{"input_tokens":412,%s}}`,
+			content, stopDetails(category), outputUsage(outputTokens, thinkingTokens))
 	}
-	streamBody := func(category, text string, outputTokens int) string {
+	streamBody := func(category, text string, outputTokens, thinkingTokens int) string {
 		lines := []string{
 			`data: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-fable-5","content":[],"stop_reason":null,"usage":{"input_tokens":412,"output_tokens":1}}}`,
 		}
@@ -94,7 +101,7 @@ func TestClaudeRefusalSettlement(t *testing.T) {
 			)
 		}
 		lines = append(lines,
-			fmt.Sprintf(`data: {"type":"message_delta","delta":{"stop_reason":"refusal","stop_sequence":null,"stop_details":%s},"usage":{"output_tokens":%d}}`, stopDetails(category), outputTokens),
+			fmt.Sprintf(`data: {"type":"message_delta","delta":{"stop_reason":"refusal","stop_sequence":null,"stop_details":%s},"usage":{%s}}`, stopDetails(category), outputUsage(outputTokens, thinkingTokens)),
 			`data: {"type":"message_stop"}`,
 		)
 		return strings.Join(lines, "\n")
@@ -153,6 +160,7 @@ func TestClaudeRefusalSettlement(t *testing.T) {
 		name           string
 		category, text string
 		outputTokens   int
+		thinkingTokens int
 		waiverOff      bool
 		want           int
 		wantReason     string
@@ -163,6 +171,8 @@ func TestClaudeRefusalSettlement(t *testing.T) {
 		{name: "unknown category without stop_details", category: noDetails, want: 412},
 		{name: "mid-stream refusal", category: "cyber", text: "Sure, here", outputTokens: 5, want: 417},
 		{name: "waiver switched off", category: "cyber", waiverOff: true, want: 412},
+		{name: "thinking inside the output of a billed refusal", category: "bio", text: "No.", outputTokens: 300, thinkingTokens: 120, want: 712},
+		{name: "thinking inside the output of a mid-stream refusal", category: "cyber", text: "Sure, here", outputTokens: 5, thinkingTokens: 3, want: 417},
 	} {
 		for _, transport := range transports {
 			index++
@@ -190,9 +200,9 @@ func TestClaudeRefusalSettlement(t *testing.T) {
 				info.SetEstimatePromptTokens(400)
 				require.Nil(t, service.PreConsumeBilling(c, reservation, info))
 
-				body := nonStreamBody(scenario.category, scenario.text, scenario.outputTokens)
+				body := nonStreamBody(scenario.category, scenario.text, scenario.outputTokens, scenario.thinkingTokens)
 				if transport.stream {
-					body = streamBody(scenario.category, scenario.text, scenario.outputTokens)
+					body = streamBody(scenario.category, scenario.text, scenario.outputTokens, scenario.thinkingTokens)
 				}
 				usage, apiErr := transport.run(c, info, body)
 				require.Nil(t, apiErr)
