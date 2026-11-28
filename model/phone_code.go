@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -22,11 +23,11 @@ import (
 
 // A phone code proves a number: it is sent to the number and the number counts
 // as proved when it comes back (users.phone_verified_at, Unix seconds, 0 while
-// not proved). A code is kept for one purpose and one number in the normal
-// form, as a keyed hash, with its wrong tries; it is single use. Before a code
-// is made, one atomic step checks the wait before a new code for the number and
-// the limits per number, per client address and for the whole site, and counts
-// the send. The codes and counters live in Redis when Redis is enabled, so all
+// not proved). A code is kept in a slot for one number in the normal form, as
+// a keyed hash, with its wrong tries; it is single use. Before a code is sent,
+// one atomic step checks the wait before a new code for the number and the
+// limits per number, per client address and for the whole site, and counts the
+// send; the code is kept once the sender accepted it. The codes and counters live in Redis when Redis is enabled, so all
 // instances share them, and in this process otherwise.
 
 // The purposes a code is sent for. A code is kept in a slot: the purpose for
@@ -168,12 +169,13 @@ func ReadPhoneCode(raw string) (code string, ok bool) {
 // *PhoneCodeWaitError while the last code for the number is younger than the
 // resend wait, with the limit's message when a limit is reached, or with
 // ErrPhoneCodeUnavailable when the store fails. Of requests at once for one
-// number exactly one passes.
+// number exactly one passes. An IPv6 client counts by its /64 network, which a
+// single client can hold whole.
 func ReservePhoneCode(ctx context.Context, phone string, address string) error {
 	reservation := phoneCodeReservation{
 		wait:          phoneCodeRedisPrefix + "wait:" + phone,
 		number:        phoneCodeRedisPrefix + "number:" + phone,
-		address:       phoneCodeRedisPrefix + "address:" + address,
+		address:       phoneCodeRedisPrefix + "address:" + phoneCodeAddress(address),
 		day:           phoneCodeRedisPrefix + "day:" + phoneCodeClock().UTC().Format("20060102"),
 		waitFor:       time.Duration(common.PhoneVerificationResendSeconds) * time.Second,
 		numberLimit:   common.PhoneVerificationNumberDailyLimit,
@@ -201,9 +203,8 @@ func ReservePhoneCode(ctx context.Context, phone string, address string) error {
 	return nil
 }
 
-// IssuePhoneCode makes a new code in slot for phone, replacing the one kept
-// there before, and returns it. Call it only after ReservePhoneCode.
-func IssuePhoneCode(ctx context.Context, slot string, phone string) (string, error) {
+// NewPhoneCode makes the digits of a code from a cryptographic source.
+func NewPhoneCode() (string, error) {
 	length := min(max(common.PhoneVerificationCodeLength, 4), 10)
 	var code strings.Builder
 	for range length {
@@ -213,24 +214,50 @@ func IssuePhoneCode(ctx context.Context, slot string, phone string) (string, err
 		}
 		code.WriteByte('0' + byte(digit.Int64()))
 	}
-	life := time.Duration(max(common.PhoneVerificationCodeValidMinutes, 1)) * time.Minute
-	if err := currentPhoneCodeStore().put(ctx, phoneCodeKey(slot, phone), phoneCodeHash(slot, phone, code.String()), life); err != nil {
-		common.SysError(common.LogText("phone code store failed: %s", err.Error()))
-		return "", ErrPhoneCodeUnavailable
-	}
 	return code.String(), nil
 }
 
-// VoidPhoneCode drops a code whose send failed, and the wait it started, so
-// the next request can send at once. The send still counts in the limits.
-func VoidPhoneCode(ctx context.Context, slot string, phone string, code string) {
-	store := currentPhoneCodeStore()
-	if _, err := store.removeIf(ctx, phoneCodeKey(slot, phone), phoneCodeHash(slot, phone, code)); err != nil {
+// StorePhoneCode keeps code in slot for phone, replacing the one kept there
+// before. It is called once the code was sent, so a send that fails leaves
+// the previous code in place.
+func StorePhoneCode(ctx context.Context, slot string, phone string, code string) error {
+	life := time.Duration(max(common.PhoneVerificationCodeValidMinutes, 1)) * time.Minute
+	if err := currentPhoneCodeStore().put(ctx, phoneCodeKey(slot, phone), phoneCodeHash(slot, phone, code), life); err != nil {
 		common.SysError(common.LogText("phone code store failed: %s", err.Error()))
+		return ErrPhoneCodeUnavailable
 	}
+	return nil
+}
+
+// ReleasePhoneCode drops the wait a reservation started, so the next request
+// for the number may send at once. A code that did not reach the sender gives
+// its count for the number back as well; the counts for the client address and
+// the site keep every attempt.
+func ReleasePhoneCode(ctx context.Context, phone string, sent bool) {
+	store := currentPhoneCodeStore()
 	if err := store.release(ctx, phoneCodeRedisPrefix+"wait:"+phone); err != nil {
 		common.SysError(common.LogText("phone code store failed: %s", err.Error()))
 	}
+	if sent {
+		return
+	}
+	if err := store.uncount(ctx, phoneCodeRedisPrefix+"number:"+phone); err != nil {
+		common.SysError(common.LogText("phone code store failed: %s", err.Error()))
+	}
+}
+
+// phoneCodeAddress is the key a client address counts under: the address, or
+// for IPv6 its /64 network.
+func phoneCodeAddress(address string) string {
+	ip, err := netip.ParseAddr(address)
+	if err != nil || ip.Unmap().Is4() {
+		return address
+	}
+	prefix, err := ip.Prefix(64)
+	if err != nil {
+		return address
+	}
+	return prefix.String()
 }
 
 // CheckPhoneCode compares raw with the live code in slot for phone without
@@ -312,6 +339,8 @@ type phoneCodeStore interface {
 	// wait and counts the send, in one atomic step.
 	reserve(ctx context.Context, r phoneCodeReservation) (phoneCodeRefusal, time.Duration, error)
 	release(ctx context.Context, waitKey string) error
+	// uncount takes one send back from a counter.
+	uncount(ctx context.Context, counterKey string) error
 	put(ctx context.Context, key string, hash string, life time.Duration) error
 	// takeTry counts a try on a live code and returns its hash and the tries.
 	takeTry(ctx context.Context, key string, maxTries int) (hash string, tries int, live bool, err error)
@@ -351,6 +380,13 @@ for i = 1, 3 do
   end
 end
 return {0, 0}
+`)
+
+var redisPhoneCodeUncount = redis.NewScript(`
+if tonumber(redis.call('GET', KEYS[1]) or '0') > 0 then
+  redis.call('DECR', KEYS[1])
+end
+return 1
 `)
 
 var redisPhoneCodePut = redis.NewScript(`
@@ -405,6 +441,10 @@ func (store redisPhoneCodeStore) release(ctx context.Context, waitKey string) er
 	return store.client.Del(ctx, waitKey).Err()
 }
 
+func (store redisPhoneCodeStore) uncount(ctx context.Context, counterKey string) error {
+	return redisPhoneCodeUncount.Run(ctx, store.client, []string{counterKey}).Err()
+}
+
 func (store redisPhoneCodeStore) put(ctx context.Context, key string, hash string, life time.Duration) error {
 	return redisPhoneCodePut.Run(ctx, store.client, []string{key}, hash, life.Milliseconds()).Err()
 }
@@ -437,8 +477,9 @@ func (store redisPhoneCodeStore) removeIf(ctx context.Context, key string, hash 
 
 // The memory store serves one instance without Redis.
 type memoryPhoneCodeStore struct {
-	mutex   sync.Mutex
-	entries map[string]*memoryPhoneCodeEntry
+	mutex     sync.Mutex
+	entries   map[string]*memoryPhoneCodeEntry
+	lastSweep time.Time
 }
 
 type memoryPhoneCodeEntry struct {
@@ -467,7 +508,10 @@ func (store *memoryPhoneCodeStore) reserve(_ context.Context, r phoneCodeReserva
 	store.mutex.Lock()
 	defer store.mutex.Unlock()
 	now := phoneCodeClock()
-	if len(store.entries) > phoneCodeMemorySweep {
+	// Expired entries go at most once a minute, so a large store is not
+	// scanned on every request.
+	if len(store.entries) > phoneCodeMemorySweep && now.Sub(store.lastSweep) >= time.Minute {
+		store.lastSweep = now
 		for key := range store.entries {
 			store.live(key, now)
 		}
@@ -508,6 +552,15 @@ func (store *memoryPhoneCodeStore) release(_ context.Context, waitKey string) er
 	store.mutex.Lock()
 	defer store.mutex.Unlock()
 	delete(store.entries, waitKey)
+	return nil
+}
+
+func (store *memoryPhoneCodeStore) uncount(_ context.Context, counterKey string) error {
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	if entry := store.live(counterKey, phoneCodeClock()); entry != nil && entry.count > 0 {
+		entry.count--
+	}
 	return nil
 }
 
@@ -561,6 +614,7 @@ func ResetPhoneCodesForTest(clock func() time.Time) {
 	memoryPhoneCodes.mutex.Lock()
 	defer memoryPhoneCodes.mutex.Unlock()
 	memoryPhoneCodes.entries = map[string]*memoryPhoneCodeEntry{}
+	memoryPhoneCodes.lastSweep = time.Time{}
 	phoneCodeClock = time.Now
 	if clock != nil {
 		phoneCodeClock = clock

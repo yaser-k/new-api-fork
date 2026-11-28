@@ -389,8 +389,8 @@ func TestPhoneCodeLimitsAndFailedSendsRefuseWithTheirMessages(t *testing.T) {
 			assert.Empty(t, sender.deliveries())
 			setPhoneOptions(t, map[string]string{"PhoneVerificationSendSecret": phoneCodeSecret})
 
-			// A sender answering 500 refuses the request and voids its code; the
-			// next request may send at once.
+			// A sender answering 500, or a redirect, refuses the request and keeps
+			// no code; the next request may send at once.
 			sender.answer(http.StatusInternalServerError, 0)
 			assertPhoneCodeRefusal(t, requestPhoneCode(t, fixture.engine, "07911 200001", newPhoneCodeAddress()), phoneCodeSendFailedMessage, "sender 500")
 			failedCode := sender.lastCode(t)
@@ -398,29 +398,49 @@ func TestPhoneCodeLimitsAndFailedSendsRefuseWithTheirMessages(t *testing.T) {
 			assertPhoneCodeRefusal(t, requestPhoneCode(t, fixture.engine, "07911 200001", newPhoneCodeAddress()), phoneCodeSendFailedMessage, "a redirect is not followed")
 			sender.answer(http.StatusOK, 0)
 			require.True(t, requestPhoneCode(t, fixture.engine, "07911 200001", newPhoneCodeAddress()).Success)
-			if failedCode != sender.lastCode(t) {
+			sentCode := sender.lastCode(t)
+			if failedCode != sentCode {
 				result := fixture.register(t, "voided", map[string]any{"phone": "07911 200001", "phone_verification_code": failedCode})
 				assertPhoneCodeRefusal(t, result, phoneCodeIncorrectMessage, "the code of a failed send")
 			}
-
-			// Per number: the failed sends count, so the limit of 3 is reached.
-			setPhoneOptions(t, map[string]string{"PhoneVerificationNumberDailyLimit": "3"})
+			// A resend that fails leaves the code sent before it.
 			clock.advance(61 * time.Second)
-			assertPhoneCodeRefusal(t, requestPhoneCode(t, fixture.engine, "07911 200001", newPhoneCodeAddress()), phoneCodeNumberLimitMessage, "per number")
+			sender.answer(http.StatusInternalServerError, 0)
+			assertPhoneCodeRefusal(t, requestPhoneCode(t, fixture.engine, "07911 200001", newPhoneCodeAddress()), phoneCodeSendFailedMessage, "failed resend")
+			sender.answer(http.StatusOK, 0)
+			kept := fixture.register(t, "kept", map[string]any{"phone": "07911 200001", "phone_verification_code": sentCode})
+			require.True(t, kept.Success, kept.Message)
+
+			// Per number only the codes sent count: failed sends give theirs back.
+			setPhoneOptions(t, map[string]string{"PhoneVerificationNumberDailyLimit": "2"})
+			sender.answer(http.StatusInternalServerError, 0)
+			for range 3 {
+				assertPhoneCodeRefusal(t, requestPhoneCode(t, fixture.engine, "07911 200010", newPhoneCodeAddress()), phoneCodeSendFailedMessage, "outage")
+			}
+			sender.answer(http.StatusOK, 0)
+			require.True(t, requestPhoneCode(t, fixture.engine, "07911 200010", newPhoneCodeAddress()).Success)
+			clock.advance(61 * time.Second)
+			require.True(t, requestPhoneCode(t, fixture.engine, "07911 200010", newPhoneCodeAddress()).Success)
+			clock.advance(61 * time.Second)
+			assertPhoneCodeRefusal(t, requestPhoneCode(t, fixture.engine, "07911 200010", newPhoneCodeAddress()), phoneCodeNumberLimitMessage, "per number")
 			count := len(sender.deliveries())
 
-			// Per client address.
+			// Per client address, an IPv6 client by its /64 network.
 			setPhoneOptions(t, map[string]string{"PhoneVerificationAddressHourlyLimit": "1"})
 			address := newPhoneCodeAddress()
 			require.True(t, requestPhoneCode(t, fixture.engine, "07911 200002", address).Success)
 			assertPhoneCodeRefusal(t, requestPhoneCode(t, fixture.engine, "07911 200003", address), phoneCodeAddressLimitMessage, "per address")
+			network := phoneCodeAddressCounter.Add(1)
+			require.True(t, requestPhoneCode(t, fixture.engine, "07911 200006", fmt.Sprintf("2001:db8:%x:1::10", network)).Success)
+			assertPhoneCodeRefusal(t, requestPhoneCode(t, fixture.engine, "07911 200007", fmt.Sprintf("2001:db8:%x:1::20", network)), phoneCodeAddressLimitMessage, "another address of the /64")
+			require.True(t, requestPhoneCode(t, fixture.engine, "07911 200007", fmt.Sprintf("2001:db8:%x:2::10", network)).Success, "another /64")
 
 			// For the whole site, a day.
 			setPhoneOptions(t, map[string]string{"PhoneVerificationDailyLimit": "1", "PhoneVerificationAddressHourlyLimit": "10"})
 			clock.advance(24 * time.Hour)
 			require.True(t, requestPhoneCode(t, fixture.engine, "07911 200004", newPhoneCodeAddress()).Success)
 			assertPhoneCodeRefusal(t, requestPhoneCode(t, fixture.engine, "07911 200005", newPhoneCodeAddress()), phoneCodeDailyLimitMessage, "daily cap")
-			assert.Len(t, sender.deliveries(), count+2, "a refused request sends nothing")
+			assert.Len(t, sender.deliveries(), count+4, "a refused request sends nothing")
 		})
 	}
 }
@@ -724,6 +744,8 @@ func TestPhoneCodeOptionsAreValidatedAndTheSecretStaysOnTheServer(t *testing.T) 
 	usePhoneCodes(t, "memory", sender)
 	rootToken, _ := createPhoneTestSession(t, "phone-root", common.RoleRootUser)
 	const rangeMessage = "{{key}} must be a whole number from {{min}} to {{max}}"
+	const clearMessage = "Turn phone number verification off before clearing the code send address or the signing secret."
+	const enableMessage = "Cannot enable phone number verification. Enter the code send address and the signing secret first."
 	for _, test := range []struct {
 		key, value, message string
 	}{
@@ -742,8 +764,16 @@ func TestPhoneCodeOptionsAreValidatedAndTheSecretStaysOnTheServer(t *testing.T) 
 		{"PhoneVerificationSendURL", "ftp://127.0.0.1/send", "The send address must be an http or https URL"},
 		{"PhoneVerificationSendURL", "/send", "The send address must be an http or https URL"},
 		{"PhoneVerificationSendURL", "http://127.0.0.1:9000/send", ""},
-		{"PhoneVerificationSendURL", "", ""},
+		// While the switch is on its address and secret stay set, and it turns on
+		// only with both.
+		{"PhoneVerificationSendURL", "", clearMessage},
+		{"PhoneVerificationSendSecret", "", clearMessage},
 		{"PhoneVerificationSendSecret", "another-secret-value", ""},
+		{"PhoneVerificationEnabled", "false", ""},
+		{"PhoneVerificationSendURL", "", ""},
+		{"PhoneVerificationEnabled", "true", enableMessage},
+		{"PhoneVerificationSendURL", "http://127.0.0.1:9000/send", ""},
+		{"PhoneVerificationEnabled", "true", ""},
 	} {
 		result := fixture.request(t, http.MethodPut, "/api/option/", rootToken, map[string]any{"key": test.key, "value": test.value})
 		if test.message == "" {

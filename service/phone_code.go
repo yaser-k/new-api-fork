@@ -112,10 +112,11 @@ func PhoneCodeLanguage(candidates ...string) string {
 	return "en"
 }
 
-// SendPhoneCode makes a code in slot for phone and posts it for purpose, under
-// the wait and the limits (model.ReservePhoneCode). A failed send voids the
-// code it made, writes one log line without the number or the code, and
-// answers model.ErrPhoneCodeSendFailed.
+// SendPhoneCode makes a code for phone, posts it for purpose under the wait
+// and the limits (model.ReservePhoneCode), and keeps it in slot once the
+// sender accepted it. A failed send keeps no code (the previous one in slot
+// stays), writes one log line without the number or the code, and answers
+// model.ErrPhoneCodeSendFailed.
 func SendPhoneCode(ctx context.Context, purpose string, slot string, phone string, client PhoneCodeClient) (*PhoneCodeSent, error) {
 	address, secret := common.PhoneVerificationSendURL, common.PhoneVerificationSendSecret
 	if address == "" || secret == "" {
@@ -125,11 +126,11 @@ func SendPhoneCode(ctx context.Context, purpose string, slot string, phone strin
 	if err := model.ReservePhoneCode(ctx, phone, client.Address); err != nil {
 		return nil, err
 	}
-	code, err := model.IssuePhoneCode(ctx, slot, phone)
+	code, err := model.NewPhoneCode()
 	if err != nil {
-		// Nothing was sent, so the wait the reservation started is dropped.
-		model.VoidPhoneCode(ctx, slot, phone, "")
-		return nil, err
+		model.ReleasePhoneCode(ctx, phone, false)
+		common.SysError(common.LogText("phone code for %s not made: %s", purpose, err.Error()))
+		return nil, model.ErrPhoneCodeUnavailable
 	}
 	message := PhoneCodeMessage{
 		RequestID:     uuid.New().String(),
@@ -140,9 +141,14 @@ func SendPhoneCode(ctx context.Context, purpose string, slot string, phone strin
 		Language:      PhoneCodeLanguage(client.Language, client.HeaderLanguage),
 	}
 	if err := postPhoneCode(ctx, address, secret, message); err != nil {
-		model.VoidPhoneCode(ctx, slot, phone, code)
+		model.ReleasePhoneCode(ctx, phone, false)
 		common.SysError(common.LogText("phone code for %s not sent (request %s): %s", purpose, message.RequestID, err.Error()))
 		return nil, model.ErrPhoneCodeSendFailed
+	}
+	if err := model.StorePhoneCode(ctx, slot, phone, code); err != nil {
+		// The code went out but cannot be checked, so another may be sent at once.
+		model.ReleasePhoneCode(ctx, phone, true)
+		return nil, err
 	}
 	return &PhoneCodeSent{
 		ResendAfter: common.PhoneVerificationResendSeconds,

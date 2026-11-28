@@ -261,11 +261,23 @@ func UpdateOption(c *gin.Context) {
 			common.ApiError(c, err)
 			return
 		}
-	case "PhoneVerificationSendURL", "PhoneVerificationCodeLength", "PhoneVerificationCodeValidMinutes", "PhoneVerificationMaxAttempts",
-		"PhoneVerificationResendSeconds", "PhoneVerificationNumberDailyLimit", "PhoneVerificationAddressHourlyLimit", "PhoneVerificationDailyLimit":
+	case "PhoneVerificationEnabled":
+		// Without both no code can be sent, and every unproved number would
+		// stop its account's sign-in.
+		if option.Value == "true" && (common.PhoneVerificationSendURL == "" || common.PhoneVerificationSendSecret == "") {
+			common.ApiErrorT(c, "Cannot enable phone number verification. Enter the code send address and the signing secret first.")
+			return
+		}
+	case "PhoneVerificationSendURL", "PhoneVerificationSendSecret", "PhoneVerificationCodeLength", "PhoneVerificationCodeValidMinutes",
+		"PhoneVerificationMaxAttempts", "PhoneVerificationResendSeconds", "PhoneVerificationNumberDailyLimit",
+		"PhoneVerificationAddressHourlyLimit", "PhoneVerificationDailyLimit":
 		option.Value = strings.TrimSpace(option.Value.(string))
 		if err := model.ValidatePhoneVerificationOption(option.Key, option.Value.(string)); err != nil {
 			common.ApiError(c, err)
+			return
+		}
+		if (option.Key == "PhoneVerificationSendURL" || option.Key == "PhoneVerificationSendSecret") && option.Value == "" && common.PhoneVerificationEnabled {
+			common.ApiErrorT(c, "Turn phone number verification off before clearing the code send address or the signing secret.")
 			return
 		}
 	case "PhoneVerificationSendSecretConfigured":
