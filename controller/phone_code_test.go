@@ -574,6 +574,18 @@ func TestPhoneCodeSignInProvesAnUnprovedNumber(t *testing.T) {
 	if firstCode != code {
 		assertPhoneCodeRefusal(t, verify(firstCode), phoneCodeIncorrectMessage, "the replaced code")
 	}
+	// A second sign-in within the wait gets its own stage and no code; the code
+	// sent for the first sign-in does not complete it.
+	other := login("unproved")
+	require.True(t, other.Success, other.Message)
+	otherToken, _ := other.Data["flow_token"].(string)
+	require.NotEmpty(t, otherToken)
+	assert.NotEqual(t, flowToken, otherToken)
+	otherPhone, _ := other.Data["phone"].(map[string]any)
+	assert.Greater(t, otherPhone["resend_after"], float64(0))
+	assert.Len(t, sender.deliveries(), 2, "no code is sent within the wait")
+	crossed := fixture.request(t, http.MethodPost, "/api/user/login/verify", "", map[string]any{"flow_token": otherToken, "method": "phone", "code": code})
+	assertPhoneCodeRefusal(t, crossed, phoneCodeVoidMessage, "a code of another sign-in")
 	assert.Zero(t, phoneVerifiedAt(t, "unproved"))
 	result = verify(code)
 	require.True(t, result.Success, result.Message)

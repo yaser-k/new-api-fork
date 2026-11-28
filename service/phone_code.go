@@ -112,11 +112,11 @@ func PhoneCodeLanguage(candidates ...string) string {
 	return "en"
 }
 
-// SendPhoneCode makes a code for purpose and phone and posts it, under the
-// wait and the limits (model.ReservePhoneCode). A failed send voids the code it
-// made, writes one log line without the number or the code, and answers
-// model.ErrPhoneCodeSendFailed.
-func SendPhoneCode(ctx context.Context, purpose string, phone string, client PhoneCodeClient) (*PhoneCodeSent, error) {
+// SendPhoneCode makes a code in slot for phone and posts it for purpose, under
+// the wait and the limits (model.ReservePhoneCode). A failed send voids the
+// code it made, writes one log line without the number or the code, and
+// answers model.ErrPhoneCodeSendFailed.
+func SendPhoneCode(ctx context.Context, purpose string, slot string, phone string, client PhoneCodeClient) (*PhoneCodeSent, error) {
 	address, secret := common.PhoneVerificationSendURL, common.PhoneVerificationSendSecret
 	if address == "" || secret == "" {
 		common.SysError(common.LogText("phone code for %s not sent: no send address or secret is set", purpose))
@@ -125,10 +125,10 @@ func SendPhoneCode(ctx context.Context, purpose string, phone string, client Pho
 	if err := model.ReservePhoneCode(ctx, phone, client.Address); err != nil {
 		return nil, err
 	}
-	code, err := model.IssuePhoneCode(ctx, purpose, phone)
+	code, err := model.IssuePhoneCode(ctx, slot, phone)
 	if err != nil {
 		// Nothing was sent, so the wait the reservation started is dropped.
-		model.VoidPhoneCode(ctx, purpose, phone, "")
+		model.VoidPhoneCode(ctx, slot, phone, "")
 		return nil, err
 	}
 	message := PhoneCodeMessage{
@@ -140,7 +140,7 @@ func SendPhoneCode(ctx context.Context, purpose string, phone string, client Pho
 		Language:      PhoneCodeLanguage(client.Language, client.HeaderLanguage),
 	}
 	if err := postPhoneCode(ctx, address, secret, message); err != nil {
-		model.VoidPhoneCode(ctx, purpose, phone, code)
+		model.VoidPhoneCode(ctx, slot, phone, code)
 		common.SysError(common.LogText("phone code for %s not sent (request %s): %s", purpose, message.RequestID, err.Error()))
 		return nil, model.ErrPhoneCodeSendFailed
 	}

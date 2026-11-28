@@ -29,10 +29,18 @@ import (
 // the send. The codes and counters live in Redis when Redis is enabled, so all
 // instances share them, and in this process otherwise.
 
+// The purposes a code is sent for. A code is kept in a slot: the purpose for
+// a sign-up, and the purpose with the phone stage's flow for a sign-in, so a
+// code sent for one sign-in completes no other.
 const (
 	PhoneCodePurposeRegister = "register"
 	PhoneCodePurposeLogin    = "login"
 )
+
+// LoginPhoneCodeSlot is the slot of the code for one sign-in's phone stage.
+func LoginPhoneCodeSlot(flowID int64) string {
+	return PhoneCodePurposeLogin + ":" + strconv.FormatInt(flowID, 10)
+}
 
 // The refusals are web console messages, so the API answers them as they are.
 var (
@@ -193,9 +201,9 @@ func ReservePhoneCode(ctx context.Context, phone string, address string) error {
 	return nil
 }
 
-// IssuePhoneCode makes a new code for purpose and phone, replacing the one
-// kept before, and returns it. Call it only after ReservePhoneCode.
-func IssuePhoneCode(ctx context.Context, purpose string, phone string) (string, error) {
+// IssuePhoneCode makes a new code in slot for phone, replacing the one kept
+// there before, and returns it. Call it only after ReservePhoneCode.
+func IssuePhoneCode(ctx context.Context, slot string, phone string) (string, error) {
 	length := min(max(common.PhoneVerificationCodeLength, 4), 10)
 	var code strings.Builder
 	for range length {
@@ -206,7 +214,7 @@ func IssuePhoneCode(ctx context.Context, purpose string, phone string) (string, 
 		code.WriteByte('0' + byte(digit.Int64()))
 	}
 	life := time.Duration(max(common.PhoneVerificationCodeValidMinutes, 1)) * time.Minute
-	if err := currentPhoneCodeStore().put(ctx, phoneCodeKey(purpose, phone), phoneCodeHash(purpose, phone, code.String()), life); err != nil {
+	if err := currentPhoneCodeStore().put(ctx, phoneCodeKey(slot, phone), phoneCodeHash(slot, phone, code.String()), life); err != nil {
 		common.SysError(common.LogText("phone code store failed: %s", err.Error()))
 		return "", ErrPhoneCodeUnavailable
 	}
@@ -215,9 +223,9 @@ func IssuePhoneCode(ctx context.Context, purpose string, phone string) (string, 
 
 // VoidPhoneCode drops a code whose send failed, and the wait it started, so
 // the next request can send at once. The send still counts in the limits.
-func VoidPhoneCode(ctx context.Context, purpose string, phone string, code string) {
+func VoidPhoneCode(ctx context.Context, slot string, phone string, code string) {
 	store := currentPhoneCodeStore()
-	if _, err := store.removeIf(ctx, phoneCodeKey(purpose, phone), phoneCodeHash(purpose, phone, code)); err != nil {
+	if _, err := store.removeIf(ctx, phoneCodeKey(slot, phone), phoneCodeHash(slot, phone, code)); err != nil {
 		common.SysError(common.LogText("phone code store failed: %s", err.Error()))
 	}
 	if err := store.release(ctx, phoneCodeRedisPrefix+"wait:"+phone); err != nil {
@@ -225,17 +233,17 @@ func VoidPhoneCode(ctx context.Context, purpose string, phone string, code strin
 	}
 }
 
-// CheckPhoneCode compares raw with the live code for purpose and phone without
+// CheckPhoneCode compares raw with the live code in slot for phone without
 // using it up. A wrong code counts a try, and the try that reaches the limit
 // voids the code. Every check takes a try before the comparison and gives it
 // back when the code matches, so checks at once cannot compare more codes than
 // the limit allows.
-func CheckPhoneCode(ctx context.Context, purpose string, phone string, raw string) error {
+func CheckPhoneCode(ctx context.Context, slot string, phone string, raw string) error {
 	if strings.TrimSpace(raw) == "" {
 		return ErrPhoneCodeMissing
 	}
 	code, readable := ReadPhoneCode(raw)
-	key := phoneCodeKey(purpose, phone)
+	key := phoneCodeKey(slot, phone)
 	store := currentPhoneCodeStore()
 	maxTries := max(common.PhoneVerificationMaxAttempts, 1)
 	stored, tries, live, err := store.takeTry(ctx, key, maxTries)
@@ -246,7 +254,7 @@ func CheckPhoneCode(ctx context.Context, purpose string, phone string, raw strin
 	if !live {
 		return ErrPhoneCodeVoid
 	}
-	if readable && subtle.ConstantTimeCompare([]byte(phoneCodeHash(purpose, phone, code)), []byte(stored)) == 1 {
+	if readable && subtle.ConstantTimeCompare([]byte(phoneCodeHash(slot, phone, code)), []byte(stored)) == 1 {
 		if err := store.refundTry(ctx, key, stored); err != nil {
 			common.SysError(common.LogText("phone code store failed: %s", err.Error()))
 		}
@@ -263,23 +271,23 @@ func CheckPhoneCode(ctx context.Context, purpose string, phone string, raw strin
 
 // ConsumePhoneCode uses up a code CheckPhoneCode accepted. It reports false
 // when the code was used or replaced meanwhile.
-func ConsumePhoneCode(ctx context.Context, purpose string, phone string, raw string) bool {
+func ConsumePhoneCode(ctx context.Context, slot string, phone string, raw string) bool {
 	code, _ := ReadPhoneCode(raw)
-	removed, err := currentPhoneCodeStore().removeIf(ctx, phoneCodeKey(purpose, phone), phoneCodeHash(purpose, phone, code))
+	removed, err := currentPhoneCodeStore().removeIf(ctx, phoneCodeKey(slot, phone), phoneCodeHash(slot, phone, code))
 	if err != nil {
 		common.SysError(common.LogText("phone code store failed: %s", err.Error()))
 	}
 	return removed
 }
 
-func phoneCodeKey(purpose string, phone string) string {
-	return phoneCodeRedisPrefix + "code:" + purpose + ":" + phone
+func phoneCodeKey(slot string, phone string) string {
+	return phoneCodeRedisPrefix + "code:" + slot + ":" + phone
 }
 
 // phoneCodeHash keeps codes out of the store; the key is the session secret
 // every instance shares.
-func phoneCodeHash(purpose string, phone string, code string) string {
-	return common.GenerateHMACWithKey([]byte("phone-code-v1:"+common.SessionSecret), purpose+"\x00"+phone+"\x00"+code)
+func phoneCodeHash(slot string, phone string, code string) string {
+	return common.GenerateHMACWithKey([]byte("phone-code-v1:"+common.SessionSecret), slot+"\x00"+phone+"\x00"+code)
 }
 
 type phoneCodeRefusal int

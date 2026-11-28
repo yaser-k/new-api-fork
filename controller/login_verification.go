@@ -59,9 +59,9 @@ func VerifyLogin(c *gin.Context) {
 }
 
 // answerLoginPhoneStage sends the first code of a phone stage and answers its
-// challenge. A code sent to the number less than the resend wait ago is still
-// good, so a new sign-in within the wait gets the challenge without a send.
-// Any other refusal ends the sign-in.
+// challenge. A sign-in that starts within the resend wait of the number gets
+// the challenge without a code and asks for one once the wait has passed. Any
+// other refusal ends the sign-in.
 func answerLoginPhoneStage(c *gin.Context, challenge *service.LoginChallenge, language string) {
 	sent, err := service.SendLoginPhoneCode(c.Request.Context(), challenge.FlowToken, phoneCodeClient(c, language))
 	var wait *model.PhoneCodeWaitError

@@ -308,7 +308,7 @@ func SendPhoneVerification(c *gin.Context) {
 		common.ApiErrorT(c, "Database error, please contact the administrator")
 		return
 	}
-	sent, err := service.SendPhoneCode(c.Request.Context(), model.PhoneCodePurposeRegister, phone, phoneCodeClient(c, request.Language))
+	sent, err := service.SendPhoneCode(c.Request.Context(), model.PhoneCodePurposeRegister, model.PhoneCodePurposeRegister, phone, phoneCodeClient(c, request.Language))
 	if err != nil {
 		writePhoneCodeError(c, err)
 		return

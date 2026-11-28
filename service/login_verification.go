@@ -185,7 +185,7 @@ func SendLoginPhoneCode(ctx context.Context, token string, client PhoneCodeClien
 			client.Language = user.GetSetting().Language
 		}
 	}
-	return SendPhoneCode(ctx, model.PhoneCodePurposeLogin, verification.payload.Phone, client)
+	return SendPhoneCode(ctx, model.PhoneCodePurposeLogin, model.LoginPhoneCodeSlot(verification.Flow.Id), verification.payload.Phone, client)
 }
 
 // AbandonLoginVerification ends a sign-in whose phone code could not be sent.
@@ -202,14 +202,15 @@ func VerifyLoginPhoneCode(ctx context.Context, token, code, ip, userAgent string
 	if err != nil {
 		return nil, nil, "", err
 	}
-	if err := model.CheckPhoneCode(ctx, model.PhoneCodePurposeLogin, verification.payload.Phone, code); err != nil {
+	slot := model.LoginPhoneCodeSlot(verification.Flow.Id)
+	if err := model.CheckPhoneCode(ctx, slot, verification.payload.Phone, code); err != nil {
 		return nil, nil, "", err
 	}
 	bundle, migration, _, err = CompleteLoginVerification(token, verification, VerificationMethodPhone, ip, userAgent)
 	if err != nil {
 		return nil, nil, "", err
 	}
-	model.ConsumePhoneCode(ctx, model.PhoneCodePurposeLogin, verification.payload.Phone, code)
+	model.ConsumePhoneCode(ctx, slot, verification.payload.Phone, code)
 	return bundle, migration, verification.payload.FactorMethod, nil
 }
 
