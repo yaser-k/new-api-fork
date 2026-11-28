@@ -20,6 +20,7 @@ import { fireEvent, render, screen, within } from '@testing-library/react'
 import { expect, test, vi } from 'vitest'
 
 import { TieredPricingEditor } from '../tiered-pricing-editor'
+import { getSyncExpressionPricing } from '../upstream-ratio-sync-helpers'
 
 // vid_sec * 490 is USD 0.00049 per second of input video.
 const videoExpression = 'tier("base", c * 7.5 + vid_sec * 490)'
@@ -46,4 +47,13 @@ test('a video seconds price is shown and entered per second', () => {
   fireEvent.change(price, { target: { value: '0.001' } })
   expect(onBillingExprChange.mock.lastCall?.[0]).toContain('vid_sec * 1000')
   expect(onBillingExprChange.mock.lastCall?.[0]).toContain('c * 7.5')
+})
+
+test('the price sync shows an upstream video seconds price per second', () => {
+  const pricing = getSyncExpressionPricing(videoExpression, (key) => key)
+  expect(pricing?.tiers).toHaveLength(1)
+  expect(pricing?.tiers[0].lines).toEqual([
+    { label: 'Output', value: '$7.5' },
+    { label: 'Video seconds', value: '$0.00049/second' },
+  ])
 })
