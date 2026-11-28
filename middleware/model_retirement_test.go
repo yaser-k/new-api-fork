@@ -185,25 +185,76 @@ func TestDistributeAnswersRetiredModelBeforeTokenModelLimit(t *testing.T) {
 	assert.False(t, relayed)
 }
 
-func TestDistributeLeavesModelsOffTheListUnchanged(t *testing.T) {
+// A retired name is answered with 410 before channel selection, so it never
+// gets the 404 of a model no eligible group has, nor the 503 of a model whose
+// channels are all disabled. A model off the list gets the answer it gets
+// without the list: one channel selection, then 404 when no eligible group
+// has it and 503 when it has abilities but no enabled channel.
+func TestDistributeAnswersRetiredModelBeforeModelNotFound(t *testing.T) {
 	require.NoError(t, i18n.Init())
-	previousCacheEnabled := common.MemoryCacheEnabled
-	common.MemoryCacheEnabled = true
-	t.Cleanup(func() { common.MemoryCacheEnabled = previousCacheEnabled })
+	retired := func(message, requestID string) string {
+		return fmt.Sprintf(`{"error":{"code":"model_retired","message":%q,"type":"new_api_error"}}`, message+" (request id: "+requestID+")")
+	}
+	notFound := func(message, requestID string) string {
+		return fmt.Sprintf(`{"error":{"message":%q,"type":"new_api_error","code":"model_not_found"}}`, message+" (request id: "+requestID+")")
+	}
 
-	for _, list := range []string{"{}", testRetirementList} {
-		t.Run(list, func(t *testing.T) {
-			withModelRetirements(t, list)
-			selections := countChannelSelections(t)
-
-			recorder, relayed := serveDistribute(t, http.MethodPost, "/v1/chat/completions", `{"model":"new-model"}`, nil)
-
-			require.Equal(t, http.StatusServiceUnavailable, recorder.Code)
-			requestID := recorder.Header().Get(common.RequestIdKey)
-			assert.JSONEq(t, fmt.Sprintf(`{"error":{"message":%q,"type":"new_api_error","code":"model_not_found"}}`,
-				"No available channel for model new-model under group default (distributor) (request id: "+requestID+")"), recorder.Body.String())
-			assert.Equal(t, 1, *selections)
-			assert.False(t, relayed)
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			db := setupChannelRoutingTestDB(t, dialect)
+			// old-model has no ability at all; last-model and new-model only a
+			// disabled channel; private-model only a group the request cannot use.
+			for _, channel := range []*model.Channel{
+				{Group: "default", Models: "new-model,last-model", Status: common.ChannelStatusManuallyDisabled},
+				{Group: "private", Models: "private-model", Status: common.ChannelStatusEnabled},
+			} {
+				channel.Type = constant.ChannelTypeOpenAI
+				channel.Key = "retirement-test"
+				require.NoError(t, db.Create(channel).Error)
+				require.NoError(t, channel.AddAbilities(db))
+			}
+			for _, cache := range []bool{false, true} {
+				common.MemoryCacheEnabled = cache
+				model.InitChannelCache()
+				for _, list := range []string{"{}", testRetirementList} {
+					onList := list != "{}"
+					t.Run(fmt.Sprintf("cache=%t/list=%t", cache, onList), func(t *testing.T) {
+						withModelRetirements(t, list)
+						for _, tc := range []struct {
+							model, retiredMessage, message string
+							status                         int
+						}{
+							{model: "old-model", retiredMessage: testRetiredMessage, status: http.StatusNotFound,
+								message: "Model old-model is not configured for any group available to this request"},
+							{model: "last-model", retiredMessage: "The model 'last-model' was retired on 2026-07-15 and has no successor. See https://example.com/retirements/last-model.", status: http.StatusServiceUnavailable,
+								message: "No available channel for model last-model under group default (distributor)"},
+							{model: "unknown-model", status: http.StatusNotFound,
+								message: "Model unknown-model is not configured for any group available to this request"},
+							{model: "private-model", status: http.StatusNotFound,
+								message: "Model private-model is not configured for any group available to this request"},
+							{model: "new-model", status: http.StatusServiceUnavailable,
+								message: "No available channel for model new-model under group default (distributor)"},
+						} {
+							t.Run(tc.model, func(t *testing.T) {
+								selections := countChannelSelections(t)
+								recorder, relayed := serveDistribute(t, http.MethodPost, "/v1/chat/completions", fmt.Sprintf(`{"model":%q}`, tc.model), nil)
+								requestID := recorder.Header().Get(common.RequestIdKey)
+								require.NotEmpty(t, requestID)
+								assert.False(t, relayed)
+								if onList && tc.retiredMessage != "" {
+									require.Equal(t, http.StatusGone, recorder.Code, recorder.Body.String())
+									assert.Equal(t, retired(tc.retiredMessage, requestID), recorder.Body.String())
+									assert.Equal(t, 0, *selections)
+									return
+								}
+								require.Equal(t, tc.status, recorder.Code, recorder.Body.String())
+								assert.JSONEq(t, notFound(tc.message, requestID), recorder.Body.String())
+								assert.Equal(t, 1, *selections)
+							})
+						}
+					})
+				}
+			}
 		})
 	}
 }
