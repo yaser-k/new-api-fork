@@ -125,6 +125,9 @@ export type ModelCapability =
   | 'caching'
   | 'embeddings'
 
+/** Model names in each server-ordered sort; unlisted models follow by name. */
+export type ModelOrder = Record<'recommended' | 'requests' | 'tokens', string[]>
+
 /** A model the operator retired: it can no longer be called. */
 export type RetiredModel = {
   model_name: string
@@ -145,6 +148,7 @@ export type PricingData = {
   usable_group: Record<string, { desc: string; ratio: number }>
   supported_endpoint: Record<string, string>
   auto_groups: string[]
+  model_order?: ModelOrder
   /** Newest retirement first; absent when no model is retired */
   retired_models?: RetiredModel[]
 }
