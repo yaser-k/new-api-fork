@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -471,3 +472,50 @@ func TestPasswordResetUsesStoredEmailAndSingleUseToken(t *testing.T) {
 	assert.Contains(t, resp.Body.String(), `"success":false`)
 }
 
+// The reset mail is written in the reader's language and direction, and goes
+// to the address on file, whatever case the request typed it in.
+func TestPasswordResetMailIsWrittenInTheReadersDirection(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&model.User{}))
+	previousDB, previousRedis, previousAddress := model.DB, common.RedisEnabled, system_setting.ServerAddress
+	previousName, previousMinutes := common.SystemName, common.VerificationValidMinutes
+	model.DB, common.RedisEnabled, system_setting.ServerAddress = db, false, "https://gateway.example"
+	common.SystemName, common.VerificationValidMinutes = "Gateway", 15
+	t.Cleanup(func() {
+		model.DB, common.RedisEnabled, system_setting.ServerAddress = previousDB, previousRedis, previousAddress
+		common.SystemName, common.VerificationValidMinutes = previousName, previousMinutes
+		common.DeleteKey("reader@example.com", common.PasswordResetPurpose)
+	})
+	reader := model.User{Username: "reader", Email: "Reader@Example.com", AffCode: "rdr1", Status: common.UserStatusEnabled}
+	reader.SetSetting(dto.UserSetting{Language: "fa"})
+	require.NoError(t, db.Create(&reader).Error)
+
+	configureEmailDelivery(t, map[string]string{"EmailProvider": "resend", "ResendApiKey": "test-key", "ResendFrom": "sender@example.com"})
+	var to []string
+	sent := ""
+	http.DefaultTransport = emailHTTPTransport(func(request *http.Request) (*http.Response, error) {
+		var body struct {
+			To   []string `json:"to"`
+			HTML string   `json:"html"`
+		}
+		require.NoError(t, common.DecodeJson(request.Body, &body))
+		to, sent = body.To, body.HTML
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"id":"email-1"}`)), Header: make(http.Header)}, nil
+	})
+
+	response := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(response)
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/api/reset_password?email="+url.QueryEscape("READER@example.com"), nil)
+	ctx.Request.Header.Set("Accept-Language", "en")
+	SendPasswordResetEmail(ctx)
+	require.Contains(t, response.Body.String(), `"success":true`)
+
+	assert.Equal(t, []string{"Reader@Example.com"}, to, "the mail goes to the address on file")
+	const rtl = ` dir="rtl" style="direction:rtl;text-align:right"`
+	assert.True(t, strings.HasPrefix(sent, `<div lang="fa"`+rtl+`>`), sent)
+	assert.Equal(t, 4, strings.Count(sent, `<p`+rtl+`>`), sent)
+	link := regexp.MustCompile(`https://gateway\.example/user/reset\?email=reader%40example\.com&amp;token=[0-9a-f]+`)
+	assert.Regexp(t, `<span dir="ltr">`+link.String()+`</span>`, sent, "the link written out stays whole in a right-to-left mail")
+}
