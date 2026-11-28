@@ -79,7 +79,7 @@ func GeminiImageGenerationHandler(c *gin.Context, info *relaycommon.RelayInfo, r
 	// and the estimate counts as image output so that an image output price applies to it.
 	if len(images) > 0 && (usage.BillingUsage == nil || usage.BillingUsage.Estimated) {
 		if usage.CompletionTokens == 0 {
-			usage.CompletionTokens = len(images) * geminiEstimatedImageOutputTokens
+			usage.CompletionTokens = len(images) * geminiInlineImageCompletionTokens
 			common.SetContextKey(c, constant.ContextKeyLocalCountTokens, true)
 		}
 		usage.CompletionTokenDetails.ImageTokens = max(usage.CompletionTokens-usage.CompletionTokenDetails.ReasoningTokens, 0)
