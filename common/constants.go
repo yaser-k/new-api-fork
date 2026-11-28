@@ -110,6 +110,23 @@ var RegisterPhoneHint = ""
 
 const RegisterPhoneHintMaxLength = 200 // characters
 
+// PhoneVerificationEnabled proves phone numbers with a one-time code sent to
+// the number: a sign-up that carries a number needs the code, and an account
+// whose number is not proved is asked for one at sign-in. The code goes to
+// PhoneVerificationSendURL, signed with PhoneVerificationSendSecret. The other
+// options shape the code and limit how many are sent; a daily limit of 0 sets
+// no limit for the whole site.
+var PhoneVerificationEnabled = false
+var PhoneVerificationSendURL = ""
+var PhoneVerificationSendSecret = ""
+var PhoneVerificationCodeLength = 6
+var PhoneVerificationCodeValidMinutes = 5
+var PhoneVerificationMaxAttempts = 5
+var PhoneVerificationResendSeconds = 60
+var PhoneVerificationNumberDailyLimit = 5
+var PhoneVerificationAddressHourlyLimit = 10
+var PhoneVerificationDailyLimit = 0
+
 var EmailLoginAuthServerList = []string{
 	"smtp.sendcloud.net",
 	"smtp.azurecomm.net",

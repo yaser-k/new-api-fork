@@ -87,7 +87,7 @@ func GetOptions(c *gin.Context) {
 	optionValues := make(map[string]string)
 	common.OptionMapRWMutex.Lock()
 	for k, v := range common.OptionMap {
-		if k == "theme.frontend" || k == "billing_setting.billing_mode" || k == "billing_setting.billing_expr" || k == "ResendKeyConfigured" {
+		if k == "theme.frontend" || k == "billing_setting.billing_mode" || k == "billing_setting.billing_expr" || k == "ResendKeyConfigured" || k == "PhoneVerificationSendSecretConfigured" {
 			continue
 		}
 		value := common.Interface2String(v)
@@ -110,6 +110,11 @@ func GetOptions(c *gin.Context) {
 	}
 	options = append(options, &model.Option{
 		Key: "ResendKeyConfigured", Value: strconv.FormatBool(strings.TrimSpace(common.OptionMap["ResendApiKey"]) != ""),
+	})
+	// The phone code secret is write-only; the settings page learns only
+	// whether one is set.
+	options = append(options, &model.Option{
+		Key: "PhoneVerificationSendSecretConfigured", Value: strconv.FormatBool(common.OptionMap["PhoneVerificationSendSecret"] != ""),
 	})
 	common.OptionMapRWMutex.Unlock()
 	// Display the same effective expressions used by pricing and settlement,
@@ -256,6 +261,16 @@ func UpdateOption(c *gin.Context) {
 			common.ApiError(c, err)
 			return
 		}
+	case "PhoneVerificationSendURL", "PhoneVerificationCodeLength", "PhoneVerificationCodeValidMinutes", "PhoneVerificationMaxAttempts",
+		"PhoneVerificationResendSeconds", "PhoneVerificationNumberDailyLimit", "PhoneVerificationAddressHourlyLimit", "PhoneVerificationDailyLimit":
+		option.Value = strings.TrimSpace(option.Value.(string))
+		if err := model.ValidatePhoneVerificationOption(option.Key, option.Value.(string)); err != nil {
+			common.ApiError(c, err)
+			return
+		}
+	case "PhoneVerificationSendSecretConfigured":
+		common.ApiErrorT(c, "Invalid parameters")
+		return
 	case "RegisterPhoneHint":
 		if utf8.RuneCountInString(option.Value.(string)) > common.RegisterPhoneHintMaxLength {
 			common.ApiErrorT(c, "The phone number hint must be at most 200 characters")
