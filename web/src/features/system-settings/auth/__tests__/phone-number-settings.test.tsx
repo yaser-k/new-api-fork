@@ -233,6 +233,11 @@ it('turning phone verification on saves the switch, the send address and the sec
     PhoneVerificationSendURL: 'http://127.0.0.1:9000/send',
     PhoneVerificationSendSecret: 'shared-secret',
   })
+  // The server turns the switch on only once the address and secret are set.
+  expect(put.mock.calls.at(-1)?.[1]).toEqual({
+    key: 'PhoneVerificationEnabled',
+    value: true,
+  })
   await waitFor(() =>
     expect(screen.getByLabelText('Signing secret')).toHaveValue('')
   )
@@ -301,3 +306,51 @@ it('a send address that is not an http or https URL is refused on the field', as
   await waitFor(() => expect(address).toHaveAttribute('aria-invalid', 'true'))
   expect(put).not.toHaveBeenCalled()
 })
+
+it('turning phone verification off with its address cleared saves the switch first', async () => {
+  const put = mockSave()
+  const user = userEvent.setup()
+  const route = createRootRoute({
+    component: () => <EnabledFixture />,
+  })
+  const router = createRouter({
+    routeTree: route,
+    history: createMemoryHistory({ initialEntries: ['/'] }),
+  })
+  await router.load()
+  render(<RouterProvider router={router} />)
+
+  await user.click(
+    screen.getByRole('switch', { name: 'Verify phone numbers with a code' })
+  )
+  await user.clear(screen.getByLabelText('Code send address'))
+  await user.click(screen.getByRole('button', { name: 'Save Changes' }))
+
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(2))
+  expect(put.mock.calls.map(([, body]) => body)).toEqual([
+    { key: 'PhoneVerificationEnabled', value: false },
+    { key: 'PhoneVerificationSendURL', value: '' },
+  ])
+})
+
+function EnabledFixture() {
+  const [container, setContainer] = useState<HTMLDivElement | null>(null)
+  const [client] = useState(
+    () => new QueryClient({ defaultOptions: { mutations: { retry: false } } })
+  )
+  return (
+    <QueryClientProvider client={client}>
+      <div ref={setContainer} />
+      <SettingsPageProvider actionsContainer={container}>
+        <BasicAuthSection
+          defaultValues={{
+            ...defaults,
+            PhoneVerificationEnabled: true,
+            PhoneVerificationSendURL: 'http://127.0.0.1:9000/send',
+          }}
+          phoneSecretConfigured
+        />
+      </SettingsPageProvider>
+    </QueryClientProvider>
+  )
+}

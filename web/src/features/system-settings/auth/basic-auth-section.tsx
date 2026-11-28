@@ -213,6 +213,21 @@ export function BasicAuthSection({
       }
     })
 
+    // The server turns phone verification on only with its address and secret
+    // set, and keeps them while it is on: the switch goes last when it turns
+    // on and first when it turns off.
+    const phoneSwitch = updates.findIndex(
+      (update) => update.key === 'PhoneVerificationEnabled'
+    )
+    if (phoneSwitch >= 0) {
+      const [update] = updates.splice(phoneSwitch, 1)
+      if (update.value === true) {
+        updates.push(update)
+      } else {
+        updates.unshift(update)
+      }
+    }
+
     for (const update of updates) {
       await updateOption.mutateAsync(update)
     }
