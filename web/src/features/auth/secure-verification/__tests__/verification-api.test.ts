@@ -37,7 +37,7 @@ import {
   clearPasswordEncryptionCache,
   encryptPassword,
 } from '../../lib/password-encryption'
-import { checkVerificationMethods, verify } from '../api'
+import { checkVerificationMethods, isLoginChallenge, verify } from '../api'
 import type { SecurityProof } from '../types'
 
 const originalAdapter = api.defaults.adapter
@@ -498,3 +498,30 @@ it('displays a generic internal error even if the server includes database detai
   })
   expect(failure.message).toBe('Please try again later.')
 })
+
+it.each([
+  [
+    'with its details',
+    { last_digits: '89', code_length: 6, resend_after: 60 },
+    true,
+  ],
+  ['without its details', undefined, false],
+  [
+    'with details of the wrong type',
+    { last_digits: 89, code_length: 6, resend_after: 60 },
+    false,
+  ],
+])(
+  'a phone stage %s is taken as a login challenge: %s',
+  (_name, phone, expected) => {
+    expect(
+      isLoginChallenge({
+        require_verification: true,
+        flow_token: 'phone-stage',
+        expires_at: Math.floor(Date.now() / 1000) + 300,
+        methods: [{ method: 'phone', available: true }],
+        phone,
+      })
+    ).toBe(expected)
+  }
+)

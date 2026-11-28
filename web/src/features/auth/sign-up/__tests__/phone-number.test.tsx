@@ -199,3 +199,120 @@ it('without the phone number required, the sign-up page keeps its third-party si
   ).toBeInTheDocument()
   expect(screen.queryByLabelText('Phone number')).not.toBeInTheDocument()
 })
+
+function mockPhoneCodeApi() {
+  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/status') {
+      return {
+        data: {
+          success: true,
+          data: {
+            register_phone_required: true,
+            phone_verification: true,
+            register_phone_verification: true,
+            phone_code_length: 6,
+            phone_code_resend_seconds: 60,
+          },
+        },
+      }
+    }
+    return { data: { success: true, data: null } }
+  })
+  return vi.spyOn(api, 'post').mockImplementation(async (url) => {
+    if (url === '/api/verification/phone') {
+      return {
+        data: { success: true, data: { resend_after: 45, code_length: 6 } },
+      }
+    }
+    return { data: { success: true, message: '' } }
+  })
+}
+
+it('with phone verification on, the send button beside the number requests a code and shows the wait the server states', async () => {
+  const user = userEvent.setup()
+  const post = mockPhoneCodeApi()
+  await renderSignUpForm()
+
+  const send = await screen.findByRole('button', { name: 'Send code' })
+  expect(send).toBeDisabled()
+  await user.type(screen.getByLabelText('Phone number'), '07911 123456')
+  await user.click(send)
+
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/verification/phone',
+      expect.objectContaining({ phone: '07911 123456', language: 'en' }),
+      expect.objectContaining({ params: { turnstile: '' } })
+    )
+  )
+  const resend = await screen.findByRole('button', { name: 'Resend (45s)' })
+  expect(resend).toBeDisabled()
+})
+
+it('with phone verification on, the code field is written left to right and suggests one-time-code autofill', async () => {
+  mockPhoneCodeApi()
+  await renderSignUpForm()
+
+  const code = await screen.findByLabelText('Code sent to your phone number')
+  expect(code).toHaveAttribute('dir', 'ltr')
+  expect(code).toHaveAttribute('inputmode', 'numeric')
+  expect(code).toHaveAttribute('autocomplete', 'one-time-code')
+})
+
+it('with phone verification on, the sign-up posts the code in ASCII digits whatever script it was typed in', async () => {
+  const user = userEvent.setup()
+  const post = mockPhoneCodeApi()
+  await renderSignUpForm()
+
+  await fillAccount(user)
+  await user.type(screen.getByLabelText('Phone number'), '07911 123456')
+  await user.type(
+    screen.getByLabelText('Code sent to your phone number'),
+    '۰۴۸ ۲۱۳'
+  )
+  await user.click(screen.getByRole('button', { name: 'Create account' }))
+
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/user/register',
+      expect.objectContaining({
+        phone: '07911 123456',
+        phone_verification_code: '048213',
+      }),
+      expect.anything()
+    )
+  )
+})
+
+it('with phone verification on, a sign-up without the code is not sent', async () => {
+  const user = userEvent.setup()
+  const post = mockPhoneCodeApi()
+  await renderSignUpForm()
+
+  await fillAccount(user)
+  await user.type(screen.getByLabelText('Phone number'), '07911 123456')
+  await user.click(screen.getByRole('button', { name: 'Create account' }))
+
+  await waitFor(() =>
+    expect(screen.getByLabelText('Phone number')).toHaveValue('07911 123456')
+  )
+  expect(post).not.toHaveBeenCalled()
+})
+
+it('with the phone number required but verification off, the form shows no code field and posts no code', async () => {
+  const user = userEvent.setup()
+  const post = mockApi({ register_phone_required: true })
+  await renderSignUpForm()
+
+  await fillAccount(user)
+  await user.type(screen.getByLabelText('Phone number'), '07911 123456')
+  expect(screen.queryByLabelText('Code sent to your phone number')).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Send code' })).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'Create account' }))
+
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(1))
+  expect(post.mock.calls[0][1]).not.toHaveProperty(
+    'phone_verification_code',
+    expect.anything()
+  )
+})

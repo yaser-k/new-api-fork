@@ -171,6 +171,18 @@ export type AuthSettings = {
   PhoneTrunkPrefix: string
   PhoneNationalNumberPattern: string
   RegisterPhoneHint: string
+  PhoneVerificationEnabled: boolean
+  PhoneVerificationSendURL: string
+  /** Write-only: the server never returns it */
+  PhoneVerificationSendSecret: string
+  PhoneVerificationSendSecretConfigured: boolean
+  PhoneVerificationCodeLength: number
+  PhoneVerificationCodeValidMinutes: number
+  PhoneVerificationMaxAttempts: number
+  PhoneVerificationResendSeconds: number
+  PhoneVerificationNumberDailyLimit: number
+  PhoneVerificationAddressHourlyLimit: number
+  PhoneVerificationDailyLimit: number
   ServerAddress: string
   GitHubOAuthEnabled: boolean
   GitHubClientId: string

@@ -49,7 +49,9 @@ import { OAuthProviders } from '@/features/auth/components/oauth-providers'
 import { registerFormSchema } from '@/features/auth/constants'
 import { useAuthRedirect } from '@/features/auth/hooks/use-auth-redirect'
 import { useEmailVerification } from '@/features/auth/hooks/use-email-verification'
+import { usePhoneVerification } from '@/features/auth/hooks/use-phone-verification'
 import { useTurnstile } from '@/features/auth/hooks/use-turnstile'
+import { readPhoneCodeDigits } from '@/features/auth/lib/phone-code'
 import {
   getAffiliateCode,
   saveAffiliateCode,
@@ -71,6 +73,7 @@ export function SignUpForm({
   const { t } = useTranslation()
   const [isLoading, setIsLoading] = useState(false)
   const [verificationCode, setVerificationCode] = useState('')
+  const [phoneCode, setPhoneCode] = useState('')
   const [agreedToLegal, setAgreedToLegal] = useState(false)
   const [wechatCode, setWeChatCode] = useState('')
   const [isWeChatDialogOpen, setIsWeChatDialogOpen] = useState(false)
@@ -129,6 +132,16 @@ export function SignUpForm({
   // stays on the server, and the administrator may add a line of their own.
   const phoneRequired = Boolean(status?.register_phone_required)
   const phoneHint = status?.register_phone_hint
+  // With phone verification on, the number is proved by a code sent to it.
+  const phoneVerificationRequired =
+    phoneRequired && Boolean(status?.register_phone_verification)
+  const phoneVerification = usePhoneVerification({
+    resendSeconds: status?.phone_code_resend_seconds,
+    inviteToken: invitation?.token,
+    turnstileToken,
+    validateTurnstile,
+  })
+  const phoneValue = useWatch({ control: form.control, name: 'phone' })
 
   const wechatQrCodeUrl = useMemo(() => {
     return (
@@ -181,6 +194,10 @@ export function SignUpForm({
       form.setError('phone', { message: 'Phone number is required' })
       return
     }
+    if (phoneVerificationRequired && !readPhoneCodeDigits(phoneCode)) {
+      toast.error(t('Enter the code sent to your phone number'))
+      return
+    }
 
     if (!validateTurnstile()) return
 
@@ -192,6 +209,9 @@ export function SignUpForm({
         email: data.email || undefined,
         phone: phoneRequired ? data.phone : undefined,
         verification_code: verificationCode || undefined,
+        phone_verification_code: phoneVerificationRequired
+          ? readPhoneCodeDigits(phoneCode)
+          : undefined,
         aff_code: getAffiliateCode(),
         turnstile: turnstileToken,
         invite_token: invitation?.token,
@@ -214,6 +234,13 @@ export function SignUpForm({
 
   async function handleSendVerificationCode() {
     if (await sendCode(emailValue || '')) {
+      setTurnstileToken('')
+      setTurnstileWidgetKey((current) => current + 1)
+    }
+  }
+
+  async function handleSendPhoneCode() {
+    if (await phoneVerification.sendCode(phoneValue || '')) {
       setTurnstileToken('')
       setTurnstileWidgetKey((current) => current + 1)
     }
@@ -269,6 +296,14 @@ export function SignUpForm({
     })
   } else if (isSendingCode) {
     verificationCodeAction = <Loader2 className='h-4 w-4 animate-spin' />
+  }
+  let phoneCodeAction: ReactNode = t('Send code')
+  if (phoneVerification.isActive) {
+    phoneCodeAction = t('Resend ({{seconds}}s)', {
+      seconds: phoneVerification.secondsLeft,
+    })
+  } else if (phoneVerification.isSending) {
+    phoneCodeAction = <Loader2 className='h-4 w-4 animate-spin' />
   }
 
   return (
@@ -412,15 +447,34 @@ export function SignUpForm({
             render={({ field }) => (
               <FormItem>
                 <FormLabel>{t('Phone number')}</FormLabel>
-                <FormControl>
-                  <Input
-                    type='tel'
-                    inputMode='tel'
-                    autoComplete='tel'
-                    dir='ltr'
-                    {...field}
-                  />
-                </FormControl>
+                <div className='flex items-end gap-2'>
+                  <FormControl>
+                    <Input
+                      type='tel'
+                      inputMode='tel'
+                      autoComplete='tel'
+                      dir='ltr'
+                      className='flex-1'
+                      {...field}
+                    />
+                  </FormControl>
+                  {phoneVerificationRequired && (
+                    <Button
+                      variant='outline'
+                      type='button'
+                      disabled={
+                        isLoading ||
+                        phoneVerification.isSending ||
+                        phoneVerification.isActive ||
+                        !phoneValue?.trim() ||
+                        !turnstileReady
+                      }
+                      onClick={handleSendPhoneCode}
+                    >
+                      {phoneCodeAction}
+                    </Button>
+                  )}
+                </div>
                 <FormDescription>
                   {t('You can use spaces, hyphens, dots and brackets.')}
                   {phoneHint ? (
@@ -434,6 +488,25 @@ export function SignUpForm({
               </FormItem>
             )}
           />
+        )}
+
+        {phoneVerificationRequired && (
+          <div className='grid gap-2'>
+            <Label htmlFor='sign-up-phone-code'>
+              {t('Code sent to your phone number')}
+            </Label>
+            <Input
+              id='sign-up-phone-code'
+              dir='ltr'
+              inputMode='numeric'
+              autoComplete='one-time-code'
+              maxLength={
+                status?.phone_code_length ? status.phone_code_length * 2 : 20
+              }
+              value={phoneCode}
+              onChange={(event) => setPhoneCode(event.target.value)}
+            />
+          </div>
         )}
 
         {/* Turnstile */}

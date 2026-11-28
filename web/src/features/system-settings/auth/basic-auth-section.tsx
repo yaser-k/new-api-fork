@@ -22,6 +22,7 @@ import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import * as z from 'zod'
 
+import { PasswordInput } from '@/components/password-input'
 import {
   Form,
   FormControl,
@@ -34,6 +35,8 @@ import {
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber } from '@/lib/format'
 
 import {
   SettingsForm,
@@ -48,6 +51,17 @@ import { safeNumberFieldProps } from '../utils/numeric-field'
 
 const invitationHoursMessage =
   'Invitation validity must be between 1 and 720 hours'
+
+const phoneVerificationRangeMessage =
+  'Enter a whole number in the range shown below.'
+
+function phoneVerificationNumber(min: number, max: number) {
+  return z
+    .number()
+    .int(phoneVerificationRangeMessage)
+    .min(min, phoneVerificationRangeMessage)
+    .max(max, phoneVerificationRangeMessage)
+}
 
 const basicAuthSchema = z.object({
   PasswordLoginEnabled: z.boolean(),
@@ -81,17 +95,86 @@ const basicAuthSchema = z.object({
     .string()
     .trim()
     .max(200, 'The phone number hint must be at most 200 characters'),
+  PhoneVerificationEnabled: z.boolean(),
+  PhoneVerificationSendURL: z
+    .string()
+    .trim()
+    .refine(
+      (value) => value === '' || /^https?:\/\/[^/?#\s]+/i.test(value),
+      'The send address must be an http or https URL'
+    ),
+  // Write-only: empty keeps the secret the server holds.
+  PhoneVerificationSendSecret: z.string().trim(),
+  PhoneVerificationCodeLength: phoneVerificationNumber(4, 10),
+  PhoneVerificationCodeValidMinutes: phoneVerificationNumber(1, 60),
+  PhoneVerificationMaxAttempts: phoneVerificationNumber(1, 20),
+  PhoneVerificationResendSeconds: phoneVerificationNumber(10, 3600),
+  PhoneVerificationNumberDailyLimit: phoneVerificationNumber(1, 1000),
+  PhoneVerificationAddressHourlyLimit: phoneVerificationNumber(1, 100000),
+  PhoneVerificationDailyLimit: phoneVerificationNumber(0, 100000000),
 })
 
 type BasicAuthFormValues = z.infer<typeof basicAuthSchema>
 
 type BasicAuthSectionProps = {
   defaultValues: BasicAuthFormValues
+  /** Whether the server holds a phone code signing secret */
+  phoneSecretConfigured?: boolean
 }
 
-export function BasicAuthSection({ defaultValues }: BasicAuthSectionProps) {
-  const { t } = useTranslation()
+export function BasicAuthSection({
+  defaultValues,
+  phoneSecretConfigured = false,
+}: BasicAuthSectionProps) {
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const updateOption = useUpdateOption()
+
+  // The values the server accepts for each whole-number phone code option.
+  const phoneVerificationNumbers = [
+    {
+      name: 'PhoneVerificationCodeLength',
+      label: t('Code length'),
+      min: 4,
+      max: 10,
+    },
+    {
+      name: 'PhoneVerificationCodeValidMinutes',
+      label: t('Code validity (minutes)'),
+      min: 1,
+      max: 60,
+    },
+    {
+      name: 'PhoneVerificationMaxAttempts',
+      label: t('Wrong attempts before a code is void'),
+      min: 1,
+      max: 20,
+    },
+    {
+      name: 'PhoneVerificationResendSeconds',
+      label: t('Wait before another code (seconds)'),
+      min: 10,
+      max: 3600,
+    },
+    {
+      name: 'PhoneVerificationNumberDailyLimit',
+      label: t('Codes per phone number per day'),
+      min: 1,
+      max: 1000,
+    },
+    {
+      name: 'PhoneVerificationAddressHourlyLimit',
+      label: t('Codes per network address per hour'),
+      min: 1,
+      max: 100000,
+    },
+    {
+      name: 'PhoneVerificationDailyLimit',
+      label: t('Codes per day for the whole site (0 for no limit)'),
+      min: 0,
+      max: 100000000,
+    },
+  ] as const
 
   const formDefaults = useMemo<BasicAuthFormValues>(
     () => ({
@@ -132,6 +215,9 @@ export function BasicAuthSection({ defaultValues }: BasicAuthSectionProps) {
 
     for (const update of updates) {
       await updateOption.mutateAsync(update)
+    }
+    if (data.PhoneVerificationSendSecret) {
+      form.setValue('PhoneVerificationSendSecret', '')
     }
   }
 
@@ -373,6 +459,96 @@ export function BasicAuthSection({ defaultValues }: BasicAuthSectionProps) {
               </FormItem>
             )}
           />
+
+          <FormField
+            control={form.control}
+            name='PhoneVerificationEnabled'
+            render={({ field }) => (
+              <SettingsSwitchItem>
+                <SettingsSwitchContent>
+                  <FormLabel>{t('Verify phone numbers with a code')}</FormLabel>
+                  <FormDescription>
+                    {t(
+                      'Sends a one-time code to the phone number. A sign-up that gives a number needs the code, and an account whose number is not proved is asked for one at sign-in. While this is off, no code is sent and nothing changes.'
+                    )}
+                  </FormDescription>
+                </SettingsSwitchContent>
+                <FormControl>
+                  <Switch
+                    checked={field.value}
+                    onCheckedChange={field.onChange}
+                  />
+                </FormControl>
+              </SettingsSwitchItem>
+            )}
+          />
+
+          <FormField
+            control={form.control}
+            name='PhoneVerificationSendURL'
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{t('Code send address')}</FormLabel>
+                <FormControl>
+                  <Input dir='ltr' type='url' autoComplete='off' {...field} />
+                </FormControl>
+                <FormDescription>
+                  {t(
+                    'The server posts each code to this http or https address, signed with the secret below.'
+                  )}
+                </FormDescription>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+
+          <FormField
+            control={form.control}
+            name='PhoneVerificationSendSecret'
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{t('Signing secret')}</FormLabel>
+                <FormControl>
+                  <PasswordInput autoComplete='new-password' {...field} />
+                </FormControl>
+                <FormDescription>
+                  {phoneSecretConfigured
+                    ? t('A secret is set. Leave blank to keep it.')
+                    : t('No secret is set. Codes are not sent without one.')}
+                </FormDescription>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+
+          {phoneVerificationNumbers.map((option) => (
+            <FormField
+              key={option.name}
+              control={form.control}
+              name={option.name}
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>{option.label}</FormLabel>
+                  <FormControl>
+                    <Input
+                      type='number'
+                      min={option.min}
+                      max={option.max}
+                      step={1}
+                      {...safeNumberFieldProps(field)}
+                    />
+                  </FormControl>
+                  <FormDescription>
+                    {t('From {{min}} to {{max}}.', {
+                      min: formatNumber(option.min, locale),
+                      max: formatNumber(option.max, locale),
+                    })}
+                  </FormDescription>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+          ))}
 
           <FormField
             control={form.control}

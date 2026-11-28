@@ -26,6 +26,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
+import { readPhoneCodeDigits } from '../../lib/phone-code'
 import type { PasskeyDomains } from '../../passkey/assertion'
 import { PasskeyDomainSelector } from '../../passkey/components/passkey-domain-selector'
 import type {
@@ -41,6 +42,9 @@ interface SecureVerificationDialogProps {
   onCancel: () => void
   onRetry: () => void
   onInputChange: (input: VerificationInput) => void
+  /** Seconds before another phone code can be sent, 0 when it can */
+  phoneResendSeconds?: number
+  onResendPhoneCode?: () => void | Promise<void>
 }
 
 const methodLabels: Record<VerificationMethod, string> = {
@@ -49,6 +53,7 @@ const methodLabels: Record<VerificationMethod, string> = {
   password: 'Password',
   oauth: 'Linked account',
   session: 'Login session',
+  phone: 'Phone number',
 }
 
 export function SecureVerificationDialog(props: SecureVerificationDialogProps) {
@@ -63,12 +68,23 @@ export function SecureVerificationDialog(props: SecureVerificationDialogProps) {
   const login = state.request.scope === 'auth.login'
   const acceptsBackupCode =
     state.request.scope !== '2fa.backup_codes.regenerate'
+  const loginChallenge =
+    'challenge' in state.request ? state.request.challenge : undefined
+  const phoneChallenge = loginChallenge?.phone
+  const phoneResendSeconds = props.phoneResendSeconds ?? 0
   let canVerify = state.phase === 'ready' && Boolean(input)
   if (input?.method === 'password') {
     canVerify = canVerify && input.password.length > 0
   }
   if (input?.method === '2fa') {
     canVerify = canVerify && input.code.trim().length >= 6
+  }
+  if (input?.method === 'phone') {
+    const digits = readPhoneCodeDigits(input.code)
+    canVerify =
+      canVerify &&
+      /^[0-9]+$/.test(digits) &&
+      digits.length >= (phoneChallenge?.code_length ?? 4)
   }
   // Linked-account verification starts from the provider button itself.
   const showSubmit = state.phase !== 'error' && input?.method !== 'oauth'
@@ -85,6 +101,9 @@ export function SecureVerificationDialog(props: SecureVerificationDialogProps) {
         break
       case 'passkey':
         props.onInputChange({ method })
+        break
+      case 'phone':
+        props.onInputChange({ method, code: '' })
         break
       case 'oauth':
         props.onInputChange({
@@ -145,6 +164,11 @@ export function SecureVerificationDialog(props: SecureVerificationDialogProps) {
       {error && (
         <p role='alert' className='text-destructive text-sm'>
           {t(error)}
+        </p>
+      )}
+      {ready && loginChallenge?.phone_pending && (
+        <p className='text-muted-foreground text-sm'>
+          {t('After this step, a code will be sent to your phone number.')}
         </p>
       )}
       {ready && (
@@ -225,6 +249,47 @@ export function SecureVerificationDialog(props: SecureVerificationDialogProps) {
                       )
                     : t('Enter the 6-digit authenticator code.')}
                 </p>
+              </TabsContent>
+              <TabsContent value='phone' className='space-y-2'>
+                <Label htmlFor={inputId}>
+                  {t('Code sent to your phone number')}
+                </Label>
+                <Input
+                  id={inputId}
+                  dir='ltr'
+                  inputMode='numeric'
+                  autoComplete='one-time-code'
+                  autoFocus
+                  disabled={verifying}
+                  value={input.method === 'phone' ? input.code : ''}
+                  onChange={(event) =>
+                    props.onInputChange({
+                      method: 'phone',
+                      code: event.target.value,
+                    })
+                  }
+                />
+                <p className='text-muted-foreground text-sm'>
+                  {t(
+                    'Enter the code sent to the phone number ending in {{digits}}.',
+                    { digits: phoneChallenge?.last_digits ?? '' }
+                  )}
+                </p>
+                {props.onResendPhoneCode && (
+                  <Button
+                    type='button'
+                    variant='link'
+                    className='h-auto px-0'
+                    disabled={verifying || phoneResendSeconds > 0}
+                    onClick={() => void props.onResendPhoneCode?.()}
+                  >
+                    {phoneResendSeconds > 0
+                      ? t('Resend ({{seconds}}s)', {
+                          seconds: phoneResendSeconds,
+                        })
+                      : t('Resend code')}
+                  </Button>
+                )}
               </TabsContent>
               <TabsContent value='passkey' className='space-y-3'>
                 <PasskeyDomainSelector
