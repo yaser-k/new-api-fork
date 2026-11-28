@@ -593,8 +593,9 @@ func TestPasswordResetUsesStoredEmailAndSingleUseToken(t *testing.T) {
 	assert.Contains(t, resp.Body.String(), `"success":false`)
 }
 
-// The reset mail is written in the reader's language and direction, and goes
-// to the address on file, whatever case the request typed it in.
+// The reset mail is written in the reader's language and direction, inside the
+// administrator's frame for that language, with a plain-text part, and goes to
+// the address on file, whatever case the request typed it in.
 func TestPasswordResetMailIsWrittenInTheReadersDirection(t *testing.T) {
 	require.NoError(t, i18n.Init())
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
@@ -613,16 +614,18 @@ func TestPasswordResetMailIsWrittenInTheReadersDirection(t *testing.T) {
 	reader.SetSetting(dto.UserSetting{Language: "fa"})
 	require.NoError(t, db.Create(&reader).Error)
 
-	configureEmailDelivery(t, map[string]string{"EmailProvider": "resend", "ResendApiKey": "test-key", "ResendFrom": "sender@example.com"})
+	configureEmailDelivery(t, map[string]string{"EmailProvider": "resend", "ResendApiKey": "test-key", "ResendFrom": "sender@example.com",
+		common.EmailFrameOption: `{"*":"<div class=\"frame\">{{body}}</div>","fa":"<div class=\"frame-fa\" dir=\"{{dir}}\">{{body}}</div>"}`})
 	var to []string
-	sent := ""
+	sent, text := "", ""
 	http.DefaultTransport = emailHTTPTransport(func(request *http.Request) (*http.Response, error) {
 		var body struct {
 			To   []string `json:"to"`
 			HTML string   `json:"html"`
+			Text string   `json:"text"`
 		}
 		require.NoError(t, common.DecodeJson(request.Body, &body))
-		to, sent = body.To, body.HTML
+		to, sent, text = body.To, body.HTML, body.Text
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"id":"email-1"}`)), Header: make(http.Header)}, nil
 	})
 
@@ -635,8 +638,11 @@ func TestPasswordResetMailIsWrittenInTheReadersDirection(t *testing.T) {
 
 	assert.Equal(t, []string{"Reader@Example.com"}, to, "the mail goes to the address on file")
 	const rtl = ` dir="rtl" style="direction:rtl;text-align:right"`
-	assert.True(t, strings.HasPrefix(sent, `<div lang="fa"`+rtl+`>`), sent)
+	assert.True(t, strings.HasPrefix(sent, `<div class="frame-fa" dir="rtl"><div lang="fa"`+rtl+`>`), "the Persian frame holds the mail: %s", sent)
+	assert.True(t, strings.HasSuffix(sent, `</div></div>`), sent)
 	assert.Equal(t, 4, strings.Count(sent, `<p`+rtl+`>`), sent)
 	link := regexp.MustCompile(`https://gateway\.example/user/reset\?email=reader%40example\.com&amp;token=[0-9a-f]+`)
 	assert.Regexp(t, `<span dir="ltr">`+link.String()+`</span>`, sent, "the link written out stays whole in a right-to-left mail")
+	assert.Regexp(t, `https://gateway\.example/user/reset\?email=reader%40example\.com&token=[0-9a-f]+`, text, "the plain-text part carries the link")
+	assert.NotContains(t, text, "<span", "the plain-text part has no markup")
 }
