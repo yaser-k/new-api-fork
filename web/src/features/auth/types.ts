@@ -29,6 +29,8 @@ export interface LoginPayload {
   password: string
   turnstile?: string
   passwordEncryptionEnabled?: boolean
+  /** The interface language of a phone code this sign-in may send */
+  language?: string
 }
 
 export interface TwoFAPayload {
@@ -42,6 +44,7 @@ export interface RegisterPayload {
   email?: string
   phone?: string
   verification_code?: string
+  phone_verification_code?: string
   aff_code?: string
   turnstile?: string
   invite_token?: string
@@ -174,6 +177,12 @@ export interface SystemStatus {
   register_phone_required?: boolean
   /** The administrator's line under the sign-up phone field, plain text */
   register_phone_hint?: string
+  /** Phone numbers are proved with a code; set only while that is on */
+  phone_verification?: boolean
+  /** Sign-up needs the code sent to its phone number */
+  register_phone_verification?: boolean
+  phone_code_length?: number
+  phone_code_resend_seconds?: number
   self_use_mode_enabled?: boolean
   display_in_currency?: boolean
   display_token_stat_enabled?: boolean

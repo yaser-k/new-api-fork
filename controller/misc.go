@@ -141,6 +141,14 @@ func GetStatus(c *gin.Context) {
 	if common.RegisterPhoneHint != "" {
 		data["register_phone_hint"] = common.RegisterPhoneHint
 	}
+	// With the switch off the answer is as before. The send address and the
+	// secret never appear here.
+	if common.PhoneVerificationEnabled {
+		data["phone_verification"] = true
+		data["register_phone_verification"] = common.RegisterPhoneRequiredEnabled
+		data["phone_code_length"] = common.PhoneVerificationCodeLength
+		data["phone_code_resend_seconds"] = common.PhoneVerificationResendSeconds
+	}
 	if cs.ApiInfoEnabled {
 		data["api_info"] = console_setting.GetApiInfo()
 	}
@@ -266,6 +274,79 @@ func SendEmailVerification(c *gin.Context) {
 		"message": "",
 	})
 	return
+}
+
+// SendPhoneVerification sends the registration code to a number, under the
+// same registration switches as the sign-up it is for: the public switches,
+// or an invitation that is still open. A number another account holds is
+// refused as the email code refuses an address in use.
+func SendPhoneVerification(c *gin.Context) {
+	if !common.PhoneVerificationEnabled || !common.RegisterPhoneRequiredEnabled {
+		common.ApiError(c, model.ErrPhoneVerificationDisabled)
+		return
+	}
+	var request struct {
+		Phone       string `json:"phone"`
+		InviteToken string `json:"invite_token"`
+		Language    string `json:"language"`
+	}
+	if err := common.DecodeJson(c.Request.Body, &request); err != nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if request.InviteToken != "" {
+		if openInvitation(c, request.InviteToken) == nil {
+			return
+		}
+	} else if !common.RegisterEnabled {
+		common.ApiErrorT(c, "New user registration has been disabled by administrator")
+		return
+	} else if !common.PasswordRegisterEnabled {
+		common.ApiErrorT(c, "Password registration has been disabled by administrator, please use third-party account verification")
+		return
+	}
+	phone, err := model.CurrentPhoneNumberFormat().Normalize(request.Phone)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if err := model.EnsurePhoneNumberAvailable(phone, 0); err != nil {
+		if errors.Is(err, model.ErrPhoneNumberTaken) {
+			common.ApiError(c, err)
+			return
+		}
+		common.SysLog(common.LogText("phone number availability check failed: %v", err))
+		common.ApiErrorT(c, "Database error, please contact the administrator")
+		return
+	}
+	sent, err := service.SendPhoneCode(c.Request.Context(), model.PhoneCodePurposeRegister, model.PhoneCodePurposeRegister, phone, phoneCodeClient(c, request.Language))
+	if err != nil {
+		writePhoneCodeError(c, err)
+		return
+	}
+	common.ApiSuccess(c, sent)
+}
+
+// phoneCodeClient is the requester of a phone code: its address and the
+// interface language it states, with the browser's language as a fallback.
+func phoneCodeClient(c *gin.Context, language string) service.PhoneCodeClient {
+	header, _, _ := strings.Cut(c.GetHeader("Accept-Language"), ",")
+	header, _, _ = strings.Cut(header, ";")
+	return service.PhoneCodeClient{Address: c.ClientIP(), Language: language, HeaderLanguage: strings.TrimSpace(header)}
+}
+
+// writePhoneCodeError answers a refused phone code with its message.
+func writePhoneCodeError(c *gin.Context, err error) {
+	var wait *model.PhoneCodeWaitError
+	var message *common.Message
+	switch {
+	case errors.As(err, &wait):
+		common.ApiError(c, wait.Message())
+	case errors.As(err, &message):
+		common.ApiError(c, err)
+	default:
+		writeSecurityOperationError(c, err)
+	}
 }
 
 func SendPasswordResetEmail(c *gin.Context) {

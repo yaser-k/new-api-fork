@@ -71,6 +71,7 @@ export async function login(payload: LoginPayload): Promise<LoginResponse> {
       {
         username: payload.username,
         ...passwordFields,
+        ...(payload.language ? { language: payload.language } : {}),
       },
       { skipAuthRefresh: true }
     )
@@ -261,6 +262,17 @@ export async function sendEmailVerification(
 ): Promise<ApiResponse> {
   const res = await api.get('/api/verification', {
     params: { email, turnstile },
+  })
+  return res.data
+}
+
+// Send the sign-up code to a phone number
+export async function sendPhoneVerification(
+  payload: { phone: string; invite_token?: string; language?: string },
+  turnstile?: string
+): Promise<ApiResponse<{ resend_after?: number; code_length?: number }>> {
+  const res = await api.post('/api/verification/phone', payload, {
+    params: { turnstile: turnstile ?? '' },
   })
   return res.data
 }
