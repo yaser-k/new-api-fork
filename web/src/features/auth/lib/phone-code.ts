@@ -16,9 +16,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import i18next from 'i18next'
-
-import { normalizeInterfaceLanguage } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 
 const DECIMAL_DIGIT = /^\p{Nd}$/u
@@ -54,13 +51,6 @@ export function readPhoneCodeDigits(value: string): string {
     }
   }
   return code
-}
-
-/** The interface language a phone code message is written in. */
-export function phoneCodeLanguage(): string {
-  return normalizeInterfaceLanguage(
-    i18next.resolvedLanguage || i18next.language
-  )
 }
 
 /**

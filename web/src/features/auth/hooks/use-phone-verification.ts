@@ -21,12 +21,12 @@ import { useState } from 'react'
 import { toast } from 'sonner'
 
 import { useCountdown } from '@/hooks/use-countdown'
+import { currentInterfaceLanguage } from '@/i18n/languages'
 import { handleServerError } from '@/lib/handle-server-error'
 import { AuthOperationError } from '@/lib/secure-verification'
 import { createServerError } from '@/lib/server-error-message'
 
 import { sendPhoneVerification } from '../api'
-import { phoneCodeLanguage } from '../lib/phone-code'
 
 interface UsePhoneVerificationOptions {
   /** The wait the server states when a code is sent, in seconds */
@@ -62,7 +62,7 @@ export function usePhoneVerification(options: UsePhoneVerificationOptions) {
         {
           phone,
           invite_token: options.inviteToken,
-          language: phoneCodeLanguage(),
+          language: currentInterfaceLanguage(),
         },
         options.turnstileToken
       )

@@ -182,7 +182,12 @@ it('lets a pending login switch from Passkey to 2FA without using authenticated 
   await waitFor(() => expect(result).toHaveBeenCalledExactlyOnceWith(bundle))
   expect(post).toHaveBeenCalledExactlyOnceWith(
     '/api/user/login/verify',
-    { flow_token: 'pending-login', method: '2fa', code: '123456' },
+    {
+      flow_token: 'pending-login',
+      method: '2fa',
+      code: '123456',
+      language: 'en',
+    },
     expect.objectContaining({
       skipAuthRefresh: true,
       signal: expect.any(AbortSignal),
@@ -636,7 +641,12 @@ it('the phone stage of a sign-in shows only the last digits of the number and po
   )
   expect(post).toHaveBeenCalledExactlyOnceWith(
     '/api/user/login/verify',
-    { flow_token: 'phone-stage', method: 'phone', code: '048213' },
+    {
+      flow_token: 'phone-stage',
+      method: 'phone',
+      code: '048213',
+      language: 'en',
+    },
     expect.objectContaining({ skipAuthRefresh: true })
   )
 })
@@ -699,7 +709,12 @@ it('a second factor that opens the phone stage moves the same dialog to the phon
   expect(post).toHaveBeenNthCalledWith(
     2,
     '/api/user/login/verify',
-    { flow_token: 'phone-stage', method: 'phone', code: '048213' },
+    {
+      flow_token: 'phone-stage',
+      method: 'phone',
+      code: '048213',
+      language: 'en',
+    },
     expect.anything()
   )
 })
@@ -722,6 +737,48 @@ it('once the wait has passed, the phone stage asks the server for another code a
     expect.objectContaining({ skipAuthRefresh: true })
   )
 })
+
+it.each(['fa', 'zhCN'])(
+  'with the %s interface, the step that completes the sign-in sends that language for the mail it may cause',
+  async (language) => {
+    await i18next.changeLanguage(language)
+    try {
+      const post = vi
+        .spyOn(api, 'post')
+        .mockResolvedValue({ data: { success: true, data: phoneBundle } })
+      const result = vi.fn()
+      const user = userEvent.setup()
+      render(
+        <LoginHarness
+          onResult={result}
+          challenge={{
+            require_verification: true,
+            flow_token: 'factor-only',
+            expires_at: Math.floor(Date.now() / 1000) + 300,
+            methods: [{ method: '2fa', available: true }],
+          }}
+        />
+      )
+      await user.click(screen.getByRole('button', { name: 'Continue sign-in' }))
+      await user.type(
+        await screen.findByLabelText('Authenticator code or backup code'),
+        '123456'
+      )
+      await user.click(screen.getByRole('button', { name: 'Verify' }))
+
+      await waitFor(() =>
+        expect(result).toHaveBeenCalledExactlyOnceWith(phoneBundle)
+      )
+      expect(post).toHaveBeenCalledExactlyOnceWith(
+        '/api/user/login/verify',
+        { flow_token: 'factor-only', method: '2fa', code: '123456', language },
+        expect.anything()
+      )
+    } finally {
+      await i18next.changeLanguage('en')
+    }
+  }
+)
 
 it.each([
   ['fa', 'Enter the code sent to the phone number ending in ۰۵.'],

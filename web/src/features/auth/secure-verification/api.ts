@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { currentInterfaceLanguage } from '@/i18n/languages'
 import { api, isAuthBundle } from '@/lib/api'
 import { buildOAuthAuthorizationUrl } from '@/lib/oauth'
 import { isPasskeySupported } from '@/lib/passkey'
@@ -29,7 +30,7 @@ import type { AuthBundle } from '@/stores/auth-store'
 import { createOAuthAuthorization } from '../api'
 import { openOAuthPopup } from '../lib/oauth-popup'
 import { encryptPassword } from '../lib/password-encryption'
-import { phoneCodeLanguage, readPhoneCodeDigits } from '../lib/phone-code'
+import { readPhoneCodeDigits } from '../lib/phone-code'
 import {
   beginPasskeyVerification,
   finishPasskeyVerification,
@@ -131,7 +132,10 @@ export async function resendLoginPhoneCode(
   const result = await authResult<{ resend_after?: number }>(
     api.post(
       '/api/user/login/phone/resend',
-      { flow_token: challenge.flow_token, language: phoneCodeLanguage() },
+      {
+        flow_token: challenge.flow_token,
+        language: currentInterfaceLanguage(),
+      },
       { ...authRequestOptions, skipAuthRefresh: true, signal }
     )
   )
@@ -178,10 +182,9 @@ export async function verifyLogin(
     )
   }
   const options = { ...authRequestOptions, skipAuthRefresh: true, signal }
-  // The phone stage that follows writes its message in this language.
-  const language = challenge.phone_pending
-    ? { language: phoneCodeLanguage() }
-    : {}
+  // The phone stage that may follow, and mail the sign-in may cause, are
+  // written in this language.
+  const language = currentInterfaceLanguage()
   let result: unknown
   if (input.method === '2fa') {
     result = await authResult(
@@ -191,7 +194,7 @@ export async function verifyLogin(
           flow_token: challenge.flow_token,
           method: '2fa',
           code: input.code.trim(),
-          ...language,
+          language,
         },
         options
       )
@@ -204,6 +207,7 @@ export async function verifyLogin(
           flow_token: challenge.flow_token,
           method: 'phone',
           code: readPhoneCodeDigits(input.code),
+          language,
         },
         options
       )
@@ -231,7 +235,7 @@ export async function verifyLogin(
           flow_token: challenge.flow_token,
           passkey_flow_token: passkey.flowToken,
           credential: passkey.assertion,
-          ...language,
+          language,
         },
         options
       )
