@@ -110,6 +110,12 @@ var RegisterPhoneHint = ""
 
 const RegisterPhoneHintMaxLength = 200 // characters
 
+// RegisterPhonePlaceholder is the example the administrator writes inside the
+// sign-up phone field, shown as plain text; empty shows none.
+var RegisterPhonePlaceholder = ""
+
+const RegisterPhonePlaceholderMaxLength = 50 // characters
+
 // PhoneVerificationEnabled proves phone numbers with a one-time code sent to
 // the number: a sign-up that carries a number needs the code, and an account
 // whose number is not proved is asked for one at sign-in. The code goes to

@@ -136,6 +136,9 @@ func GetStatus(c *gin.Context) {
 	if common.RegisterPhoneHint != "" {
 		data["register_phone_hint"] = common.RegisterPhoneHint
 	}
+	if common.RegisterPhonePlaceholder != "" {
+		data["register_phone_placeholder"] = common.RegisterPhonePlaceholder
+	}
 	// With the switch off the answer is as before. The send address and the
 	// secret never appear here.
 	if common.PhoneVerificationEnabled {

@@ -288,6 +288,11 @@ func UpdateOption(c *gin.Context) {
 			common.ApiErrorT(c, "The phone number hint must be at most 200 characters")
 			return
 		}
+	case "RegisterPhonePlaceholder":
+		if utf8.RuneCountInString(option.Value.(string)) > common.RegisterPhonePlaceholderMaxLength {
+			common.ApiErrorT(c, "The phone number placeholder must be at most 50 characters")
+			return
+		}
 	case "WeChatAuthEnabled":
 		if option.Value == "true" && common.WeChatServerAddress == "" {
 			common.ApiErrorT(c, "Cannot enable WeChat login. Enter the WeChat login settings first.")

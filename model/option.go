@@ -72,6 +72,7 @@ func InitOptionMap() {
 	common.OptionMap["PhoneTrunkPrefix"] = common.PhoneTrunkPrefix
 	common.OptionMap["PhoneNationalNumberPattern"] = common.PhoneNationalNumberPattern
 	common.OptionMap["RegisterPhoneHint"] = common.RegisterPhoneHint
+	common.OptionMap["RegisterPhonePlaceholder"] = common.RegisterPhonePlaceholder
 	common.OptionMap["PhoneVerificationEnabled"] = strconv.FormatBool(common.PhoneVerificationEnabled)
 	common.OptionMap["PhoneVerificationSendURL"] = common.PhoneVerificationSendURL
 	common.OptionMap["PhoneVerificationSendSecret"] = ""
@@ -540,6 +541,8 @@ func updateOptionMap(key string, value string) (err error) {
 		common.PhoneNationalNumberPattern = value
 	case "RegisterPhoneHint":
 		common.RegisterPhoneHint = value
+	case "RegisterPhonePlaceholder":
+		common.RegisterPhonePlaceholder = value
 	case "PhoneVerificationSendURL":
 		common.PhoneVerificationSendURL = value
 	case "PhoneVerificationSendSecret":
