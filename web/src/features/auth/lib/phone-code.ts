@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import i18next from 'i18next'
 
 import { normalizeInterfaceLanguage } from '@/i18n/languages'
+import { formatNumber } from '@/lib/format'
 
 const DECIMAL_DIGIT = /^\p{Nd}$/u
 // Spaces, hyphens and direction marks a code may be written or pasted with.
@@ -59,5 +60,16 @@ export function readPhoneCodeDigits(value: string): string {
 export function phoneCodeLanguage(): string {
   return normalizeInterfaceLanguage(
     i18next.resolvedLanguage || i18next.language
+  )
+}
+
+/**
+ * Writes the ASCII digits of value in the digits of an Intl locale (Persian
+ * digits for Persian), one by one, so leading zeros stay. Without a locale
+ * the runtime's default is used.
+ */
+export function localizeDigits(value: string, locale?: string): string {
+  return value.replaceAll(/[0-9]/g, (digit) =>
+    formatNumber(Number(digit), locale)
   )
 }

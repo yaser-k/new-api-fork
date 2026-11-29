@@ -18,7 +18,9 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { describe, expect, it } from 'vitest'
 
-import { readPhoneCodeDigits } from '../phone-code'
+import { toIntlLocale } from '@/i18n/languages'
+
+import { localizeDigits, readPhoneCodeDigits } from '../phone-code'
 
 describe('readPhoneCodeDigits', () => {
   it.each([
@@ -44,4 +46,23 @@ describe('readPhoneCodeDigits', () => {
   it('reads an empty field as no code', () => {
     expect(readPhoneCodeDigits('')).toBe('')
   })
+})
+
+describe('localizeDigits', () => {
+  it.each([
+    ['zhCN', '05'],
+    ['zhTW', '05'],
+    ['en', '05'],
+    ['fr', '05'],
+    ['ru', '05'],
+    ['ja', '05'],
+    ['vi', '05'],
+    ['fa', '۰۵'],
+    ['not a language', '05'],
+  ])(
+    'writes the last digits in the %s interface as %s, leading zero kept',
+    (language, expected) => {
+      expect(localizeDigits('05', toIntlLocale(language))).toBe(expected)
+    }
+  )
 })

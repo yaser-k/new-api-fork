@@ -25,8 +25,9 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { toIntlLocale } from '@/i18n/languages'
 
-import { readPhoneCodeDigits } from '../../lib/phone-code'
+import { localizeDigits, readPhoneCodeDigits } from '../../lib/phone-code'
 import type { PasskeyDomains } from '../../passkey/assertion'
 import { PasskeyDomainSelector } from '../../passkey/components/passkey-domain-selector'
 import type {
@@ -53,11 +54,12 @@ const methodLabels: Record<VerificationMethod, string> = {
   password: 'Password',
   oauth: 'Linked account',
   session: 'Login session',
-  phone: 'Phone number',
+  phone: 'Mobile number',
 }
 
 export function SecureVerificationDialog(props: SecureVerificationDialogProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const inputId = useId()
   const state = props.state
   if (state.phase === 'idle') return null
@@ -272,7 +274,12 @@ export function SecureVerificationDialog(props: SecureVerificationDialogProps) {
                 <p className='text-muted-foreground text-sm'>
                   {t(
                     'Enter the code sent to the phone number ending in {{digits}}.',
-                    { digits: phoneChallenge?.last_digits ?? '' }
+                    {
+                      digits: localizeDigits(
+                        phoneChallenge?.last_digits ?? '',
+                        locale
+                      ),
+                    }
                   )}
                 </p>
                 {props.onResendPhoneCode && (

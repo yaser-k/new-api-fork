@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import i18next from 'i18next'
 import { useState } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 
@@ -574,13 +575,17 @@ it('verifies with the clicked provider when several linked accounts are availabl
   ).toBeDisabled()
 })
 
-function phoneStage(resendAfter = 60): LoginChallenge {
+function phoneStage(resendAfter = 60, lastDigits = '89'): LoginChallenge {
   return {
     require_verification: true,
     flow_token: 'phone-stage',
     expires_at: Math.floor(Date.now() / 1000) + 300,
     methods: [{ method: 'phone', available: true }],
-    phone: { last_digits: '89', code_length: 6, resend_after: resendAfter },
+    phone: {
+      last_digits: lastDigits,
+      code_length: 6,
+      resend_after: resendAfter,
+    },
   }
 }
 
@@ -611,7 +616,7 @@ it('the phone stage of a sign-in shows only the last digits of the number and po
   await user.click(screen.getByRole('button', { name: 'Continue sign-in' }))
 
   expect(
-    await screen.findByRole('tab', { name: 'Phone number' })
+    await screen.findByRole('tab', { name: 'Mobile number' })
   ).toHaveAttribute('aria-selected', 'true')
   expect(
     screen.getByText('Enter the code sent to the phone number ending in 89.')
@@ -717,3 +722,23 @@ it('once the wait has passed, the phone stage asks the server for another code a
     expect.objectContaining({ skipAuthRefresh: true })
   )
 })
+
+it.each([
+  ['fa', 'Enter the code sent to the phone number ending in ۰۵.'],
+  ['en', 'Enter the code sent to the phone number ending in 05.'],
+])(
+  'with the %s interface, the last digits of the number are written in its digits',
+  async (language, sentence) => {
+    await i18next.changeLanguage(language)
+    try {
+      const user = userEvent.setup()
+      render(
+        <LoginHarness onResult={vi.fn()} challenge={phoneStage(60, '05')} />
+      )
+      await user.click(screen.getByRole('button', { name: 'Continue sign-in' }))
+      expect(await screen.findByText(sentence)).toBeInTheDocument()
+    } finally {
+      await i18next.changeLanguage('en')
+    }
+  }
+)
