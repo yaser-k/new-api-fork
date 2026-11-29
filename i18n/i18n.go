@@ -236,6 +236,20 @@ func StatePageLang(c *gin.Context, page string) {
 	}
 }
 
+// InterfaceLanguageCode returns the web console's code for a language of
+// SupportedLanguages, as the console's language preference saves it: zhCN and
+// zhTW for Chinese, the language itself otherwise.
+func InterfaceLanguageCode(lang string) string {
+	switch lang {
+	case LangZhCN:
+		return "zhCN"
+	case LangZhTW:
+		return "zhTW"
+	default:
+		return lang
+	}
+}
+
 // SupportedLanguages returns a list of supported language codes
 func SupportedLanguages() []string {
 	return []string{LangZhCN, LangZhTW, LangEn, LangFa}

@@ -240,6 +240,8 @@ func writeLoginResponse(c *gin.Context, user *model.User, bundle *service.AuthBu
 type registerRequest struct {
 	invitationRegisterRequest
 	PhoneVerificationCode string `json:"phone_verification_code"`
+	// Language is the interface language of the sign-up page.
+	Language string `json:"language"`
 }
 
 func Register(c *gin.Context) {
@@ -353,6 +355,11 @@ func Register(c *gin.Context) {
 	if phone != "" {
 		cleanUser.Phone = &phone
 		cleanUser.PhoneVerifiedAt = phoneVerifiedAt
+	}
+	// The account keeps the page's language as the language preference saves
+	// it, when the server writes that language.
+	if lang := i18n.SupportedLang(request.Language); lang != "" {
+		cleanUser.SetSetting(dto.UserSetting{Language: i18n.InterfaceLanguageCode(lang)})
 	}
 	// Each run inserts the account from the same values; see RetryPhoneNumberRace.
 	err = model.RetryPhoneNumberRace(c.Request.Context(), &cleanUser, func() error {
