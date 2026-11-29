@@ -177,6 +177,8 @@ export interface SystemStatus {
   register_phone_required?: boolean
   /** The administrator's line under the sign-up phone field, plain text */
   register_phone_hint?: string
+  /** The administrator's example inside the sign-up phone field */
+  register_phone_placeholder?: string
   /** Phone numbers are proved with a code; set only while that is on */
   phone_verification?: boolean
   /** Sign-up needs the code sent to its phone number */
