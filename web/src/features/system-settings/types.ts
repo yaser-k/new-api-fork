@@ -171,6 +171,7 @@ export type AuthSettings = {
   PhoneTrunkPrefix: string
   PhoneNationalNumberPattern: string
   RegisterPhoneHint: string
+  RegisterPhonePlaceholder: string
   PhoneVerificationEnabled: boolean
   PhoneVerificationSendURL: string
   /** Write-only: the server never returns it */

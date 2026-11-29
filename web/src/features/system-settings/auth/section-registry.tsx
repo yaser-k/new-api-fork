@@ -45,6 +45,7 @@ const AUTH_SECTIONS = [
           PhoneTrunkPrefix: settings.PhoneTrunkPrefix,
           PhoneNationalNumberPattern: settings.PhoneNationalNumberPattern,
           RegisterPhoneHint: settings.RegisterPhoneHint,
+          RegisterPhonePlaceholder: settings.RegisterPhonePlaceholder,
           PhoneVerificationEnabled: settings.PhoneVerificationEnabled,
           PhoneVerificationSendURL: settings.PhoneVerificationSendURL,
           PhoneVerificationSendSecret: '',

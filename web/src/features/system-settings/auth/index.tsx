@@ -39,6 +39,7 @@ const defaultAuthSettings: AuthSettings = {
   PhoneTrunkPrefix: '',
   PhoneNationalNumberPattern: '',
   RegisterPhoneHint: '',
+  RegisterPhonePlaceholder: '',
   PhoneVerificationEnabled: false,
   PhoneVerificationSendURL: '',
   PhoneVerificationSendSecret: '',

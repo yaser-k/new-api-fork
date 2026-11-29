@@ -45,6 +45,7 @@ const STATUS_RELATED_KEYS = new Set([
   'ServerAddress',
   'RegisterPhoneRequiredEnabled',
   'RegisterPhoneHint',
+  'RegisterPhonePlaceholder',
   'PhoneVerificationEnabled',
   'PhoneVerificationCodeLength',
   'PhoneVerificationResendSeconds',

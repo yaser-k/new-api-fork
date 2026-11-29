@@ -49,6 +49,7 @@ const defaults = {
   PhoneTrunkPrefix: '',
   PhoneNationalNumberPattern: '',
   RegisterPhoneHint: '',
+  RegisterPhonePlaceholder: '',
   PhoneVerificationEnabled: false,
   PhoneVerificationSendURL: '',
   PhoneVerificationSendSecret: '',
@@ -354,3 +355,43 @@ function EnabledFixture() {
     </QueryClientProvider>
   )
 }
+
+it('the example for the sign-up phone field is saved trimmed and says where it shows', async () => {
+  const put = mockSave()
+  const user = userEvent.setup()
+  await renderSettings()
+
+  const placeholder = screen.getByLabelText('Phone number placeholder')
+  expect(placeholder).toHaveAccessibleDescription(
+    'The example shown inside the number field on the sign-up page. Leave empty to show none.'
+  )
+  await user.type(placeholder, '  07911 123456  ')
+  await user.click(screen.getByRole('button', { name: 'Save Changes' }))
+
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+  expect(put.mock.calls[0][1]).toEqual({
+    key: 'RegisterPhonePlaceholder',
+    value: '07911 123456',
+  })
+})
+
+it('an example longer than 50 characters is refused on the field before saving', async () => {
+  const put = mockSave()
+  const user = userEvent.setup()
+  await renderSettings()
+
+  const placeholder = screen.getByLabelText('Phone number placeholder')
+  await user.click(placeholder)
+  await user.paste('x'.repeat(51))
+  await user.click(screen.getByRole('button', { name: 'Save Changes' }))
+
+  await waitFor(() =>
+    expect(placeholder).toHaveAttribute('aria-invalid', 'true')
+  )
+  expect(placeholder).toHaveAccessibleDescription(
+    expect.stringContaining(
+      'The phone number placeholder must be at most 50 characters'
+    )
+  )
+  expect(put).not.toHaveBeenCalled()
+})

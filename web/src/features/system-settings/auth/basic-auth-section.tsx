@@ -95,6 +95,10 @@ const basicAuthSchema = z.object({
     .string()
     .trim()
     .max(200, 'The phone number hint must be at most 200 characters'),
+  RegisterPhonePlaceholder: z
+    .string()
+    .trim()
+    .max(50, 'The phone number placeholder must be at most 50 characters'),
   PhoneVerificationEnabled: z.boolean(),
   PhoneVerificationSendURL: z
     .string()
@@ -468,6 +472,25 @@ export function BasicAuthSection({
                 <FormDescription>
                   {t(
                     'Shown under the phone field on the sign-up page, as plain text. Leave empty to show none.'
+                  )}
+                </FormDescription>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+
+          <FormField
+            control={form.control}
+            name='RegisterPhonePlaceholder'
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{t('Phone number placeholder')}</FormLabel>
+                <FormControl>
+                  <Input {...field} />
+                </FormControl>
+                <FormDescription>
+                  {t(
+                    'The example shown inside the number field on the sign-up page. Leave empty to show none.'
                   )}
                 </FormDescription>
                 <FormMessage />
