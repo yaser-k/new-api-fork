@@ -244,6 +244,7 @@ func SendEmailVerification(c *gin.Context) {
 		common.ApiErrorT(c, "Email address is already in use")
 		return
 	}
+	i18n.StatePageLang(c, c.Query("language"))
 	code := common.GenerateVerificationCode(6)
 	common.RegisterVerificationCodeWithKey(email, code, common.EmailVerificationPurpose)
 	// The address may not belong to an account yet, so the mail follows the
@@ -347,6 +348,8 @@ func SendPasswordResetEmail(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	// An account without a saved language gets the mail in the page's language.
+	i18n.StatePageLang(c, c.Query("language"))
 	if user, err := model.GetUniqueUserByEmail(email); err == nil {
 		storedEmail := model.NormalizeEmail(user.Email)
 		if storedEmail != "" && storedEmail == email {

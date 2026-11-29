@@ -26,6 +26,8 @@ func VerifyLogin(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	// Mail the sign-in causes follows the page when the account saved no language.
+	i18n.StatePageLang(c, request.Language)
 	if request.Method == "" {
 		request.Method = service.VerificationMethodTwoFA
 	}
@@ -155,6 +157,7 @@ func LoginPasskeyFinish(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	i18n.StatePageLang(c, request.Language)
 	verification, err := service.RequireLoginVerification(request.FlowToken, service.VerificationMethodPasskey)
 	if err != nil {
 		writeSecurityOperationError(c, err)
