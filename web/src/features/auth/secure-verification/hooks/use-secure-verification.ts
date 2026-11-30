@@ -18,6 +18,8 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
 
+import { useCountdown } from '@/hooks/use-countdown'
+import { isAuthBundle } from '@/lib/api'
 import { AuthOperationError } from '@/lib/secure-verification'
 import type { AuthBundle } from '@/stores/auth-store'
 
@@ -25,6 +27,7 @@ import type { PasskeyDomains } from '../../passkey/assertion'
 import {
   checkVerificationMethods,
   getLoginVerificationRequirements,
+  resendLoginPhoneCode,
   verify,
   verifyLogin,
 } from '../api'
@@ -46,6 +49,11 @@ type VerificationAction =
   | { type: 'input'; input: VerificationInput }
   | { type: 'submit' }
   | { type: 'error'; error: string }
+  | {
+      type: 'next'
+      request: VerificationRequest
+      requirements: VerificationRequirements
+    }
 
 function verificationReducer(
   state: SecureVerificationState,
@@ -80,6 +88,9 @@ function verificationReducer(
             provider: action.requirements.oauth_providers[0]?.slug ?? '',
           }
           break
+        case 'phone':
+          input = { method: 'phone', code: '' }
+          break
       }
       return {
         phase: 'ready',
@@ -88,6 +99,15 @@ function verificationReducer(
         input,
       }
     }
+    case 'next':
+      // A completed second factor opened the phone stage of the sign-in.
+      if (state.phase !== 'verifying') return state
+      return {
+        phase: 'ready',
+        request: action.request,
+        requirements: action.requirements,
+        input: { method: 'phone', code: '' },
+      }
     case 'input':
       if (
         state.phase !== 'ready' ||
@@ -105,6 +125,7 @@ function verificationReducer(
         input = { method: 'password', password: '' }
       }
       if (input?.method === '2fa') input = { method: '2fa', code: '' }
+      if (input?.method === 'phone') input = { method: 'phone', code: '' }
       return { ...state, phase: 'verifying', input, error: undefined }
     }
     case 'error':
@@ -144,6 +165,8 @@ export function useSecureVerification() {
   const [passkeyDomains, setPasskeyDomains] = useState<PasskeyDomains | null>(
     null
   )
+  const phoneResend = useCountdown({ initialSeconds: 60 })
+  const { start: startPhoneResend, reset: resetPhoneResend } = phoneResend
 
   const cancel = useCallback(() => {
     const current = pending.current
@@ -152,37 +175,63 @@ export function useSecureVerification() {
     if (current) current.initialPassword = undefined
     current?.resolve(null)
     setPasskeyDomains(null)
+    resetPhoneResend()
     dispatch({ type: 'reset' })
-  }, [])
+  }, [resetPhoneResend])
 
   useEffect(() => cancel, [cancel])
 
-  const loadRequirements = useCallback(async (current: PendingVerification) => {
-    dispatch({ type: 'loading', request: current.request })
-    try {
-      const requirements =
-        current.kind === 'login'
-          ? await getLoginVerificationRequirements(
-              current.request.challenge,
+  const loadRequirements = useCallback(
+    async (current: PendingVerification) => {
+      dispatch({ type: 'loading', request: current.request })
+      try {
+        const requirements =
+          current.kind === 'login'
+            ? await getLoginVerificationRequirements(
+                current.request.challenge,
+                current.controller.signal
+              )
+            : await checkVerificationMethods(
+                current.request.scope,
+                current.controller.signal
+              )
+        if (pending.current !== current) return
+        const initialPassword = current.initialPassword
+        current.initialPassword = undefined
+        if (
+          current.kind === 'operation' &&
+          initialPassword !== undefined &&
+          requirements.methods.length === 1 &&
+          requirements.methods[0].method === 'password' &&
+          requirements.methods[0].available
+        ) {
+          try {
+            const proof = await verify(
+              { method: 'password', password: initialPassword },
+              current.request,
+              requirements.password_encryption_enabled,
               current.controller.signal
             )
-          : await checkVerificationMethods(
-              current.request.scope,
-              current.controller.signal
-            )
-      if (pending.current !== current) return
-      const initialPassword = current.initialPassword
-      current.initialPassword = undefined
-      if (
-        current.kind === 'operation' &&
-        initialPassword !== undefined &&
-        requirements.methods.length === 1 &&
-        requirements.methods[0].method === 'password' &&
-        requirements.methods[0].available
-      ) {
-        try {
+            if (pending.current !== current) return
+            pending.current = null
+            dispatch({ type: 'reset' })
+            current.resolve(proof)
+          } catch (error) {
+            if (pending.current !== current) return
+            pending.current = null
+            dispatch({ type: 'reset' })
+            current.reject(error)
+          }
+          return
+        }
+        if (
+          current.kind === 'operation' &&
+          requirements.methods.length === 1 &&
+          requirements.methods[0].method === 'session' &&
+          requirements.methods[0].available
+        ) {
           const proof = await verify(
-            { method: 'password', password: initialPassword },
+            { method: 'session' },
             current.request,
             requirements.password_encryption_enabled,
             current.controller.signal
@@ -191,44 +240,25 @@ export function useSecureVerification() {
           pending.current = null
           dispatch({ type: 'reset' })
           current.resolve(proof)
-        } catch (error) {
-          if (pending.current !== current) return
-          pending.current = null
-          dispatch({ type: 'reset' })
-          current.reject(error)
+          return
         }
-        return
+        if (pending.current === current) {
+          dispatch({ type: 'loaded', requirements })
+          if (current.kind === 'login' && current.request.challenge.phone) {
+            startPhoneResend(current.request.challenge.phone.resend_after)
+          }
+        }
+      } catch (error) {
+        if (pending.current === current) {
+          dispatch({
+            type: 'error',
+            error: AuthOperationError.from(error).message,
+          })
+        }
       }
-      if (
-        current.kind === 'operation' &&
-        requirements.methods.length === 1 &&
-        requirements.methods[0].method === 'session' &&
-        requirements.methods[0].available
-      ) {
-        const proof = await verify(
-          { method: 'session' },
-          current.request,
-          requirements.password_encryption_enabled,
-          current.controller.signal
-        )
-        if (pending.current !== current) return
-        pending.current = null
-        dispatch({ type: 'reset' })
-        current.resolve(proof)
-        return
-      }
-      if (pending.current === current) {
-        dispatch({ type: 'loaded', requirements })
-      }
-    } catch (error) {
-      if (pending.current === current) {
-        dispatch({
-          type: 'error',
-          error: AuthOperationError.from(error).message,
-        })
-      }
-    }
-  }, [])
+    },
+    [startPhoneResend]
+  )
 
   const requestVerification = useCallback(
     (
@@ -301,6 +331,21 @@ export function useSecureVerification() {
             }
           )
           if (pending.current !== current) return
+          if (!isAuthBundle(bundle)) {
+            current.request = { ...current.request, challenge: bundle }
+            dispatch({
+              type: 'next',
+              request: current.request,
+              requirements: {
+                scope: 'auth.login',
+                methods: bundle.methods,
+                oauth_providers: [],
+                password_encryption_enabled: false,
+              },
+            })
+            startPhoneResend(bundle.phone?.resend_after ?? 60)
+            return
+          }
           current.resolve(bundle)
         } else {
           const proof = await verify(
@@ -329,8 +374,23 @@ export function useSecureVerification() {
         current.submitting = false
       }
     },
-    [cancel, state]
+    [cancel, startPhoneResend, state]
   )
+
+  const resendPhoneCode = useCallback(async () => {
+    const current = pending.current
+    if (current?.kind !== 'login' || !current.request.challenge.phone) return
+    try {
+      const seconds = await resendLoginPhoneCode(
+        current.request.challenge,
+        current.controller.signal
+      )
+      if (pending.current === current) startPhoneResend(seconds)
+    } catch (error) {
+      if (pending.current !== current) return
+      dispatch({ type: 'error', error: AuthOperationError.from(error).message })
+    }
+  }, [startPhoneResend])
 
   const retry = useCallback(() => {
     if (pending.current && state.phase === 'error') {
@@ -354,6 +414,8 @@ export function useSecureVerification() {
       onRetry: retry,
       onInputChange: setInput,
       onVerify: executeVerification,
+      phoneResendSeconds: phoneResend.isActive ? phoneResend.secondsLeft : 0,
+      onResendPhoneCode: resendPhoneCode,
     },
   }
 }

@@ -711,8 +711,9 @@ func TestSecurityAccountEmailResendAndAttemptLimit(t *testing.T) {
 }
 
 // Email binding codes and account security notices are written in the account
-// owner's saved language, else in the language the request states, and quote
-// provider names HTML-escaped.
+// owner's saved language, else in the page's language when the server writes
+// it, else in the language the request states, and quote provider names
+// HTML-escaped.
 func TestSecurityAccountMailsFollowTheOwnersLanguage(t *testing.T) {
 	user, identity := setupSecurityEnrollmentTest(t)
 	mailbox := newSecurityMailbox(t)
@@ -739,12 +740,32 @@ func TestSecurityAccountMailsFollowTheOwnersLanguage(t *testing.T) {
 	assert.Contains(t, mails("previous@example.com"), "您的账户正在申请更换邮箱地址，请确认替换当前邮箱。")
 	assert.Contains(t, mails("previous@example.com"), "您的账户安全设置有变动：邮箱地址已更换。")
 
+	// With no saved language, the binding code follows the interface language
+	// the page sends when the server writes it.
+	saveLanguage("")
+	for _, tc := range []struct{ page, receiver, want string }{
+		{"fa", "page@example.com", i18n.LangFa},
+		{"fr", "unwritten@example.com", i18n.LangEn},
+	} {
+		context, err := common.Marshal(service.AccountBindingContext{Provider: "email", Email: tc.receiver})
+		require.NoError(t, err)
+		proof := issueSecurityEnrollmentProof(t, identity, service.VerificationOperation{Scope: service.VerificationScopeAccountBind, Context: context}, service.VerificationMethodPassword)
+		request, err := common.Marshal(map[string]string{"email": tc.receiver, "language": tc.page})
+		require.NoError(t, err)
+		response := securityEnrollmentRequest("POST", "/api/oauth/email/bind/start", string(request), proof, identity, EmailBindStart)
+		require.Contains(t, response.Body.String(), `"success":true`)
+		assert.Contains(t, mails(tc.receiver), i18n.Translate(tc.want, i18n.MsgEmailBindingNewIntro), tc.page)
+	}
+
 	for _, tc := range []struct {
-		name, saved, acceptLanguage, receiver, want string
+		name, saved, page, acceptLanguage, receiver, want string
 	}{
-		{"request language when none is saved", "", "zh-TW", "tw@example.com", "您的帳戶安全設定有變動：已綁定登入帳號 &lt;b&gt;Corp&lt;/b&gt;。"},
-		{"saved language over the request", "en", "zh-CN", "en@example.com", "Your account security settings have changed: Login account linked: &lt;b&gt;Corp&lt;/b&gt;."},
-		{"default language when neither states one", "", "", "default@example.com", "Your account security settings have changed: Login account linked: &lt;b&gt;Corp&lt;/b&gt;."},
+		{"request language when none is saved", "", "", "zh-TW", "tw@example.com", "您的帳戶安全設定有變動：已綁定登入帳號 &lt;b&gt;Corp&lt;/b&gt;。"},
+		{"saved language over the request", "en", "", "zh-CN", "en@example.com", "Your account security settings have changed: Login account linked: &lt;b&gt;Corp&lt;/b&gt;."},
+		{"default language when neither states one", "", "", "", "default@example.com", "Your account security settings have changed: Login account linked: &lt;b&gt;Corp&lt;/b&gt;."},
+		{"page language when none is saved", "", "fa", "zh-TW", "page-fa@example.com", "تنظیمات امنیتی حساب شما تغییر کرده است: حساب ورود متصل شد: &lt;b&gt;Corp&lt;/b&gt;."},
+		{"saved language over the page", "en", "fa", "zh-TW", "saved-en@example.com", "Your account security settings have changed: Login account linked: &lt;b&gt;Corp&lt;/b&gt;."},
+		{"request language when the server does not write the page's", "", "fr", "zh-TW", "page-fr@example.com", "您的帳戶安全設定有變動：已綁定登入帳號 &lt;b&gt;Corp&lt;/b&gt;。"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			saveLanguage(tc.saved)
@@ -753,6 +774,7 @@ func TestSecurityAccountMailsFollowTheOwnersLanguage(t *testing.T) {
 			if tc.acceptLanguage != "" {
 				c.Request.Header.Set("Accept-Language", tc.acceptLanguage)
 			}
+			i18n.StatePageLang(c, tc.page)
 			lang := service.AccountMailLanguage(c, user.Id)
 			require.NoError(t, service.NotifyAccountSecurityChange(lang, tc.receiver, i18n.MsgSecurityEventLoginLinked, map[string]any{"Provider": "<b>Corp</b>"}))
 			assert.Contains(t, mails(tc.receiver), tc.want)
