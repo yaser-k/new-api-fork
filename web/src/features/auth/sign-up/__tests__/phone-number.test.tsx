@@ -185,6 +185,23 @@ it('with email verification on, the email field is labelled Email and its code f
   ).toBeInTheDocument()
 })
 
+it('the password field states its length rule once: in the placeholder, then as a count while typing', async () => {
+  const user = userEvent.setup()
+  mockApi({})
+  await renderSignUpForm()
+
+  const password = await screen.findByLabelText('Password')
+  expect(password).toHaveAttribute(
+    'placeholder',
+    'Enter password (8–128 characters)'
+  )
+  expect(screen.queryByText('8–128 characters')).toBeNull()
+  expect(screen.queryByText('Password requirement')).toBeNull()
+
+  await user.type(password, 'Ab1!')
+  expect(screen.getAllByText('Characters needed: 4')).toHaveLength(1)
+})
+
 it('without the requirement, the form shows no phone field and posts no number', async () => {
   const user = userEvent.setup()
   const post = mockApi({ register_phone_required: false })

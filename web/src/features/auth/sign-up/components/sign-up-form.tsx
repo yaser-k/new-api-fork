@@ -360,6 +360,7 @@ export function SignUpForm({
               <PasswordStrength
                 id='sign-up-password-strength'
                 value={passwordValue}
+                lengthRuleInStatusLine
               />
               <FormMessage />
             </FormItem>
