@@ -132,6 +132,11 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	// conversions keep the lag-by-one path because HandleFinalResponse needs
 	// the unsent terminal frame for their closing events.
 	directForward := info.RelayFormat == types.RelayFormatOpenAI
+	// pendingFrame is the frame the Claude/Gemini conversions hand on one
+	// behind. It is lastStreamData unless the channel's tool call text tail
+	// filter changed or added frames; billing reads lastStreamData.
+	var pendingFrame string
+	tailFilter := newToolCallTailFilter(info.ChannelOtherSettings.ToolCallTextTails(info.UpstreamModelName))
 
 	if info.RelayFormat == types.RelayFormatClaude {
 		// Frames are converted one behind, so every frame converted in the
@@ -140,10 +145,19 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	}
 
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
-		if !directForward && lastStreamData != "" {
-			if err := HandleStreamFormat(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
-				common.SysLog(common.LogText("error handling stream format: %s", err.Error()))
-				sr.Error(err)
+		frames := []string{data}
+		if tailFilter != nil {
+			frames = tailFilter.Frames(data)
+		}
+		if !directForward {
+			for _, frame := range frames {
+				if pendingFrame != "" {
+					if err := HandleStreamFormat(c, info, pendingFrame, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
+						common.SysLog(common.LogText("error handling stream format: %s", err.Error()))
+						sr.Error(err)
+					}
+				}
+				pendingFrame = frame
 			}
 		}
 		if lastStreamData != "" {
@@ -159,17 +173,39 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		if !directForward {
 			return
 		}
-		if !info.ShouldIncludeUsage {
-			var frame dto.ChatCompletionsStreamResponse
-			if err := common.UnmarshalJsonStr(data, &frame); err == nil && frame.Usage != nil && len(frame.Choices) == 0 {
+		for _, frame := range frames {
+			if !info.ShouldIncludeUsage {
+				var chunk dto.ChatCompletionsStreamResponse
+				if err := common.UnmarshalJsonStr(frame, &chunk); err == nil && chunk.Usage != nil && len(chunk.Choices) == 0 {
+					continue
+				}
+			}
+			if err := HandleStreamFormat(c, info, frame, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
+				common.SysLog(common.LogText("error handling stream format: %s", err.Error()))
+				sr.Error(err)
 				return
 			}
 		}
-		if err := HandleStreamFormat(c, info, data, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
-			common.SysLog(common.LogText("error handling stream format: %s", err.Error()))
-			sr.Error(err)
-		}
 	})
+
+	// Text still held when the upstream ended, failed or was cut goes out
+	// before the closing frames.
+	if tailFilter != nil {
+		for _, frame := range tailFilter.Release("") {
+			if directForward {
+				if err := HandleStreamFormat(c, info, frame, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
+					common.SysLog(common.LogText("error handling stream format: %s", err.Error()))
+				}
+				continue
+			}
+			if pendingFrame != "" {
+				if err := HandleStreamFormat(c, info, pendingFrame, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
+					common.SysLog(common.LogText("error handling stream format: %s", err.Error()))
+				}
+			}
+			pendingFrame = frame
+		}
+	}
 
 	info.StreamStatus.RequireTerminal()
 
@@ -229,8 +265,8 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	if helper.UpstreamStreamInterrupted(c, info) {
 		// Deliver the frame a Claude-format client still waits for. Keeping
 		// MoreFramesPending set stops the converter from ending the message.
-		if info.RelayFormat == types.RelayFormatClaude && lastStreamData != "" {
-			if err := HandleStreamFormat(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
+		if info.RelayFormat == types.RelayFormatClaude && pendingFrame != "" {
+			if err := HandleStreamFormat(c, info, pendingFrame, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
 				common.SysLog(common.LogText("error handling stream format: %s", err.Error()))
 			}
 		}
@@ -238,7 +274,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		return usage, nil
 	}
 
-	HandleFinalResponse(c, info, lastStreamData, responseId, createAt, model, systemFingerprint, usage, containStreamUsage)
+	HandleFinalResponse(c, info, pendingFrame, responseId, createAt, model, systemFingerprint, usage, containStreamUsage)
 
 	return usage, nil
 }
@@ -369,6 +405,26 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 	}
 
 	applyUsagePostProcessing(info, &simpleResponse.Usage, responseBody)
+
+	// After usage, which counts the upstream's text, and before any conversion.
+	if tails := info.ChannelOtherSettings.ToolCallTextTails(info.UpstreamModelName); len(tails) > 0 {
+		for i := range simpleResponse.Choices {
+			message := &simpleResponse.Choices[i].Message
+			text, isText := message.Content.(string)
+			if !isText || len(message.ParseToolCalls()) == 0 {
+				continue
+			}
+			stripped, ok := stripToolCallTextTail(text, tails)
+			if !ok {
+				continue
+			}
+			message.SetStringContent(stripped)
+			responseBody, err = ojson.SetBytes(responseBody, fmt.Sprintf("choices.%d.message.content", i), stripped)
+			if err != nil {
+				return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
+			}
+		}
+	}
 
 	switch info.RelayFormat {
 	case types.RelayFormatOpenAI:
