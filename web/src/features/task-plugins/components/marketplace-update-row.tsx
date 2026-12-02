@@ -106,13 +106,13 @@ export function MarketplaceUpdateRow(props: {
             </p>
           </div>
         </div>
-        <div className='col-start-1 row-start-2 flex flex-wrap items-center gap-1.5 pl-9 font-mono text-xs break-all sm:col-start-2 sm:row-start-1 sm:pl-0'>
+        <div className='col-start-1 row-start-2 flex flex-wrap items-center gap-1.5 ps-9 font-mono text-xs break-all sm:col-start-2 sm:row-start-1 sm:ps-0'>
           <span className='text-muted-foreground'>
             v{item.installed.meta.version}
           </span>
           <ArrowRight
             aria-hidden='true'
-            className='text-muted-foreground size-3'
+            className='text-muted-foreground size-3 rtl:rotate-180'
           />
           <span className='bg-muted rounded px-1.5 py-0.5'>
             v{item.target.version}
