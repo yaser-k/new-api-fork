@@ -2,6 +2,7 @@ package controller
 
 import (
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -19,24 +20,85 @@ func VerifyLogin(c *gin.Context) {
 		FlowToken string `json:"flow_token"`
 		Method    string `json:"method"`
 		Code      string `json:"code"`
+		Language  string `json:"language"`
 	}
 	if common.DecodeJson(c.Request.Body, &request) != nil || request.FlowToken == "" || request.Code == "" {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	// Mail the sign-in causes follows the page when the account saved no language.
+	i18n.StatePageLang(c, request.Language)
 	if request.Method == "" {
 		request.Method = service.VerificationMethodTwoFA
+	}
+	if request.Method == service.VerificationMethodPhone && common.PhoneVerificationEnabled {
+		bundle, migration, factorMethod, err := service.VerifyLoginPhoneCode(c.Request.Context(), request.FlowToken, request.Code, c.ClientIP(), c.Request.UserAgent())
+		if err != nil {
+			writePhoneCodeError(c, err)
+			return
+		}
+		method := service.VerificationMethodPhone
+		if factorMethod != "" {
+			method = factorMethod + "+" + method
+		}
+		completeVerifiedLoginResponse(c, bundle, method, migration)
+		return
 	}
 	if request.Method != service.VerificationMethodTwoFA {
 		writeSecurityOperationError(c, service.ErrProofMethod)
 		return
 	}
-	bundle, migration, err := service.VerifyLoginCode(request.FlowToken, request.Code, c.ClientIP(), c.Request.UserAgent())
+	bundle, migration, next, err := service.VerifyLoginCode(request.FlowToken, request.Code, c.ClientIP(), c.Request.UserAgent())
 	if err != nil {
 		writeSecurityOperationError(c, err)
 		return
 	}
+	if next != nil {
+		answerLoginPhoneStage(c, next, request.Language)
+		return
+	}
 	completeVerifiedLoginResponse(c, bundle, service.VerificationMethodTwoFA, migration)
+}
+
+// answerLoginPhoneStage sends the first code of a phone stage and answers its
+// challenge. A sign-in that starts within the resend wait of the number gets
+// the challenge without a code and asks for one once the wait has passed. Any
+// other refusal ends the sign-in.
+func answerLoginPhoneStage(c *gin.Context, challenge *service.LoginChallenge, language string) {
+	sent, err := service.SendLoginPhoneCode(c.Request.Context(), challenge.FlowToken, phoneCodeClient(c, language))
+	var wait *model.PhoneCodeWaitError
+	switch {
+	case errors.As(err, &wait):
+		challenge.Phone.ResendAfter = int(wait.Seconds)
+	case err != nil:
+		service.AbandonLoginVerification(challenge.FlowToken)
+		writePhoneCodeError(c, err)
+		return
+	default:
+		challenge.Phone.ResendAfter = sent.ResendAfter
+	}
+	setAuthNoStore(c)
+	common.ApiSuccess(c, challenge)
+}
+
+// ResendLoginPhoneCode sends another code for an open phone stage once the
+// wait after the last one has passed.
+func ResendLoginPhoneCode(c *gin.Context) {
+	var request struct {
+		FlowToken string `json:"flow_token"`
+		Language  string `json:"language"`
+	}
+	if common.DecodeJson(c.Request.Body, &request) != nil || request.FlowToken == "" {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	sent, err := service.SendLoginPhoneCode(c.Request.Context(), request.FlowToken, phoneCodeClient(c, request.Language))
+	if err != nil {
+		writePhoneCodeError(c, err)
+		return
+	}
+	setAuthNoStore(c)
+	common.ApiSuccess(c, sent)
 }
 
 func LoginPasskeyBegin(c *gin.Context) {
@@ -89,11 +151,13 @@ func LoginPasskeyFinish(c *gin.Context) {
 		FlowToken        string          `json:"flow_token"`
 		PasskeyFlowToken string          `json:"passkey_flow_token"`
 		Credential       json.RawMessage `json:"credential"`
+		Language         string          `json:"language"`
 	}
 	if common.DecodeJson(c.Request.Body, &request) != nil || request.FlowToken == "" || request.PasskeyFlowToken == "" || len(request.Credential) == 0 {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	i18n.StatePageLang(c, request.Language)
 	verification, err := service.RequireLoginVerification(request.FlowToken, service.VerificationMethodPasskey)
 	if err != nil {
 		writeSecurityOperationError(c, err)
@@ -138,9 +202,13 @@ func LoginPasskeyFinish(c *gin.Context) {
 		writeSecurityOperationError(c, err)
 		return
 	}
-	bundle, migration, err := service.CompleteLoginVerification(request.FlowToken, verification, service.VerificationMethodPasskey, c.ClientIP(), c.Request.UserAgent())
+	bundle, migration, next, err := service.CompleteLoginVerification(request.FlowToken, verification, service.VerificationMethodPasskey, c.ClientIP(), c.Request.UserAgent())
 	if err != nil {
 		writeSecurityOperationError(c, err)
+		return
+	}
+	if next != nil {
+		answerLoginPhoneStage(c, next, request.Language)
 		return
 	}
 	completeVerifiedLoginResponse(c, bundle, service.VerificationMethodPasskey, migration)

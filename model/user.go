@@ -88,6 +88,7 @@ type User struct {
 	Email                string                     `json:"email" gorm:"index" validate:"max=50"`
 	Phone                *string                    `json:"phone,omitempty" gorm:"type:varchar(32);column:phone;uniqueIndex:idx_users_phone"` // PhoneNumberFormat.Normalize form; nil when none, since NULL repeats under the unique index and "" would not
 	PhoneDisplay         string                     `json:"phone_display,omitempty" gorm:"-:all"`                                             // Phone as PhoneNumberFormat.Display writes it, in answers that show the account
+	PhoneVerifiedAt      int64                      `json:"phone_verified_at,omitempty" gorm:"type:bigint;not null;default:0;column:phone_verified_at"`
 	GitHubId             string                     `json:"github_id" gorm:"column:github_id;index"`
 	DiscordId            string                     `json:"discord_id" gorm:"column:discord_id;index"`
 	OidcId               string                     `json:"oidc_id" gorm:"column:oidc_id;index"`
@@ -849,10 +850,12 @@ func (user *User) UpdateWithTx(tx *gorm.DB, updatePassword bool) error {
 			return err
 		}
 	}
-	// Only the administrator's edit (EditWithTx) changes the phone number.
+	// Only the administrator's edit (EditWithTx) changes the phone number, and
+	// only a returned code (MarkPhoneNumberProvedWithTx) proves it.
 	if err = tx.Model(&current).Omit(
 		"access_token",
 		"phone",
+		"phone_verified_at",
 		"quota",
 		"used_quota",
 		"request_count",
@@ -910,14 +913,20 @@ func (user *User) EditWithTx(tx *gorm.DB, updatePassword bool) error {
 	if err = tx.First(&current, user.Id).Error; err != nil {
 		return err
 	}
-	// A nil Phone leaves the number as it is and an empty one clears it.
+	// A nil Phone leaves the number as it is and an empty one clears it. A
+	// number the administrator sets or changes is not proved, and clearing the
+	// number clears the proof.
 	if newUser.Phone != nil && *newUser.Phone == "" {
 		updates["phone"] = nil
+		updates["phone_verified_at"] = 0
 	} else if newUser.Phone != nil {
 		if err = ensurePhoneNumberAvailableWithTx(tx, *newUser.Phone, user.Id); err != nil {
 			return err
 		}
 		updates["phone"] = *newUser.Phone
+		if current.Phone == nil || *current.Phone != *newUser.Phone {
+			updates["phone_verified_at"] = 0
+		}
 	}
 	authChanged := (updatePassword && current.Password != newUser.Password) || current.Group != newUser.Group
 	if authChanged {
