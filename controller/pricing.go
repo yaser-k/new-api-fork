@@ -74,7 +74,12 @@ func GetPricing(c *gin.Context) {
 	usableGroup := pricingVisibleGroups(ownGroup, ratio_setting.GetGroupRatioCopy(),
 		operation_setting.IsPricingShowAllGroups(), operation_setting.GetPricingHiddenGroups())
 	retirements := operation_setting.GetModelRetirementsCopy()
-	pricing := filterPricingByUsableGroups(withoutRetiredPricing(model.GetPricing(), retirements), usableGroup)
+	// Only administrators see the billing expressions behind public prices.
+	pricing := model.GetPublicPricing()
+	if c.GetInt("role") >= common.RoleAdminUser {
+		pricing = model.GetPricing()
+	}
+	pricing = filterPricingByUsableGroups(withoutRetiredPricing(pricing, retirements), usableGroup)
 	groupRatio := ratio_setting.GetGroupRatioCopy()
 	for group := range groupRatio {
 		if _, ok := usableGroup[group]; !ok {
