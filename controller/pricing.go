@@ -4,7 +4,9 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"sort"
 	"strconv"
+	"sync"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -71,7 +73,8 @@ func GetPricing(c *gin.Context) {
 	slices.Sort(ownGroups)
 	usableGroup := pricingVisibleGroups(ownGroup, ratio_setting.GetGroupRatioCopy(),
 		operation_setting.IsPricingShowAllGroups(), operation_setting.GetPricingHiddenGroups())
-	pricing := filterPricingByUsableGroups(model.GetPricing(), usableGroup)
+	retirements := operation_setting.GetModelRetirementsCopy()
+	pricing := filterPricingByUsableGroups(withoutRetiredPricing(model.GetPricing(), retirements), usableGroup)
 	groupRatio := ratio_setting.GetGroupRatioCopy()
 	for group := range groupRatio {
 		if _, ok := usableGroup[group]; !ok {
@@ -85,7 +88,7 @@ func GetPricing(c *gin.Context) {
 		}
 	}
 
-	c.JSON(200, gin.H{
+	response := gin.H{
 		"success":            true,
 		"data":               pricing,
 		"vendors":            model.GetVendors(),
@@ -96,7 +99,65 @@ func GetPricing(c *gin.Context) {
 		"auto_groups":        service.GetUserAutoGroup(userGroup),
 		"model_order":        service.BuildModelSquareOrder(pricing),
 		"pricing_version":    "a42d372ccf0b5dd13ecf71203521f9d2",
+	}
+	if retiredModels := pricingRetiredModels(retirements); len(retiredModels) > 0 {
+		response["retired_models"] = retiredModels
+	}
+	c.JSON(200, response)
+}
+
+type pricingRetiredModel struct {
+	ModelName string `json:"model_name"`
+	RetiredAt string `json:"retired_at"`
+	Successor string `json:"successor"`
+	NoticeURL string `json:"notice_url,omitempty"`
+	Note      string `json:"note,omitempty"`
+}
+
+// pricingRetiredModels lists the retired models for the pricing page, newest
+// retirement first, then by name.
+func pricingRetiredModels(retirements map[string]operation_setting.ModelRetirement) []pricingRetiredModel {
+	retiredModels := make([]pricingRetiredModel, 0, len(retirements))
+	for name, retirement := range retirements {
+		retiredModels = append(retiredModels, pricingRetiredModel{
+			ModelName: name,
+			RetiredAt: retirement.RetiredAt,
+			Successor: retirement.Successor,
+			NoticeURL: retirement.NoticeURL,
+			Note:      retirement.Note,
+		})
+	}
+	sort.Slice(retiredModels, func(i, j int) bool {
+		if retiredModels[i].RetiredAt != retiredModels[j].RetiredAt {
+			return retiredModels[i].RetiredAt > retiredModels[j].RetiredAt
+		}
+		return retiredModels[i].ModelName < retiredModels[j].ModelName
 	})
+	return retiredModels
+}
+
+// reportedRetiredPricing holds the retired models already reported as still
+// priced, so each is logged once per process.
+var reportedRetiredPricing sync.Map
+
+// withoutRetiredPricing drops retired models from the live pricing: they are
+// listed in retired_models instead. A retired model that is still priced is a
+// misconfiguration, reported once in the server log.
+func withoutRetiredPricing(pricing []model.Pricing, retirements map[string]operation_setting.ModelRetirement) []model.Pricing {
+	if len(retirements) == 0 {
+		return pricing
+	}
+	live := make([]model.Pricing, 0, len(pricing))
+	for _, item := range pricing {
+		if _, retired := retirements[item.ModelName]; !retired {
+			live = append(live, item)
+			continue
+		}
+		if _, reported := reportedRetiredPricing.LoadOrStore(item.ModelName, struct{}{}); !reported {
+			common.SysLog(common.LogText("retired model %q still has live pricing; the pricing page shows it as retired", item.ModelName))
+		}
+	}
+	return live
 }
 
 type modelSquareUsage struct {
@@ -126,7 +187,8 @@ func GetModelSquareUsage(c *gin.Context) {
 	for _, total := range totals {
 		usage[total.ModelName] = total
 	}
-	pricing := model.GetPricing()
+	// A retired model is not on the model square, so it has no place to order.
+	pricing := withoutRetiredPricing(model.GetPricing(), operation_setting.GetModelRetirementsCopy())
 	vendors := make(map[int]model.PricingVendor)
 	for _, vendor := range model.GetVendors() {
 		vendors[vendor.ID] = vendor
