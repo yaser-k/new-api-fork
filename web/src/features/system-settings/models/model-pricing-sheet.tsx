@@ -215,7 +215,9 @@ export const ModelPricingEditorPanel = forwardRef<
   const promptPriceId = useId()
   const publicExprId = useId()
   const formElementRef = useRef<HTMLFormElement>(null)
-  const currencyConfig = useSystemConfigStore((state) => state.config.currency)
+  const currencyConfig = useSystemConfigStore(
+    (state) => state.config.siteCurrency
+  )
   const preference = usePricingPreferencesStore((state) => state.currency)
   const siteCurrency = useMemo(
     () => getSitePricingCurrency(currencyConfig),
