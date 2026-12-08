@@ -5233,6 +5233,7 @@
     "Pricing Configuration": "Configuration de la tarification",
     "Pricing currency": "Devise de tarification",
     "Pricing group example": "Exemple de groupe tarifaire",
+    "Pricing group labels must be a JSON object of groups, each an object of labels by language code": "Les libellés des groupes de tarification doivent être un objet JSON de groupes, chacun étant un objet de libellés par code de langue",
     "Pricing groups": "Groupes tarifaires",
     "Pricing mode": "Mode de tarification",
     "Pricing must be a JSON object": "Les tarifs doivent être un objet JSON",

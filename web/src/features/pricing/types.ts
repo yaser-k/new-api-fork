@@ -55,6 +55,9 @@ export type BillingPluginVariant = {
   billing_usage_examples?: BillingUsageExample[]
 }
 
+/** Group display names by group, then by interface language code. */
+export type GroupLabels = Record<string, Record<string, string>>
+
 export type PricingModel = {
   billing_plugin_variants?: BillingPluginVariant[]
   // Requests outside the plugin variants still pay the model-level price.
@@ -83,6 +86,8 @@ export type PricingModel = {
   group_ratio?: Record<string, number>
   /** Groups the viewer may use; absent when the server does not send them. */
   own_groups?: string[]
+  /** Display names of the listed groups; older servers omit them. */
+  group_labels?: GroupLabels
   /** Billing mode (e.g. "tiered_expr") used to flag dynamic pricing */
   billing_mode?: string
   /** Raw expression describing dynamic / tiered billing */
@@ -150,6 +155,8 @@ export type PricingData = {
   usable_group: Record<string, { desc: string; ratio: number }>
   /** The groups of usable_group the viewer may use; older servers omit it. */
   own_groups?: string[]
+  /** Display names of the groups in usable_group; older servers omit it. */
+  group_labels?: GroupLabels
   supported_endpoint: Record<string, string>
   auto_groups: string[]
   model_order?: ModelOrder
