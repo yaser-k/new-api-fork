@@ -25,7 +25,10 @@ import { api } from '@/lib/api'
 
 import { ModelCard } from '../components/model-card'
 import { ModelDetailsContent } from '../components/model-details'
+import { ModelDetailsApi } from '../components/model-details-api'
+import { ModelDetailsPerformance } from '../components/model-details-performance'
 import { PricingSidebar } from '../components/pricing-sidebar'
+import { PricingTable } from '../components/pricing-table'
 import type { PricingModel } from '../types'
 
 vi.mock('@visactor/react-vchart', () => ({ VChart: () => null }))
@@ -58,12 +61,17 @@ function pricingModel(overrides: Partial<PricingModel> = {}): PricingModel {
 
 const clients: QueryClient[] = []
 
-function renderDetails(model: PricingModel) {
+function queryClient() {
   vi.spyOn(api, 'get').mockResolvedValue({ data: { data: { groups: [] } } })
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
   clients.push(client)
+  return client
+}
+
+function renderDetails(model: PricingModel) {
+  const client = queryClient()
   render(
     <QueryClientProvider client={client}>
       <ModelDetailsContent
@@ -84,6 +92,24 @@ function groupPricing() {
   const section = screen.getByText('Pricing by Group').closest('section')
   if (!section) throw new Error('no group pricing section')
   return within(section)
+}
+
+function section(title: string) {
+  const element = screen.getByText(title).closest('section')
+  if (!element) throw new Error(`no ${title} section`)
+  return within(element)
+}
+
+function performanceGroup(group: string) {
+  const point = {
+    ts: 1789387200,
+    avg_ttft_ms: 100,
+    avg_latency_ms: 1000,
+    success_rate: 100,
+    avg_tps: 5,
+  }
+  const { ts: _ts, ...averages } = point
+  return { group, ...averages, series: [point] }
 }
 
 function renderSidebar(labels?: PricingModel['group_labels']) {
@@ -171,6 +197,82 @@ describe('group labels fall back from the interface language to English to the g
     expect(section.getAllByText('Partner plan')).toHaveLength(2)
     expect(section.queryByText('standard')).not.toBeInTheDocument()
     expect(section.queryByText('partner')).not.toBeInTheDocument()
+  })
+
+  it('in the groups of the model details', () => {
+    renderDetails(pricingModel())
+
+    const cell = screen.getByText('Groups').parentElement
+    if (!cell) throw new Error('no groups cell')
+    const pills = within(cell)
+    expect(pills.getByText('Forfait standard')).toBeVisible()
+    expect(pills.getByText('Partner plan')).toBeVisible()
+    expect(pills.getByText('internal')).toBeVisible()
+    expect(pills.queryByText('standard')).not.toBeInTheDocument()
+    expect(pills.queryByText('partner')).not.toBeInTheDocument()
+  })
+
+  it('in the group column of the model table', () => {
+    render(
+      <PricingTable
+        models={[
+          pricingModel({ enable_groups: ['standard', 'partner'] }),
+          pricingModel({
+            id: 2,
+            model_name: 'other-model',
+            enable_groups: ['internal'],
+          }),
+        ]}
+      />
+    )
+
+    expect(screen.getByText('Forfait standard')).toBeVisible()
+    expect(screen.getByText('Partner plan')).toBeVisible()
+    expect(screen.getByText('internal')).toBeVisible()
+    expect(screen.queryByText('standard')).not.toBeInTheDocument()
+    expect(screen.queryByText('partner')).not.toBeInTheDocument()
+  })
+
+  it('in the per-group performance table', () => {
+    const client = queryClient()
+    client.setQueryData(['perf-metrics', 'example-model'], {
+      success: true,
+      data: {
+        model_name: 'example-model',
+        summary: { success_rate: 100, avg_latency_ms: 1000, avg_tps: 5 },
+        series: [],
+        window_start: 1789387200,
+        window_end: 1789387200 + 24 * 3600,
+        groups: groups.map(performanceGroup),
+      },
+    })
+    render(
+      <QueryClientProvider client={client}>
+        <ModelDetailsPerformance model={pricingModel()} />
+      </QueryClientProvider>
+    )
+
+    const table = section('Per-group performance')
+    expect(table.getByText('Forfait standard')).toBeVisible()
+    expect(table.getByText('Partner plan')).toBeVisible()
+    expect(table.getByText('internal')).toBeVisible()
+    expect(table.queryByText('standard')).not.toBeInTheDocument()
+    expect(table.queryByText('partner')).not.toBeInTheDocument()
+  })
+
+  it('in the rate limits table', () => {
+    render(
+      <QueryClientProvider client={queryClient()}>
+        <ModelDetailsApi model={pricingModel()} endpointMap={{}} />
+      </QueryClientProvider>
+    )
+
+    const table = section('Rate limits')
+    expect(table.getByText('Forfait standard')).toBeVisible()
+    expect(table.getByText('Partner plan')).toBeVisible()
+    expect(table.getByText('internal')).toBeVisible()
+    expect(table.queryByText('standard')).not.toBeInTheDocument()
+    expect(table.queryByText('partner')).not.toBeInTheDocument()
   })
 })
 
