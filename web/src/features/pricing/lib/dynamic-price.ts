@@ -158,6 +158,35 @@ export function isDynamicPricingModel(model: PricingModel): boolean {
   return model.billing_mode === 'tiered_expr' && Boolean(model.billing_expr)
 }
 
+type ConditionedTier = {
+  conditionText?: string
+  conditions: readonly unknown[]
+}
+
+/**
+ * Whether a price depends on the request: more than one tier, a tier
+ * condition, or a request, header or time rule. A lone tier without a
+ * condition charges every request the same rates. Unparsed expressions count
+ * as dependent.
+ */
+export function isRequestDependentPricing(
+  tiers: readonly ConditionedTier[],
+  hasRequestRules: boolean
+): boolean {
+  if (hasRequestRules || tiers.length !== 1) return true
+  return Boolean(tiers[0].conditionText) || tiers[0].conditions.length > 0
+}
+
+export function hasRequestDependentPricing(model: PricingModel): boolean {
+  return (
+    isDynamicPricingModel(model) &&
+    isRequestDependentPricing(
+      getDynamicPricingTiers(model),
+      hasDynamicRequestRules(model)
+    )
+  )
+}
+
 export function hasTaskUsageSchema(model: PricingModel): boolean {
   return Object.keys(model.billing_usage_schema ?? {}).length > 0
 }
