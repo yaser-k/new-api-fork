@@ -5162,6 +5162,7 @@
     "Pricing Configuration": "価格設定",
     "Pricing currency": "価格設定の通貨",
     "Pricing group example": "料金グループの例",
+    "Pricing group labels must be a JSON object of groups, each an object of labels by language code": "価格設定のグループ表示名は、グループごとに言語コード別の表示名オブジェクトを持つ JSON オブジェクトである必要があります",
     "Pricing groups": "料金グループ",
     "Pricing mode": "価格モード",
     "Pricing must be a JSON object": "料金設定は JSON オブジェクトで指定してください",

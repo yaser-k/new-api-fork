@@ -4447,6 +4447,7 @@
     "Purchase limit for this plan has been reached": "به سقف خرید این طرح رسیده‌اید",
     "Pricing currency": "ارز قیمت‌گذاری",
     "Pricing group example": "نمونۀ گروه قیمت‌گذاری",
+    "Pricing group labels must be a JSON object of groups, each an object of labels by language code": "نام‌های نمایشی گروه‌ها در قیمت‌گذاری باید یک شیء JSON از گروه‌ها باشد که هر گروه، یک شیء از نام‌ها بر اساس کد زبان است",
     "Pricing groups": "گروه‌های قیمت‌گذاری",
     "Quality {{quality}}": "کیفیت ⁨{{quality}}⁩",
     "Pricing must be a JSON object": "قیمت‌گذاری باید یک شیء JSON باشد",

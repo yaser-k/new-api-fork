@@ -93,6 +93,14 @@ func GetPricing(c *gin.Context) {
 		}
 	}
 
+	// Labels only for the listed groups, so a hidden group's name stays hidden.
+	groupLabels := make(map[string]map[string]string)
+	for group, labels := range operation_setting.GetPricingGroupLabels() {
+		if _, ok := usableGroup[group]; ok {
+			groupLabels[group] = labels
+		}
+	}
+
 	response := gin.H{
 		"success":            true,
 		"data":               pricing,
@@ -100,6 +108,7 @@ func GetPricing(c *gin.Context) {
 		"group_ratio":        groupRatio,
 		"usable_group":       usableGroup,
 		"own_groups":         ownGroups,
+		"group_labels":       groupLabels,
 		"supported_endpoint": model.GetSupportedEndpointMap(),
 		"auto_groups":        service.GetUserAutoGroup(userGroup),
 		"model_order":        service.BuildModelSquareOrder(pricing),

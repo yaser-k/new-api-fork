@@ -5162,6 +5162,7 @@
     "Pricing Configuration": "定價設定",
     "Pricing currency": "定價貨幣",
     "Pricing group example": "定價分組示例",
+    "Pricing group labels must be a JSON object of groups, each an object of labels by language code": "定價分組顯示名稱必須是以分組為鍵的 JSON 物件，每個分組的值是以語言代碼為鍵的顯示名稱物件",
     "Pricing groups": "定價分組",
     "Pricing mode": "定價模式",
     "Pricing must be a JSON object": "定價設定必須為 JSON 物件",

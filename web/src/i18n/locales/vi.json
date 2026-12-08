@@ -5162,6 +5162,7 @@
     "Pricing Configuration": "Price configuration",
     "Pricing currency": "Tiền tệ định giá",
     "Pricing group example": "Ví dụ nhóm định giá",
+    "Pricing group labels must be a JSON object of groups, each an object of labels by language code": "Nhãn nhóm định giá phải là đối tượng JSON gồm các nhóm, mỗi nhóm là một đối tượng nhãn theo mã ngôn ngữ",
     "Pricing groups": "Nhóm định giá",
     "Pricing mode": "Chế độ định giá",
     "Pricing must be a JSON object": "Cấu hình giá phải là đối tượng JSON",

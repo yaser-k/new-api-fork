@@ -5164,6 +5164,7 @@
     "Pricing Configuration": "Pricing Configuration",
     "Pricing currency": "Pricing currency",
     "Pricing group example": "Pricing group example",
+    "Pricing group labels must be a JSON object of groups, each an object of labels by language code": "Pricing group labels must be a JSON object of groups, each an object of labels by language code",
     "Pricing groups": "Pricing groups",
     "Pricing mode": "Pricing mode",
     "Pricing must be a JSON object": "Pricing must be a JSON object",
