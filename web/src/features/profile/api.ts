@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { currentInterfaceLanguage } from '@/i18n/languages'
 import { api } from '@/lib/api'
 import type { CustomOAuthBinding } from '@/lib/oauth'
 import { authRequestOptions, authResult } from '@/lib/secure-verification'
@@ -131,6 +132,7 @@ export async function sendEmailVerification(
   if (turnstileToken) {
     params.append('turnstile', turnstileToken)
   }
+  params.append('language', currentInterfaceLanguage())
   const res = await api.get(`/api/verification?${params}`)
   return res.data
 }
@@ -146,7 +148,7 @@ export function startEmailBinding(
   return authResult(
     api.post(
       '/api/oauth/email/bind/start',
-      { email },
+      { email, language: currentInterfaceLanguage() },
       {
         ...authRequestOptions,
         headers: { 'X-Security-Proof': proofToken },
@@ -164,7 +166,7 @@ export function resendEmailBinding(
   return authResult(
     api.post(
       '/api/oauth/email/bind/resend',
-      { flow_token: flowToken },
+      { flow_token: flowToken, language: currentInterfaceLanguage() },
       {
         ...authRequestOptions,
         singleUseAuthorization: true,
@@ -183,7 +185,12 @@ export function bindEmail(
   return authResult(
     api.post(
       '/api/oauth/email/bind',
-      { flow_token: flowToken, new_code: newCode, old_code: oldCode },
+      {
+        flow_token: flowToken,
+        new_code: newCode,
+        old_code: oldCode,
+        language: currentInterfaceLanguage(),
+      },
       {
         ...authRequestOptions,
         singleUseAuthorization: true,

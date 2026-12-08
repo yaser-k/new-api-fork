@@ -17,13 +17,19 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { act, renderHook } from '@testing-library/react'
+import i18next from 'i18next'
 import { toast } from 'sonner'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import { api, type RefreshOutcome } from '@/lib/api'
 import type { AuthBundle } from '@/stores/auth-store'
 
-import { executeLogout } from './api'
+import {
+  executeLogout,
+  register,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+} from './api'
 import { useOAuthLogin } from './hooks/use-oauth-login'
 import { consumeOAuthLoginRedirect } from './lib/oauth-callback-mode'
 
@@ -178,4 +184,49 @@ describe('logout coordination', () => {
       })
     ).rejects.toBe(originalError)
   })
+})
+
+describe('the interface language of a signed-out page', () => {
+  afterEach(() => i18next.changeLanguage('en'))
+
+  test.each([
+    ['fa', 'fa'],
+    ['zhTW', 'zhTW'],
+    ['fr', 'fr'],
+  ])(
+    'with the %s interface, the email code, password reset and sign-up requests send language %s',
+    async (interfaceLanguage, sent) => {
+      await i18next.changeLanguage(interfaceLanguage)
+      const get = vi
+        .spyOn(api, 'get')
+        .mockResolvedValue({ data: { success: true } })
+      const post = vi
+        .spyOn(api, 'post')
+        .mockResolvedValue({ data: { success: true } })
+
+      await sendEmailVerification('visitor@example.com', 'turnstile-token')
+      await sendPasswordResetEmail('visitor@example.com', 'turnstile-token')
+      await register({ username: 'visitor', password: 'visitor-password' })
+
+      expect(get).toHaveBeenNthCalledWith(1, '/api/verification', {
+        params: {
+          email: 'visitor@example.com',
+          turnstile: 'turnstile-token',
+          language: sent,
+        },
+      })
+      expect(get).toHaveBeenNthCalledWith(2, '/api/reset_password', {
+        params: {
+          email: 'visitor@example.com',
+          turnstile: 'turnstile-token',
+          language: sent,
+        },
+      })
+      expect(post).toHaveBeenCalledExactlyOnceWith(
+        '/api/user/register',
+        { username: 'visitor', password: 'visitor-password', language: sent },
+        expect.anything()
+      )
+    }
+  )
 })

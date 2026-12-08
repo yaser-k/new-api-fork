@@ -441,6 +441,72 @@ func TestEmailKeyStatusIsDerivedAndReadOnly(t *testing.T) {
 	assert.Contains(t, response.Body.String(), "read-only")
 }
 
+// A mail a signed-out visitor asks for is written in the interface language
+// the page sends when the server writes it, else in the language the request
+// states. A password reset mail follows the account's saved language first.
+func TestVisitorMailsFollowThePageLanguage(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&model.User{}))
+	previousDB, previousRedis := model.DB, common.RedisEnabled
+	model.DB, common.RedisEnabled = db, false
+	t.Cleanup(func() {
+		model.DB, common.RedisEnabled = previousDB, previousRedis
+		common.DeleteKey("visitor@example.com", common.EmailVerificationPurpose)
+		common.DeleteKey("saved@example.com", common.PasswordResetPurpose)
+		common.DeleteKey("unsaved@example.com", common.PasswordResetPurpose)
+	})
+	require.NoError(t, db.Create(&model.User{Username: "saved", Email: "saved@example.com", AffCode: "sav1", Status: common.UserStatusEnabled, Setting: `{"language":"fa"}`}).Error)
+	require.NoError(t, db.Create(&model.User{Username: "unsaved", Email: "unsaved@example.com", AffCode: "uns1", Status: common.UserStatusEnabled}).Error)
+
+	var subjects []string
+	configureEmailDelivery(t, map[string]string{"EmailProvider": "resend", "ResendApiKey": "test-key", "ResendFrom": "sender@example.com"})
+	http.DefaultTransport = emailHTTPTransport(func(request *http.Request) (*http.Response, error) {
+		var body struct {
+			Subject string `json:"subject"`
+		}
+		require.NoError(t, common.DecodeJson(request.Body, &body))
+		subjects = append(subjects, body.Subject)
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"id":"email-1"}`)), Header: make(http.Header)}, nil
+	})
+
+	systemName := map[string]any{"SystemName": common.SystemName}
+	for _, tc := range []struct {
+		name, path, page, stated, want string
+		send                           gin.HandlerFunc
+	}{
+		{"email code in the page language", "/api/verification?email=visitor@example.com", "fa", "en-US", i18n.LangFa, SendEmailVerification},
+		{"email code in a console code's language", "/api/verification?email=visitor@example.com", "zhCN", "fa-IR", i18n.LangZhCN, SendEmailVerification},
+		{"email code without a page language", "/api/verification?email=visitor@example.com", "", "fa-IR", i18n.LangFa, SendEmailVerification},
+		{"email code in a page language the server does not write", "/api/verification?email=visitor@example.com", "fr", "fa-IR", i18n.LangFa, SendEmailVerification},
+		{"reset in the saved language over the page", "/api/reset_password?email=saved@example.com", "en", "zh-CN", i18n.LangFa, SendPasswordResetEmail},
+		{"reset in the page language when none is saved", "/api/reset_password?email=unsaved@example.com", "zhTW", "fa-IR", i18n.LangZhTW, SendPasswordResetEmail},
+		{"reset without a page language", "/api/reset_password?email=unsaved@example.com", "", "fa-IR", i18n.LangFa, SendPasswordResetEmail},
+		{"reset in a page language the server does not write", "/api/reset_password?email=unsaved@example.com", "fr", "zh-CN", i18n.LangZhCN, SendPasswordResetEmail},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			subjects = nil
+			path := tc.path
+			if tc.page != "" {
+				path += "&language=" + url.QueryEscape(tc.page)
+			}
+			response := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(response)
+			c.Request = httptest.NewRequest(http.MethodGet, path, nil)
+			c.Request.Header.Set("Accept-Language", tc.stated)
+			tc.send(c)
+			require.Contains(t, response.Body.String(), `"success":true`)
+			require.Len(t, subjects, 1)
+			key := i18n.MsgEmailVerificationSubject
+			if strings.HasPrefix(tc.path, "/api/reset_password") {
+				key = i18n.MsgEmailPasswordResetSubject
+			}
+			assert.Equal(t, i18n.Translate(tc.want, key, systemName), subjects[0])
+		})
+	}
+}
+
 func TestPasswordResetUsesStoredEmailAndSingleUseToken(t *testing.T) {
 	require.NoError(t, i18n.Init())
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
