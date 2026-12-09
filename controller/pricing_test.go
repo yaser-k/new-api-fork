@@ -535,3 +535,37 @@ func TestPricingKeepsRatiosForAdministrators(t *testing.T) {
 	assert.True(t, taskBilling["zz-schema-model"])
 	assert.False(t, taskBilling["zz-ratio-model"])
 }
+
+// A price row of a model's key that a channel lists is no model to a viewer
+// below administrator: neither a row nor a place in the model order. An
+// administrator's answer is unchanged.
+func TestPricingListsNoModelPriceKeyAsAModel(t *testing.T) {
+	setupGroupPricesFixture(t)
+
+	var visitor struct {
+		Data []struct {
+			ModelName string `json:"model_name"`
+		} `json:"data"`
+	}
+	body := servePricingAs(t, "", 0)
+	require.NoError(t, common.Unmarshal(body, &visitor))
+	names := make([]string, 0, len(visitor.Data))
+	for _, row := range visitor.Data {
+		names = append(names, row.ModelName)
+	}
+	assert.Contains(t, names, "zz-image-model")
+	assert.NotContains(t, names, "zz-image-model#1024X1024")
+	assert.NotContains(t, string(body), "zz-image-model#", "nor anywhere else in the answer, the model order included")
+
+	var admin struct {
+		Data []struct {
+			ModelName string `json:"model_name"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(servePricingAs(t, "", common.RoleAdminUser), &admin))
+	adminNames := make([]string, 0, len(admin.Data))
+	for _, row := range admin.Data {
+		adminNames = append(adminNames, row.ModelName)
+	}
+	assert.Contains(t, adminNames, "zz-image-model#1024X1024")
+}

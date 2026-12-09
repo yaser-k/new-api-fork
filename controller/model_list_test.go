@@ -374,6 +374,8 @@ func TestGetUserModelsFiltersByRequestedGroup(t *testing.T) {
 	require.NoError(t, db.Create(&[]model.Ability{
 		{Group: "default", Model: "zz-default-only-model", ChannelId: 1, Enabled: true},
 		{Group: "default", Model: "zz-disabled-model", ChannelId: 1, Enabled: false},
+		// A price row of a model's key a channel lists is no model.
+		{Group: "default", Model: "zz-default-only-model#1024X1024", ChannelId: 1, Enabled: true},
 	}).Error)
 
 	defaultRecorder := httptest.NewRecorder()
@@ -450,10 +452,12 @@ func TestListModelsIncludesTieredBillingModel(t *testing.T) {
 	withSelfUseModeDisabled(t)
 	withTieredBillingConfig(t, map[string]string{
 		"zz-tiered-visible-model":      "tiered_expr",
+		"zz-tiered-visible-model#HD":   "tiered_expr",
 		"zz-tiered-empty-expr-model":   "tiered_expr",
 		"zz-tiered-missing-expr-model": "tiered_expr",
 	}, map[string]string{
 		"zz-tiered-visible-model":    `tier("base", p * 1 + c * 2)`,
+		"zz-tiered-visible-model#HD": `tier("base", p * 2 + c * 4)`,
 		"zz-tiered-empty-expr-model": "   ",
 	})
 
@@ -470,6 +474,7 @@ func TestListModelsIncludesTieredBillingModel(t *testing.T) {
 		{Group: "default", Model: "zz-tiered-empty-expr-model", ChannelId: 1, Enabled: true},
 		{Group: "default", Model: "zz-tiered-missing-expr-model", ChannelId: 1, Enabled: true},
 		{Group: "default", Model: "zz-unpriced-model", ChannelId: 1, Enabled: true},
+		{Group: "default", Model: "zz-tiered-visible-model#HD", ChannelId: 1, Enabled: true},
 	}).Error)
 
 	recorder := httptest.NewRecorder()
@@ -481,6 +486,7 @@ func TestListModelsIncludesTieredBillingModel(t *testing.T) {
 
 	ids := decodeListModelsResponse(t, recorder)
 	require.Contains(t, ids, "zz-tiered-visible-model")
+	require.NotContains(t, ids, "zz-tiered-visible-model#HD", "a priced key of a model a channel lists is no model")
 	require.NotContains(t, ids, "zz-tiered-empty-expr-model")
 	require.NotContains(t, ids, "zz-tiered-missing-expr-model")
 	require.NotContains(t, ids, "zz-unpriced-model")
