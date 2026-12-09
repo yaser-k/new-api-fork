@@ -2,8 +2,10 @@ package controller
 
 import (
 	"bytes"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -46,6 +48,7 @@ func basePricingBody(t *testing.T) []byte {
 		"vendors":            model.GetVendors(),
 		"group_ratio":        groupRatio,
 		"usable_group":       usableGroup,
+		"own_groups":         slices.Sorted(maps.Keys(usableGroup)),
 		"supported_endpoint": model.GetSupportedEndpointMap(),
 		"auto_groups":        service.GetUserAutoGroup(""),
 		"model_order":        service.BuildModelSquareOrder(pricing),
