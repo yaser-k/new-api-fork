@@ -56,6 +56,7 @@ import {
   getSuccessRateTextClass,
 } from '@/features/performance-metrics/lib/format'
 import { PluginIcon } from '@/features/task-plugins/components/plugin-icon'
+import { useIsAdmin } from '@/hooks/use-admin'
 import { getLobeIcon } from '@/lib/lobe-icon'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
@@ -65,7 +66,7 @@ import { DEFAULT_TOKEN_UNIT } from '../constants'
 import { useBillingTime } from '../hooks/use-billing-time'
 import { usePricingData } from '../hooks/use-pricing-data'
 import type { ParsedTaskTier, ParsedTier } from '../lib/billing-expr'
-import { formatBillingCondition } from '../lib/billing-expression/condition-display'
+import { formatTierCondition } from '../lib/billing-expression/condition-display'
 import { getTierCachePricingMode } from '../lib/cache-pricing'
 import {
   formatTaskUsageUnitPrice,
@@ -79,6 +80,8 @@ import {
   type DynamicPriceEntry,
 } from '../lib/dynamic-price'
 import { parseTags } from '../lib/filters'
+import { pricingGroupLabel } from '../lib/group-labels'
+import { getSummaryGroupPrice, hasGroupPrices } from '../lib/group-prices'
 import { getAvailableGroups, isTokenBasedModel } from '../lib/model-helpers'
 import {
   withBasePricing,
@@ -109,6 +112,7 @@ import { DynamicPricingBreakdown } from './dynamic-pricing-breakdown'
 import { ModelBillingModeBadge } from './model-billing-mode-badge'
 import { ModelDetailsApi } from './model-details-api'
 import { ModelDetailsPerformance } from './model-details-performance'
+import { RetiredModelNotice } from './retired-models'
 
 // ----------------------------------------------------------------------------
 // Local UI helpers
@@ -177,7 +181,7 @@ function UnconfiguredTaskPricingNotice(props: { model: PricingModel }) {
               <dt className='text-sm'>
                 <code>{field}</code>
               </dt>
-              <dd className='text-muted-foreground text-right text-xs'>
+              <dd className='text-muted-foreground text-end text-xs'>
                 {(definition.enum ?? []).join(', ')}
               </dd>
             </div>
@@ -306,7 +310,10 @@ function OverviewSummaryGrid(props: { model: PricingModel }) {
   )
 }
 
-function CatalogPillList(props: { items: string[] }) {
+function CatalogPillList(props: {
+  items: string[]
+  label?: (item: string) => string
+}) {
   return (
     <div className='flex min-w-0 flex-wrap gap-1.5'>
       {props.items.map((item) => (
@@ -314,7 +321,7 @@ function CatalogPillList(props: { items: string[] }) {
           key={item}
           className='bg-muted text-muted-foreground rounded-md px-2 py-1 text-xs font-medium'
         >
-          {item}
+          {props.label?.(item) ?? item}
         </span>
       ))}
     </div>
@@ -520,7 +527,7 @@ function ModelBackendSignalsSection(props: { model: PricingModel }) {
 }
 
 function ModelBackendProviderSection(props: { model: PricingModel }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const model = props.model
   const groups = normalizeCatalogItems(model.enable_groups)
   const endpoints = normalizeCatalogItems(model.supported_endpoint_types)
@@ -544,7 +551,12 @@ function ModelBackendProviderSection(props: { model: PricingModel }) {
   if (groups.length > 0) {
     cells.push(
       <CatalogInfoCell key='groups' label={t('Groups')}>
-        <CatalogPillList items={groups} />
+        <CatalogPillList
+          items={groups}
+          label={(group) =>
+            pricingGroupLabel(group, model.group_labels, i18n.language) ?? group
+          }
+        />
       </CatalogInfoCell>
     )
   }
@@ -786,7 +798,7 @@ function PriceSection(props: {
                   </div>
                   <div className='text-foreground mt-1 font-mono text-base font-semibold tabular-nums'>
                     {entry.formattedRange ?? entry.formatted}
-                    <span className='text-muted-foreground/40 ml-1 text-xs font-normal'>
+                    <span className='text-muted-foreground/40 ms-1 text-xs font-normal'>
                       / {unitLabel}
                     </span>
                   </div>
@@ -821,7 +833,7 @@ function PriceSection(props: {
                     </span>
                     <span className='text-muted-foreground font-mono text-sm tabular-nums'>
                       {entry.formattedRange ?? entry.formatted}
-                      <span className='text-muted-foreground/40 ml-1 text-xs font-normal'>
+                      <span className='text-muted-foreground/40 ms-1 text-xs font-normal'>
                         / {unitLabel}
                       </span>
                     </span>
@@ -880,7 +892,7 @@ function PriceSection(props: {
         props.usdExchangeRate,
         baseGroupRatioMap
       )}
-      <span className='text-muted-foreground/40 ml-1 text-xs font-normal'>
+      <span className='text-muted-foreground/40 ms-1 text-xs font-normal'>
         / {tokenUnitLabel}
       </span>
     </>
@@ -927,7 +939,7 @@ function PriceSection(props: {
 // ----------------------------------------------------------------------------
 
 function AutoGroupChain(props: { model: PricingModel; autoGroups: string[] }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const modelEnableGroups = Array.isArray(props.model.enable_groups)
     ? props.model.enable_groups
     : []
@@ -943,7 +955,15 @@ function AutoGroupChain(props: { model: PricingModel; autoGroups: string[] }) {
       <span className='text-muted-foreground/40'>→</span>
       {autoChain.map((g, idx) => (
         <span key={g} className='flex items-center gap-1'>
-          <GroupBadge group={g} size='sm' />
+          <GroupBadge
+            group={g}
+            label={pricingGroupLabel(
+              g,
+              props.model.group_labels,
+              i18n.language
+            )}
+            size='sm'
+          />
           {idx < autoChain.length - 1 && (
             <span className='text-muted-foreground/40'>→</span>
           )}
@@ -992,6 +1012,22 @@ function getDynamicFormattedPricesByTier(
           entry.formatted,
         ])
       ),
+    ])
+  )
+}
+
+// Prices sent per group list each group's own tiers, in the order of the
+// tiers the table rows show.
+function getGroupFormattedPricesByTier(
+  tiers: DynamicPricingTier[],
+  groupTiers: DynamicPricingTier[],
+  options: DynamicPriceOptions
+): DynamicFormattedPricesByTier {
+  const formatted = getDynamicFormattedPricesByTier(groupTiers, options)
+  return new Map(
+    tiers.map((tier, index) => [
+      tier,
+      formatted.get(groupTiers[index]) ?? new Map<string, string>(),
     ])
   )
 }
@@ -1090,6 +1126,7 @@ function ProviderGroupPricingSection(
   props: GroupPricingSectionProps & { hideTitle?: boolean }
 ) {
   const { t, i18n } = useTranslation()
+  const isAdmin = useIsAdmin()
   const showRechargePrice = props.showRechargePrice ?? false
 
   const availableGroups = useMemo(
@@ -1099,24 +1136,32 @@ function ProviderGroupPricingSection(
 
   const isTokenBased = isTokenBasedModel(props.model)
   const tokenUnitLabel = props.tokenUnit === 'K' ? '1K' : '1M'
+  const groupPriced = hasGroupPrices(props.model)
+  const summaryGroupPrice = getSummaryGroupPrice(props.model)
 
   const extraPriceTypes = useMemo(() => {
     const types: { label: string; type: PriceType }[] = []
-    if (props.model.cache_ratio != null) {
+    // Prices sent per group list the prices the model has.
+    const price = getSummaryGroupPrice(props.model)
+    const has = (ratio: unknown, groupPrice: unknown) =>
+      hasGroupPrices(props.model) ? groupPrice != null : ratio != null
+    if (has(props.model.cache_ratio, price?.cache_read)) {
       types.push({ label: t('Cache'), type: 'cache' })
     }
-    if (props.model.create_cache_ratio != null) {
+    if (has(props.model.create_cache_ratio, price?.cache_write)) {
       types.push({ label: t('Cache Write'), type: 'create_cache' })
     }
-    if (props.model.image_ratio != null) {
+    if (has(props.model.image_ratio, price?.image)) {
       types.push({ label: t('Image'), type: 'image' })
     }
-    if (props.model.audio_ratio != null) {
+    if (has(props.model.audio_ratio, price?.audio_input)) {
       types.push({ label: t('Audio In'), type: 'audio_input' })
     }
     if (
-      props.model.audio_ratio != null &&
-      props.model.audio_completion_ratio != null
+      hasGroupPrices(props.model)
+        ? price?.audio_output != null
+        : props.model.audio_ratio != null &&
+          props.model.audio_completion_ratio != null
     ) {
       types.push({ label: t('Audio Out'), type: 'audio_output' })
     }
@@ -1144,7 +1189,22 @@ function ProviderGroupPricingSection(
     !props.model.billing_usage_schema && 'tracking-wider uppercase'
   )
 
-  if (isDynamicPricingModel(props.model)) {
+  // Task usage prices are not sent per group: only a per-call price is.
+  if (summaryGroupPrice?.task_usage && isTokenBased) {
+    return (
+      <section>
+        {!props.hideTitle && (
+          <SectionTitle>{t('Pricing by Group')}</SectionTitle>
+        )}
+        <AutoGroupChain model={props.model} autoGroups={props.autoGroups} />
+        <p className='text-muted-foreground text-sm'>
+          {t('Usage-based billing')}
+        </p>
+      </section>
+    )
+  }
+
+  if (isDynamicPricingModel(props.model) && !summaryGroupPrice?.task_usage) {
     const dynamicTiers = props.model.billing_usage_schema
       ? getTaskPricingDisplayTiers(
           props.model.billing_expr,
@@ -1174,19 +1234,38 @@ function ProviderGroupPricingSection(
                 )
               )}
             </p>
-            <div className='mt-3'>
-              <div className='text-muted-foreground mb-1 text-[10px] font-medium tracking-wider uppercase'>
-                {t('Raw expression')}
+            {props.model.billing_expr && (
+              <div className='mt-3'>
+                <div className='text-muted-foreground mb-1 text-[10px] font-medium tracking-wider uppercase'>
+                  {t('Raw expression')}
+                </div>
+                <code className='text-muted-foreground bg-background/80 block max-h-28 overflow-auto rounded-md border px-2 py-1.5 font-mono text-xs break-all'>
+                  {props.model.billing_expr}
+                </code>
               </div>
-              <code className='text-muted-foreground bg-background/80 block max-h-28 overflow-auto rounded-md border px-2 py-1.5 font-mono text-xs break-all'>
-                {props.model.billing_expr}
-              </code>
-            </div>
+            )}
           </div>
         </section>
       )
     }
 
+    // Tiers are named by their conditions; tier names are internal.
+    const tierConditions = new Map(
+      dynamicTiers.map((tier) => [
+        tier,
+        'unitPrices' in tier
+          ? taskTierConditions(
+              tier as ParsedTaskTier,
+              props.model.billing_usage_schema,
+              i18n.language,
+              t
+            )
+          : formatTierCondition(tier, t, i18n.language),
+      ])
+    )
+    const showTierColumn =
+      !hasSimpleTaskPricing(props.model) &&
+      (dynamicTiers.length > 1 || Boolean(tierConditions.get(dynamicTiers[0])))
     const usageExampleRows = evaluateTaskUsageExamples(
       props.model.billing_expr,
       props.model.billing_usage_schema,
@@ -1203,18 +1282,25 @@ function ProviderGroupPricingSection(
     })
     const formattedPricesByGroup = new Map(
       availableGroups.map((group) => {
-        const ratio = props.groupRatio[group] || 1
+        const options = {
+          modelName: props.model.model_name,
+          tokenUnit: props.tokenUnit,
+          showRechargePrice,
+          priceRate: props.priceRate,
+          usdExchangeRate: props.usdExchangeRate,
+          // Prices sent per group carry the group's ratio already.
+          groupRatioMultiplier: groupPriced ? 1 : props.groupRatio[group] || 1,
+          usageSchema: props.model.billing_usage_schema,
+        }
         return [
           group,
-          getDynamicFormattedPricesByTier(dynamicTiers, {
-            modelName: props.model.model_name,
-            tokenUnit: props.tokenUnit,
-            showRechargePrice,
-            priceRate: props.priceRate,
-            usdExchangeRate: props.usdExchangeRate,
-            groupRatioMultiplier: ratio,
-            usageSchema: props.model.billing_usage_schema,
-          }),
+          groupPriced
+            ? getGroupFormattedPricesByTier(
+                dynamicTiers,
+                getDynamicPricingTiers(props.model, group),
+                options
+              )
+            : getDynamicFormattedPricesByTier(dynamicTiers, options),
         ] as const
       })
     )
@@ -1235,10 +1321,20 @@ function ProviderGroupPricingSection(
             return (
               <div key={group} className='overflow-hidden rounded-lg border'>
                 <div className='bg-muted/20 flex items-center justify-between gap-3 border-b px-3 py-2'>
-                  <GroupBadge group={group} size='sm' />
-                  <span className='text-muted-foreground font-mono text-xs'>
-                    {ratio}x
-                  </span>
+                  <GroupBadge
+                    group={group}
+                    label={pricingGroupLabel(
+                      group,
+                      props.model.group_labels,
+                      i18n.language
+                    )}
+                    size='sm'
+                  />
+                  {isAdmin && (
+                    <span className='text-muted-foreground font-mono text-xs'>
+                      {ratio}x
+                    </span>
+                  )}
                 </div>
                 <StaticDataTable
                   className='rounded-none border-0'
@@ -1249,7 +1345,7 @@ function ProviderGroupPricingSection(
                     `${group}-${tier.label}-${tierIndex}`
                   }
                   columns={[
-                    ...(hasSimpleTaskPricing(props.model)
+                    ...(!showTierColumn
                       ? []
                       : [
                           {
@@ -1260,27 +1356,10 @@ function ProviderGroupPricingSection(
                             className: thClass,
                             cellClassName:
                               'text-muted-foreground py-2.5 whitespace-normal break-words',
-                            cell: (tier: DynamicPricingTier) => {
-                              if ('unitPrices' in tier) {
-                                return (
-                                  taskTierConditions(
-                                    tier as ParsedTaskTier,
-                                    props.model.billing_usage_schema,
-                                    i18n.language,
-                                    t
-                                  ) ||
-                                  t(
-                                    dynamicTiers.length > 1
-                                      ? 'Other cases'
-                                      : 'All requests'
-                                  )
-                                )
-                              }
-                              if (tier.conditionText) {
-                                return `${tier.label}: ${formatBillingCondition(tier.conditionText, t, i18n.language) ?? tier.conditionText}`
-                              }
-                              return tier.label || t('Default')
-                            },
+                            // The column shows only beside other tiers
+                            // when a tier has no condition.
+                            cell: (tier: DynamicPricingTier) =>
+                              tierConditions.get(tier) || t('Other cases'),
                           },
                         ]),
                     ...priceFields.map((fieldEntry) => {
@@ -1312,8 +1391,8 @@ function ProviderGroupPricingSection(
                         ) : (
                           fieldLabel
                         ),
-                        className: `${thClass} text-right`,
-                        cellClassName: 'py-2.5 text-right font-mono',
+                        className: `${thClass} text-end`,
+                        cellClassName: 'py-2.5 text-end font-mono',
                         cell: (tier: (typeof dynamicTiers)[number]) =>
                           formattedPricesByTier
                             .get(tier)
@@ -1344,8 +1423,8 @@ function ProviderGroupPricingSection(
                         {
                           id: 'price',
                           header: t('Example price'),
-                          className: `${thClass} text-right`,
-                          cellClassName: 'py-2.5 text-right font-mono',
+                          className: `${thClass} text-end`,
+                          cellClassName: 'py-2.5 text-end font-mono',
                           cell: (row) =>
                             `≈ ${formatTaskUsageUnitPrice(row.total, {
                               tokenUnit: props.tokenUnit,
@@ -1426,36 +1505,50 @@ function ProviderGroupPricingSection(
             header: t('Group'),
             className: thClass,
             cellClassName: 'py-2.5',
-            cell: (group) => <GroupBadge group={group} size='sm' />,
+            cell: (group) => (
+              <GroupBadge
+                group={group}
+                label={pricingGroupLabel(
+                  group,
+                  props.model.group_labels,
+                  i18n.language
+                )}
+                size='sm'
+              />
+            ),
           },
-          {
-            id: 'ratio',
-            header: t('Ratio'),
-            className: thClass,
-            cellClassName: 'text-muted-foreground py-2.5 font-mono',
-            cell: (group) => `${props.groupRatio[group] || 1}x`,
-          },
+          ...(isAdmin
+            ? [
+                {
+                  id: 'ratio',
+                  header: t('Ratio'),
+                  className: thClass,
+                  cellClassName: 'text-muted-foreground py-2.5 font-mono',
+                  cell: (group: string) => `${props.groupRatio[group] || 1}x`,
+                },
+              ]
+            : []),
           ...(isTokenBased
             ? [
                 {
                   id: 'input',
                   header: t('Input'),
-                  className: `${thClass} text-right`,
-                  cellClassName: 'py-2.5 text-right font-mono',
+                  className: `${thClass} text-end`,
+                  cellClassName: 'py-2.5 text-end font-mono',
                   cell: (group: string) => renderGroupPrice(group, 'input'),
                 },
                 {
                   id: 'output',
                   header: t('Output'),
-                  className: `${thClass} text-right`,
-                  cellClassName: 'py-2.5 text-right font-mono',
+                  className: `${thClass} text-end`,
+                  cellClassName: 'py-2.5 text-end font-mono',
                   cell: (group: string) => renderGroupPrice(group, 'output'),
                 },
                 ...extraPriceTypes.map((ep) => ({
                   id: ep.type,
                   header: ep.label,
-                  className: `${thClass} text-right`,
-                  cellClassName: 'py-2.5 text-right font-mono',
+                  className: `${thClass} text-end`,
+                  cellClassName: 'py-2.5 text-end font-mono',
                   cell: (group: string) => renderGroupPrice(group, ep.type),
                 })),
               ]
@@ -1463,8 +1556,8 @@ function ProviderGroupPricingSection(
                 {
                   id: 'price',
                   header: t('Price'),
-                  className: `${thClass} text-right`,
-                  cellClassName: 'py-2.5 text-right font-mono',
+                  className: `${thClass} text-end`,
+                  cellClassName: 'py-2.5 text-end font-mono',
                   cell: renderFixedGroupPrice,
                 },
               ]),
@@ -1507,13 +1600,21 @@ export interface ModelDetailsContentProps {
 
 export function ModelDetailsContent(props: ModelDetailsContentProps) {
   const { t } = useTranslation()
+  const isAdmin = useIsAdmin()
   const showRechargePrice = props.showRechargePrice ?? false
   // The group pricing tabs list a model-level base price beside the plugin
   // prices.
   const baseModel = useMemo(() => withBasePricing(props.model), [props.model])
 
-  const isDynamic =
-    baseModel.billing_mode === 'tiered_expr' && Boolean(baseModel.billing_expr)
+  // Prices sent per group come without the expression: the breakdown reads
+  // the tiers and multipliers of the group the model is headed with.
+  const summaryGroupPrice = hasGroupPrices(baseModel)
+    ? getSummaryGroupPrice(baseModel)
+    : undefined
+  const isDynamic = summaryGroupPrice
+    ? isDynamicPricingModel(baseModel) && !summaryGroupPrice.task_usage
+    : baseModel.billing_mode === 'tiered_expr' &&
+      Boolean(baseModel.billing_expr)
 
   const simpleTaskPricing = hasSimpleTaskPricing(baseModel)
   const taskTiers = getTaskPricingDisplayTiers(
@@ -1551,7 +1652,8 @@ export function ModelDetailsContent(props: ModelDetailsContentProps) {
 
           <section className='bg-card/60 space-y-5 rounded-xl border p-4 shadow-sm'>
             <SectionTitle>{t('Pricing')}</SectionTitle>
-            {showBasePrices && (
+            {/* Base prices before any group ratio are for administrators. */}
+            {showBasePrices && isAdmin && (
               <PriceSection
                 model={baseModel}
                 priceRate={props.priceRate}
@@ -1564,12 +1666,14 @@ export function ModelDetailsContent(props: ModelDetailsContentProps) {
               <DynamicPricingBreakdown
                 modelName={baseModel.model_name}
                 billingExpr={baseModel.billing_expr}
+                groupPrice={summaryGroupPrice}
                 usageSchema={baseModel.billing_usage_schema}
                 taskPriceOptions={{
                   showRechargePrice,
                   priceRate: props.priceRate,
                   usdExchangeRate: props.usdExchangeRate,
                 }}
+                hideTierTable={!isAdmin}
               />
             )}
             <GroupPricingSection
@@ -1647,6 +1751,7 @@ export function ModelDetails() {
     usableGroup,
     endpointMap,
     autoGroups,
+    retiredModels,
     isLoading,
     priceRate,
     usdExchangeRate,
@@ -1659,6 +1764,11 @@ export function ModelDetails() {
     if (!models || !modelId) return null
     return models.find((m) => m.model_name === modelId) || null
   }, [models, modelId])
+
+  const retiredModel = useMemo(
+    () => retiredModels.find((m) => m.model_name === modelId) || null,
+    [retiredModels, modelId]
+  )
 
   const handleBack = () => {
     navigate({ to: '/pricing', search })
@@ -1684,6 +1794,25 @@ export function ModelDetails() {
               <Skeleton key={`section-${key}`} className='h-24 w-full' />
             ))}
           </div>
+        </div>
+      </PublicLayout>
+    )
+  }
+
+  if (!model && retiredModel) {
+    return (
+      <PublicLayout>
+        <div className='mx-auto max-w-5xl px-4 sm:px-6'>
+          <Button
+            variant='ghost'
+            size='sm'
+            onClick={handleBack}
+            className='text-muted-foreground hover:text-foreground mb-4 h-auto gap-1 px-0 py-1 text-xs'
+          >
+            <ArrowLeft className='size-3.5' />
+            {t('Back')}
+          </Button>
+          <RetiredModelNotice model={retiredModel} />
         </div>
       </PublicLayout>
     )

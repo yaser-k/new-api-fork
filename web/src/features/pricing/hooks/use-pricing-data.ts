@@ -23,6 +23,11 @@ import { useStatus } from '@/hooks/use-status'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import { getPricing } from '../api'
+import type { RetiredModel } from '../types'
+
+// Stable when the answer has no retired models, so the lists built on it are
+// not rebuilt on every render.
+const NO_RETIRED_MODELS: RetiredModel[] = []
 
 export function usePricingData(enabled = true) {
   const { status } = useStatus()
@@ -60,6 +65,8 @@ export function usePricingData(enabled = true) {
         vendor_icon: vendor?.icon,
         vendor_description: vendor?.description,
         group_ratio: data.group_ratio,
+        own_groups: data.own_groups,
+        group_labels: data.group_labels,
       }
     })
   }, [data])
@@ -68,10 +75,12 @@ export function usePricingData(enabled = true) {
     models,
     vendors: data?.vendors ?? [],
     groupRatio: data?.group_ratio ?? {},
+    groupLabels: data?.group_labels,
     usableGroup: data?.usable_group ?? {},
     endpointMap: data?.supported_endpoint ?? {},
     autoGroups: data?.auto_groups ?? [],
     modelOrder: data?.model_order,
+    retiredModels: data?.retired_models ?? NO_RETIRED_MODELS,
     isLoading,
     error,
     refetch,

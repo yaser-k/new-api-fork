@@ -52,6 +52,7 @@ import {
   type SortOption,
   type ViewMode,
 } from '../constants'
+import type { CurrencyView } from '../hooks/use-currency-view'
 import type { PricingModel, PricingVendor, TokenUnit } from '../types'
 import { PricingSidebar } from './pricing-sidebar'
 
@@ -62,6 +63,8 @@ export interface PricingToolbarProps {
   onSortChange: (value: string) => void
   tokenUnit: TokenUnit
   onTokenUnitChange: (value: TokenUnit) => void
+  /** The currency switch, absent on a site that offers no choice */
+  currencyView?: CurrencyView | null
   showRechargePrice: boolean
   onRechargePriceChange: (value: boolean) => void
   viewMode: ViewMode
@@ -79,6 +82,7 @@ export interface PricingToolbarProps {
   vendors: PricingVendor[]
   groups: string[]
   groupRatios?: Record<string, number>
+  groupLabels?: PricingModel['group_labels']
   tags: string[]
   models: PricingModel[]
   hasActiveFilters: boolean
@@ -116,7 +120,7 @@ export function PricingToolbar(props: PricingToolbarProps) {
             <Filter className='size-4' />
             {t('Filter')}
             {props.activeFilterCount > 0 && (
-              <Badge className='ml-0.5 size-5 justify-center p-0 text-[10px]'>
+              <Badge className='ms-0.5 size-5 justify-center p-0 text-[10px]'>
                 {props.activeFilterCount}
               </Badge>
             )}
@@ -151,6 +155,21 @@ export function PricingToolbar(props: PricingToolbarProps) {
             <ToggleGroupItem value='standard'>{t('Standard')}</ToggleGroupItem>
             <ToggleGroupItem value='recharge'>{t('Recharge')}</ToggleGroupItem>
           </ToggleGroup>
+          {props.currencyView && (
+            <ToggleGroup
+              value={[props.currencyView.value]}
+              onValueChange={(values) => props.currencyView?.select(values[0])}
+              variant='outline'
+              size='sm'
+              aria-label={t('Currency')}
+            >
+              {props.currencyView.items.map((item) => (
+                <ToggleGroupItem key={item.value} value={item.value}>
+                  {item.label}
+                </ToggleGroupItem>
+              ))}
+            </ToggleGroup>
+          )}
           <ToggleGroup
             value={[props.tokenUnit]}
             onValueChange={(values) => {
@@ -162,8 +181,12 @@ export function PricingToolbar(props: PricingToolbarProps) {
             size='sm'
             aria-label={t('Token unit')}
           >
-            <ToggleGroupItem value='M'>/1M</ToggleGroupItem>
-            <ToggleGroupItem value='K'>/1K</ToggleGroupItem>
+            <ToggleGroupItem value='M'>
+              <bdi dir='ltr'>/1M</bdi>
+            </ToggleGroupItem>
+            <ToggleGroupItem value='K'>
+              <bdi dir='ltr'>/1K</bdi>
+            </ToggleGroupItem>
           </ToggleGroup>
 
           <DropdownMenu modal={false}>
@@ -239,6 +262,7 @@ export function PricingToolbar(props: PricingToolbarProps) {
               vendors={props.vendors}
               groups={props.groups}
               groupRatios={props.groupRatios}
+              groupLabels={props.groupLabels}
               tags={props.tags}
               models={props.models}
               hasActiveFilters={props.hasActiveFilters}

@@ -4,6 +4,7 @@ import (
 	"math"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
@@ -1194,5 +1195,120 @@ func TestFrontendSimulationContract(t *testing.T) {
 				assert.Equal(t, tc.Matched[i], rule.Matched)
 			}
 		})
+	}
+}
+
+// displayedTier is the part of a displayed tier the pricing page shows.
+type displayedTier struct {
+	label     string
+	condition string
+	prices    map[string]float64
+	fixed     *float64
+	perImage  bool
+}
+
+func displayedTiers(tiers []billingexpr.DisplayTier) []displayedTier {
+	var out []displayedTier
+	for _, tier := range tiers {
+		condition := tier.ConditionText
+		if condition == "" {
+			for i, part := range tier.Conditions {
+				if i > 0 {
+					condition += " && "
+				}
+				condition += part.Var + " " + part.Op + " " + billingexpr.FormatJSNumber(part.Value)
+			}
+		}
+		out = append(out, displayedTier{label: tier.Label, condition: condition, prices: tier.Prices, fixed: tier.FixedPrice, perImage: tier.ImageCount})
+	}
+	return out
+}
+
+// The display reader lists the prices of the expression shapes the pricing
+// page lists, in expression order, and nothing for any other expression.
+func TestReadDisplayListsThePagesShapes(t *testing.T) {
+	fixed := func(value float64) *float64 { return &value }
+	for _, tc := range []struct {
+		name       string
+		expression string
+		tiers      []displayedTier
+		rules      []billingexpr.RequestRuleTrace
+	}{
+		{
+			name:       "tiers by input length",
+			expression: `len <= 200000 ? tier("short", p * 1.25 + c * 10 + cr * 0.125) : tier("long", 2.5 * p + c * 15)`,
+			tiers: []displayedTier{
+				{label: "short", condition: "len <= 200000", prices: map[string]float64{"p": 1.25, "c": 10, "cr": 0.125}},
+				{label: "long", prices: map[string]float64{"p": 2.5, "c": 15}},
+			},
+		},
+		{
+			name:       "audio and text requests",
+			expression: `ai > 0 || ao > 0 ? tier("audio", max(len - ai, 0) * 2 + ai * 4 + ao * 8) : tier("text", p * 2 + c * 6)`,
+			tiers: []displayedTier{
+				{label: "audio", condition: "Audio requests", prices: map[string]float64{"p": 2, "ai": 4, "ao": 8}},
+				{label: "text", condition: "Text-only requests", prices: map[string]float64{"p": 2, "c": 6}},
+			},
+		},
+		{
+			name:       "price per image",
+			expression: `image_count * tier("base", fixed(0.04))`,
+			tiers:      []displayedTier{{label: "base", prices: map[string]float64{}, fixed: fixed(0.04), perImage: true}},
+		},
+		{
+			name:       "request multiplier",
+			expression: `tier("base", p * 2 + c * 8) * (param("service_tier") == "priority" ? 1.5 : 1)`,
+			tiers:      []displayedTier{{label: "base", prices: map[string]float64{"p": 2, "c": 8}}},
+			rules:      []billingexpr.RequestRuleTrace{{Cond: `param("service_tier") == "priority"`, Multiplier: 1.5}},
+		},
+		{
+			name:       "tiers by time of day",
+			expression: `hour("UTC") >= 22 ? tier("night", p * 1 + c * 4) : (len > 1000 ? tier("day_long", p * 3) : tier("day", p * 2))`,
+			tiers: []displayedTier{
+				{label: "night", condition: `(hour("UTC") >= 22)`, prices: map[string]float64{"p": 1, "c": 4}},
+				{label: "day_long", condition: `!(hour("UTC") >= 22) && len > 1000`, prices: map[string]float64{"p": 3}},
+				{label: "day", condition: `!(hour("UTC") >= 22)`, prices: map[string]float64{"p": 2}},
+			},
+		},
+		{
+			name:       "price the page cannot list",
+			expression: `tier("base", max(p * 2, 1000))`,
+		},
+		{
+			name:       "expression that does not compile",
+			expression: `tier("base", p * `,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			display := billingexpr.ReadDisplay(tc.expression)
+			assert.Equal(t, tc.tiers, displayedTiers(display.Tiers))
+			assert.Equal(t, tc.rules, display.RequestRules)
+		})
+	}
+}
+
+// Time tiers in effect follow the time of the request; other tiers always are.
+func TestReadDisplayCurrentTimeTiers(t *testing.T) {
+	display := billingexpr.ReadDisplay(`hour("UTC") >= 22 ? tier("night", p * 1) : tier("day", p * 2)`)
+	require.True(t, display.TimePricing)
+	night := display.CurrentTiers(time.Date(2026, 1, 5, 23, 0, 0, 0, time.UTC))
+	require.Len(t, night, 1)
+	assert.Equal(t, "night", night[0].Label)
+	day := display.CurrentTiers(time.Date(2026, 1, 5, 10, 0, 0, 0, time.UTC))
+	require.Len(t, day, 1)
+	assert.Equal(t, "day", day[0].Label)
+
+	chain := billingexpr.ReadDisplay(`len <= 1000 ? tier("short", p * 1) : tier("long", p * 2)`)
+	assert.False(t, chain.TimePricing)
+	assert.Len(t, chain.CurrentTiers(time.Now()), 2)
+}
+
+// Numbers written into condition text read as the web console writes them.
+func TestFormatJSNumber(t *testing.T) {
+	for value, want := range map[float64]string{
+		200000: "200000", 1.5: "1.5", 0.000001: "0.000001", 1e-7: "1e-7",
+		1e21: "1e+21", 123456789012: "123456789012", math.Copysign(0, -1): "0", -2.5: "-2.5",
+	} {
+		assert.Equal(t, want, billingexpr.FormatJSNumber(value), value)
 	}
 }

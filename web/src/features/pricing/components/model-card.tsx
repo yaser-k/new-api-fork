@@ -37,6 +37,15 @@ import {
   isUnconfiguredTaskUsageModel,
 } from '../lib/dynamic-price'
 import { parseTags } from '../lib/filters'
+import { pricingGroupLabel } from '../lib/group-labels'
+import {
+  getSummaryGroupPrice,
+  groupPriceTimeCondition,
+  groupRequestPrice,
+  groupTokenPrice,
+  hasGroupPrices,
+  withGroupCacheRatio,
+} from '../lib/group-prices'
 import { isTokenBasedModel } from '../lib/model-helpers'
 import { withBasePricing } from '../lib/plugin-pricing'
 import { formatPrice, formatRequestPrice } from '../lib/price'
@@ -56,6 +65,19 @@ export interface ModelCardProps {
   perf?: ModelPerfBadgeData
 }
 
+// Whether prices sent per group give the card a price to head with.
+function hasSummaryPrice(
+  model: PricingModel,
+  isTokenBased: boolean,
+  selectedGroup?: string
+): boolean {
+  const price = getSummaryGroupPrice(model, selectedGroup)
+  return isTokenBased
+    ? !Number.isNaN(groupTokenPrice(price, 'input')) ||
+        !Number.isNaN(groupTokenPrice(price, 'output'))
+    : !Number.isNaN(groupRequestPrice(price))
+}
+
 export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
   const { t, i18n } = useTranslation()
   const tokenUnit = props.tokenUnit ?? DEFAULT_TOKEN_UNIT
@@ -63,17 +85,26 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
   const usdExchangeRate = props.usdExchangeRate ?? 1
   const showRechargePrice = props.showRechargePrice ?? false
   // Prices summarise the model-level price when ordinary requests pay it.
-  const model = useMemo(() => withBasePricing(props.model), [props.model])
+  const model = useMemo(
+    () =>
+      withGroupCacheRatio(withBasePricing(props.model), props.selectedGroup),
+    [props.model, props.selectedGroup]
+  )
   const isTokenBased = isTokenBasedModel(model)
   const tokenUnitLabel = tokenUnit === 'K' ? '1K' : '1M'
   const tags = parseTags(props.model.tags)
-  const groups = props.model.enable_groups || []
+  const groups = (props.model.enable_groups || []).map(
+    (group) =>
+      pricingGroupLabel(group, props.model.group_labels, i18n.language) ?? group
+  )
   const endpoints = props.model.supported_endpoint_types || []
   const modelIconKey = props.model.icon || props.model.vendor_icon
   const modelIcon = modelIconKey ? getLobeIcon(modelIconKey, 28) : null
   const initial = props.model.model_name?.charAt(0).toUpperCase() || '?'
   const isUnconfiguredTaskUsage = isUnconfiguredTaskUsageModel(model)
-  const billingTime = useBillingTime(model.billing_expr)
+  const billingTime = useBillingTime(
+    model.billing_expr ?? groupPriceTimeCondition(model)
+  )
   const currency = useSystemConfigStore((state) => state.config.currency)
   const dynamicPriceOptions = useMemo(
     () => ({
@@ -86,6 +117,7 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
         model,
         props.selectedGroup
       ),
+      group: props.selectedGroup,
     }),
     [
       model,
@@ -120,9 +152,11 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
           <span className='text-warning'>
             {t('Special billing expression')}
           </span>
-          <code className='text-muted-foreground mt-1 line-clamp-2 block font-mono text-xs break-all'>
-            {dynamicSummary.rawExpression}
-          </code>
+          {dynamicSummary.rawExpression && (
+            <code className='text-muted-foreground mt-1 line-clamp-2 block font-mono text-xs break-all'>
+              {dynamicSummary.rawExpression}
+            </code>
+          )}
         </div>
       )
     } else if (
@@ -207,18 +241,29 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
         </>
       )
     } else {
+      let label = t('Dynamic Pricing')
+      if (dynamicSummary.hasUnconfiguredProviders) {
+        label = t('Usage-based billing · price not configured')
+      } else if (dynamicSummary.isTaskUsage && hasGroupPrices(model)) {
+        label = t('Usage-based billing')
+      }
       priceSummary = (
-        <span className='text-muted-foreground col-span-full'>
-          {dynamicSummary.hasUnconfiguredProviders
-            ? t('Usage-based billing · price not configured')
-            : t('Dynamic Pricing')}
-        </span>
+        <span className='text-muted-foreground col-span-full'>{label}</span>
       )
     }
   } else if (isUnconfiguredTaskUsage) {
     priceSummary = (
       <span className='text-muted-foreground col-span-full'>
         {t('Usage-based billing · price not configured')}
+      </span>
+    )
+  } else if (
+    hasGroupPrices(model) &&
+    !hasSummaryPrice(model, isTokenBased, props.selectedGroup)
+  ) {
+    priceSummary = (
+      <span className='text-muted-foreground col-span-full'>
+        {t('Unset price')}
       </span>
     )
   } else if (isTokenBased) {

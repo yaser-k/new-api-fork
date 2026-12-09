@@ -24,6 +24,7 @@ const (
 	BillingModeField        = "billing_mode"
 	BillingExprField        = "billing_expr"
 	PluginBillingExprOption = "billing_setting.plugin_billing_expr"
+	PublicExprOption        = "billing_setting.public_expr"
 	// ImagePriceMembersOption names, per model, the request member that
 	// selects an image price key part the gateway has no rule of its own for:
 	// {"<model>":{"FAST":"<member>=<value>"}}. See GetImagePriceMembers.
@@ -33,11 +34,16 @@ const (
 
 // BillingSetting is managed by config.GlobalConfig.Register.
 // DB keys: billing_setting.billing_mode, billing_setting.billing_expr,
-// billing_setting.plugin_billing_expr, billing_setting.image_price_members
+// billing_setting.plugin_billing_expr, billing_setting.public_expr,
+// billing_setting.image_price_members
+//
+// PublicExpr maps a model to the price shown in place of its billing
+// expression to everyone who is not an administrator. Billing never reads it.
 type BillingSetting struct {
 	BillingMode       map[string]string            `json:"billing_mode"`
 	BillingExpr       map[string]string            `json:"billing_expr"`
 	PluginBillingExpr map[string]string            `json:"plugin_billing_expr"`
+	PublicExpr        map[string]string            `json:"public_expr"`
 	ImagePriceMembers map[string]map[string]string `json:"image_price_members"`
 }
 
@@ -45,6 +51,7 @@ var billingSetting = BillingSetting{
 	BillingMode:       make(map[string]string),
 	BillingExpr:       make(map[string]string),
 	PluginBillingExpr: make(map[string]string),
+	PublicExpr:        make(map[string]string),
 	ImagePriceMembers: make(map[string]map[string]string),
 }
 
@@ -83,6 +90,13 @@ func GetBillingExpr(model string) (string, bool) {
 		return expr, ok
 	}
 	return "", false
+}
+
+// GetPublicExpr returns the expression shown in place of a model's billing
+// expression to everyone who is not an administrator. Billing never reads it.
+func GetPublicExpr(model string) (string, bool) {
+	expression, ok := billingSetting.PublicExpr[model]
+	return expression, ok && strings.TrimSpace(expression) != ""
 }
 
 func GetBuiltinBillingExpr(model string) (string, bool) {
@@ -245,12 +259,28 @@ func GetBillingExprCopy() map[string]string {
 }
 
 func GetPricingSyncData(base map[string]any) map[string]any {
+	return pricingSyncData(base, GetBillingExprCopy())
+}
+
+// GetPublicPricingSyncData is the pricing sync data as the public sees it: a
+// model's public price expression stands in for its billing expression.
+func GetPublicPricingSyncData(base map[string]any) map[string]any {
+	expressions := GetBillingExprCopy()
+	for model := range expressions {
+		if expression, ok := GetPublicExpr(model); ok {
+			expressions[model] = expression
+		}
+	}
+	return pricingSyncData(base, expressions)
+}
+
+func pricingSyncData(base map[string]any, expressions map[string]string) map[string]any {
 	extra := make(map[string]any, 2)
 	if modes := GetBillingModeCopy(); len(modes) > 0 {
 		extra[BillingModeField] = modes
 	}
-	if exprs := GetBillingExprCopy(); len(exprs) > 0 {
-		extra[BillingExprField] = exprs
+	if len(expressions) > 0 {
+		extra[BillingExprField] = expressions
 	}
 	return lo.Assign(base, extra)
 }
