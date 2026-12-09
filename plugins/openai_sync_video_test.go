@@ -111,9 +111,12 @@ func TestOpenAISyncVideoAppliesOnlyWhereSelected(t *testing.T) {
 	require.True(t, found)
 	assert.Empty(t, plugin.Meta.ChannelTypes)
 	for _, channelType := range []int{1, 55} {
-		owner, owned := generation.GetByChannelType(channelType)
-		require.True(t, owned)
-		assert.Equal(t, "sora", owner.Meta.Key)
+		var keys []string
+		for _, owner := range generation.PluginsByChannelType(channelType) {
+			keys = append(keys, owner.Meta.Key)
+		}
+		assert.Contains(t, keys, "sora", channelType)
+		assert.NotContains(t, keys, syncVideoKey, channelType)
 	}
 	for _, model := range []string{"sora-2", "sora-2-pro"} {
 		binding, claimed := generation.LookupEndpoint("POST", "/v1/videos", model)
