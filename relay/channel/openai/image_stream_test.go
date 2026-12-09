@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/MoeForge/moego/ojson"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -24,7 +25,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/tidwall/gjson"
 )
 
 func newImageTestContext(t *testing.T, body, contentType string, isStream bool) (*gin.Context, *httptest.ResponseRecorder, *http.Response, *relaycommon.RelayInfo) {
@@ -768,8 +768,8 @@ func TestOpenaiImageAnswersWithoutUpstreamLinksOrFields(t *testing.T) {
 				assert.Equal(t, "upstream-request-id", recorder.Header().Get("X-Request-Id"))
 				return
 			}
-			require.True(t, gjson.Valid(out), out)
-			answer := gjson.Parse(out)
+			require.True(t, ojson.Valid(out), out)
+			answer := ojson.Parse(out)
 			if tc.wantImages != nil {
 				var images []string
 				for _, image := range answer.Get("data").Array() {
@@ -783,7 +783,7 @@ func TestOpenaiImageAnswersWithoutUpstreamLinksOrFields(t *testing.T) {
 			assert.Equal(t, int64(1), answer.Get("data.#").Int())
 			assert.Equal(t, tc.wantB64, answer.Get("data.0.b64_json").String())
 			assert.Equal(t, tc.wantURL, answer.Get("data.0.url").String())
-			assert.Equal(t, gjson.Get(tc.body, "created").Int(), answer.Get("created").Int())
+			assert.Equal(t, ojson.Get(tc.body, "created").Int(), answer.Get("created").Int())
 			if tc.wantURL == "" {
 				assert.NotContains(t, out, server.URL)
 			}
@@ -791,7 +791,7 @@ func TestOpenaiImageAnswersWithoutUpstreamLinksOrFields(t *testing.T) {
 				assert.False(t, answer.Get(field).Exists(), field)
 			}
 			for _, field := range tc.wantKept {
-				assert.JSONEq(t, gjson.Get(tc.body, field).Raw, answer.Get(field).Raw, field)
+				assert.JSONEq(t, ojson.Get(tc.body, field).Raw, answer.Get(field).Raw, field)
 			}
 			assert.Equal(t, tc.wantRevised, answer.Get("data.0.revised_prompt").String())
 			assert.Equal(t, fmt.Sprint(len(out)), recorder.Header().Get("Content-Length"))
@@ -944,7 +944,7 @@ func TestOpenaiImagePerTokenUsageBillsImageOutputAtItsRate(t *testing.T) {
 		{"first measurement", measuredPerTokenAnswer, constant.ChannelTypeOpenAI, 16, 196, 16*4.25 + 196*25.5},
 		{"second measurement", measuredPerTokenDetailedAnswer, constant.ChannelTypeOpenAI, 14, 196, 14*4.25 + 196*25.5},
 		{"first measurement on another channel type, as today", measuredPerTokenAnswer, constant.ChannelTypeCustom, 16, 0, 16 * 4.25},
-		{"first measurement streamed", "data: {\"type\":\"image_generation.completed\",\"b64_json\":\"aW1hZ2U=\",\"usage\":" + gjson.Get(measuredPerTokenAnswer, "usage").Raw + "}\n\ndata: [DONE]\n\n", constant.ChannelTypeOpenAI, 16, 196, 16*4.25 + 196*25.5},
+		{"first measurement streamed", "data: {\"type\":\"image_generation.completed\",\"b64_json\":\"aW1hZ2U=\",\"usage\":" + ojson.Get(measuredPerTokenAnswer, "usage").Raw + "}\n\ndata: [DONE]\n\n", constant.ChannelTypeOpenAI, 16, 196, 16*4.25 + 196*25.5},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stream := strings.HasPrefix(tc.body, "data:")

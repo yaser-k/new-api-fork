@@ -23,9 +23,8 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 
+	"github.com/MoeForge/moego/ojson"
 	"github.com/gin-gonic/gin"
-	"github.com/tidwall/gjson"
-	"github.com/tidwall/sjson"
 )
 
 // OpenaiImageHandler handles non-streaming OpenAI image responses
@@ -119,21 +118,14 @@ func openaiImageInline(c *gin.Context, info *relaycommon.RelayInfo) bool {
 // not fetched.
 func rebuildOpenAIImageResponse(c *gin.Context, responseBody []byte, inline bool) ([]byte, *types.NewAPIError) {
 	billed := openaiImageResponseCount(responseBody)
-	// The raw values are sliced from the body so multi-MB b64_json payloads
-	// are not copied; gjson keeps document-relative indexes for both an array
-	// and an object-shaped data.
-	rawValue := func(value gjson.Result) []byte {
-		if value.Index > 0 {
-			return responseBody[value.Index : value.Index+len(value.Raw)]
-		}
-		return []byte(value.Raw)
-	}
+	// The results share memory with responseBody, which stays unchanged
+	// here, so multi-MB b64_json payloads are written without copying.
 	type inlineImage struct {
-		entry gjson.Result
-		url   []byte
-		b64   []byte
+		entry ojson.Result
+		url   string
+		b64   string
 	}
-	entries := gjson.GetBytes(responseBody, "data").Array()
+	entries := ojson.GetBytesNoCopy(responseBody, "data").Array()
 	var b64Images int64
 	for _, entry := range entries {
 		if openaiImageDataHasField(entry, "b64_json") {
@@ -149,11 +141,11 @@ func rebuildOpenAIImageResponse(c *gin.Context, responseBody []byte, inline bool
 		image := inlineImage{entry: entry}
 		hasURL := openaiImageDataHasField(entry, "url")
 		if !inline && hasURL {
-			image.url = rawValue(entry.Get("url"))
+			image.url = entry.Get("url").Raw
 		}
 		switch {
 		case openaiImageDataHasField(entry, "b64_json"):
-			image.b64 = rawValue(entry.Get("b64_json"))
+			image.b64 = entry.Get("b64_json").Raw
 		case !hasURL || skipURLOnly:
 			continue
 		case inline:
@@ -164,12 +156,12 @@ func rebuildOpenAIImageResponse(c *gin.Context, responseBody []byte, inline bool
 				logger.LogError(c, common.LogText("inline image fetch failed: %s", common.MaskSensitiveInfo(err.Error())))
 				return nil, types.NewErrorWithStatusCode(ErrGeneratedImageUndelivered, types.ErrorCodeBadResponse, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
 			}
-			image.b64 = []byte(strconv.Quote(encoded))
+			image.b64 = strconv.Quote(encoded)
 		}
 		images = append(images, image)
 	}
 
-	created := gjson.GetBytes(responseBody, "created").Int()
+	created := ojson.GetBytesNoCopy(responseBody, "created").Int()
 	if created == 0 {
 		created = time.Now().Unix()
 	}
@@ -182,35 +174,35 @@ func rebuildOpenAIImageResponse(c *gin.Context, responseBody []byte, inline bool
 			out.WriteByte(',')
 		}
 		fields := 0
-		writeField := func(name string, value []byte) {
+		writeField := func(name string, value string) {
 			if fields > 0 {
 				out.WriteByte(',')
 			}
 			fields++
 			out.WriteString(`"` + name + `":`)
-			out.Write(value)
+			out.WriteString(value)
 		}
 		out.WriteByte('{')
 		if openaiImageDataHasField(image.entry, "revised_prompt") {
-			writeField("revised_prompt", rawValue(image.entry.Get("revised_prompt")))
+			writeField("revised_prompt", image.entry.Get("revised_prompt").Raw)
 		}
-		if image.url != nil {
+		if image.url != "" {
 			writeField("url", image.url)
 		}
 		// b64_json goes last, after the small fields.
-		if image.b64 != nil {
+		if image.b64 != "" {
 			writeField("b64_json", image.b64)
 		}
 		out.WriteByte('}')
 	}
 	out.WriteByte(']')
 	for _, field := range []string{"background", "output_format", "quality", "size", "usage"} {
-		value := gjson.GetBytes(responseBody, field)
+		value := ojson.GetBytesNoCopy(responseBody, field)
 		if !value.Exists() {
 			continue
 		}
 		out.WriteString(`,"` + field + `":`)
-		out.Write(rawValue(value))
+		out.WriteString(value.Raw)
 	}
 	out.WriteByte('}')
 	return out.Bytes(), nil
@@ -321,7 +313,7 @@ func attributeOpenAIImageOutputTokens(info *relaycommon.RelayInfo, usage *dto.Us
 // bill nothing. A zero result leaves the requested quantity in place because
 // UpdateImageCount ignores non-positive counts.
 func openaiImageResponseCount(responseBody []byte) int64 {
-	data := gjson.GetBytes(responseBody, "data")
+	data := ojson.GetBytesNoCopy(responseBody, "data")
 	if data.IsObject() {
 		if openaiImageDataHasField(data, "url") || openaiImageDataHasField(data, "b64_json") {
 			return 1
@@ -332,7 +324,7 @@ func openaiImageResponseCount(responseBody []byte) int64 {
 		return 0
 	}
 	var urls, b64s int64
-	data.ForEach(func(_, item gjson.Result) bool {
+	data.ForEach(func(_, item ojson.Result) bool {
 		if openaiImageDataHasField(item, "url") {
 			urls++
 		}
@@ -346,9 +338,9 @@ func openaiImageResponseCount(responseBody []byte) int64 {
 
 // openaiImageDataHasField reports whether an image data entry carries a
 // non-empty string value for field.
-func openaiImageDataHasField(item gjson.Result, field string) bool {
+func openaiImageDataHasField(item ojson.Result, field string) bool {
 	value := item.Get(field)
-	return value.Type == gjson.String && value.Raw != `""`
+	return value.Type == ojson.String && value.Raw != `""`
 }
 
 // normalizeOpenAIUsage maps the OpenAI Images usage shape (input_tokens /
@@ -479,14 +471,7 @@ var openaiImageStreamEventFields = []string{"type", "created_at", "partial_image
 // first image of a data list an upstream nests in the event. With inline, an
 // image sent only as a url is fetched into b64_json and no url is kept.
 func rebuildOpenAIImageStreamEvent(c *gin.Context, raw []byte, inline bool) ([]byte, *types.NewAPIError) {
-	// Values are sliced from the event so a multi-MB b64_json is not copied.
-	rawValue := func(value gjson.Result) []byte {
-		if value.Index > 0 {
-			return raw[value.Index : value.Index+len(value.Raw)]
-		}
-		return []byte(value.Raw)
-	}
-	event := gjson.ParseBytes(raw)
+	event := ojson.Parse(string(raw))
 	image := event
 	if !openaiImageDataHasField(event, "b64_json") && !openaiImageDataHasField(event, "url") {
 		for _, entry := range event.Get("data").Array() {
@@ -498,36 +483,36 @@ func rebuildOpenAIImageStreamEvent(c *gin.Context, raw []byte, inline bool) ([]b
 	}
 	var out bytes.Buffer
 	out.WriteByte('{')
-	write := func(name string, value []byte) {
+	write := func(name string, value string) {
 		if out.Len() > 1 {
 			out.WriteByte(',')
 		}
 		out.WriteString(strconv.Quote(name))
 		out.WriteByte(':')
-		out.Write(value)
+		out.WriteString(value)
 	}
 	for _, field := range openaiImageStreamEventFields {
 		if value := event.Get(field); value.Exists() {
-			write(field, rawValue(value))
+			write(field, value.Raw)
 		}
 	}
 	if openaiImageDataHasField(image, "revised_prompt") {
-		write("revised_prompt", rawValue(image.Get("revised_prompt")))
+		write("revised_prompt", image.Get("revised_prompt").Raw)
 	}
 	hasB64 := openaiImageDataHasField(image, "b64_json")
 	if openaiImageDataHasField(image, "url") && !inline {
-		write("url", rawValue(image.Get("url")))
+		write("url", image.Get("url").Raw)
 	}
 	switch {
 	case hasB64:
-		write("b64_json", rawValue(image.Get("b64_json")))
+		write("b64_json", image.Get("b64_json").Raw)
 	case inline && openaiImageDataHasField(image, "url"):
 		encoded, err := fetchOpenAIImageBase64(c.Request.Context(), image.Get("url").String())
 		if err != nil {
 			logger.LogError(c, common.LogText("inline image fetch failed: %s", common.MaskSensitiveInfo(err.Error())))
 			return nil, types.NewErrorWithStatusCode(ErrGeneratedImageUndelivered, types.ErrorCodeBadResponse, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
 		}
-		write("b64_json", []byte(strconv.Quote(encoded)))
+		write("b64_json", strconv.Quote(encoded))
 	}
 	out.WriteByte('}')
 	return out.Bytes(), nil
@@ -631,7 +616,7 @@ func openaiImageJSONAsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo,
 	helper.SetEventStreamHeaders(c)
 	c.Status(http.StatusOK)
 
-	created := gjson.GetBytes(responseBody, "created").Int()
+	created := ojson.GetBytes(responseBody, "created").Int()
 	if created == 0 {
 		created = time.Now().Unix()
 	}
@@ -648,44 +633,37 @@ func openaiImageJSONAsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo,
 		}
 	}
 
-	// gjson.Result.Array returns the element list for an array and a single
-	// element for an object-shaped data, keeping document-relative indexes so
-	// the zero-copy field forwarding below stays valid for both shapes.
-	// Entries without url or b64_json carry no image and are not forwarded.
+	// ojson.Result.Array returns the element list for an array and a single
+	// element for an object-shaped data. The results share memory with
+	// responseBody, which stays unchanged here, so the fields are forwarded
+	// without copying. Entries without url or b64_json carry no image and are
+	// not forwarded.
 	emitted := 0
-	for _, image := range gjson.GetBytes(responseBody, "data").Array() {
+	for _, image := range ojson.GetBytesNoCopy(responseBody, "data").Array() {
 		if !openaiImageDataHasField(image, "url") && !openaiImageDataHasField(image, "b64_json") {
 			continue
 		}
-		payload := []byte(`{"type":"image_generation.completed"}`)
-		payload, err = sjson.SetBytes(payload, "created_at", created)
-		if err != nil {
+		payload := ojson.NewDocString(`{"type":"image_generation.completed"}`)
+		if err := payload.Set("created_at", created); err != nil {
 			return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 		}
 		if validUsage {
-			payload, err = sjson.SetRawBytes(payload, "usage", usageJSON)
-			if err != nil {
+			if err := payload.SetRawBytes("usage", usageJSON); err != nil {
 				return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 			}
 		}
-		// b64_json goes last: every sjson.Set* reallocates the whole payload,
-		// so inserting the large blob after all small fields avoids re-copying
-		// multi-MB buffers.
+		// The event keeps its field order with b64_json last. The Doc writes
+		// the event once, so the large blob is copied only into the output.
 		for _, field := range []string{"url", "revised_prompt", "b64_json"} {
 			value := image.Get(field)
-			if value.Type != gjson.String || value.Raw == `""` {
+			if value.Type != ojson.String || value.Raw == `""` {
 				continue
 			}
-			raw := []byte(value.Raw)
-			if value.Index > 0 {
-				raw = responseBody[value.Index : value.Index+len(value.Raw)]
-			}
-			payload, err = sjson.SetRawBytes(payload, field, raw)
-			if err != nil {
+			if err := payload.SetRaw(field, value.Raw); err != nil {
 				return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 			}
 		}
-		if writeErr := helper.ResponseChunkData(c, dto.ResponsesStreamResponse{Type: "image_generation.completed"}, string(payload)); writeErr != nil {
+		if writeErr := helper.ResponseChunkData(c, dto.ResponsesStreamResponse{Type: "image_generation.completed"}, payload.String()); writeErr != nil {
 			if info != nil && info.StreamStatus != nil {
 				info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, writeErr)
 			}
