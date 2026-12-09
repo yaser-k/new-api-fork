@@ -93,14 +93,19 @@ func TestImageRequestKeyedPricesSelectTheRequestedSizeAndQuality(t *testing.T) {
 		"keyed-image":0.02,"keyed-image#1024X1024":0.0254,"keyed-image#2048X2048":0.05,"keyed-image#2048X2048+LOW":0.04,"keyed-image#LOW":0.01,"keyed-image#HIGH":0.03,
 		"styled-image":0.02,"styled-image#1024X1024":0.0254,"styled-image#VECTOR_ILLUSTRATION":0.06,
 		"unpriced-keyed#1024X1024":0.0254,
-		"flat-image":0.03}`)
+		"flat-image":0.03,
+		"edit-keyed":0.02,"edit-keyed#1024X1024":0.0254,"edit-keyed#EDITS":0.05,"edit-keyed#EDITS#1024X1024":0.06,
+		"edits-only":0.04}`)
 	deleteSize := map[string]any{"operations": []any{map[string]any{"path": "size", "mode": "delete"}}}
 	for _, tc := range []struct {
 		name, body  string
 		override    map[string]any
 		ratioBilled bool
-		wantPrice   float64
-		wantError   string
+		// edits sends the request on the edits route, billed by the
+		// model's EDITS row when it has one, as ModelPriceHelper does.
+		edits     bool
+		wantPrice float64
+		wantError string
 	}{
 		{name: "size key", body: `{"model":"keyed-image","prompt":"p","size":"1024x1024"}`, wantPrice: 0.0254},
 		{name: "size and quality key", body: `{"model":"keyed-image","prompt":"p","size":"2048x2048","quality":"low"}`, wantPrice: 0.04},
@@ -117,6 +122,11 @@ func TestImageRequestKeyedPricesSelectTheRequestedSizeAndQuality(t *testing.T) {
 		{name: "a model with keys the gateway cannot select still prices its size", body: `{"model":"styled-image","prompt":"p","size":"1024x1024"}`, wantPrice: 0.0254},
 		{name: "keyed prices without a price of the model's own are refused", body: `{"model":"unpriced-keyed","prompt":"p","size":"1024x1024"}`, ratioBilled: true, wantError: "has keyed image prices but no per-call price of its own"},
 		{name: "a model without keyed prices is priced as today", body: `{"model":"flat-image","prompt":"p","size":"4096x4096"}`, wantPrice: 0.03},
+		{name: "edits rows do not price generations", body: `{"model":"edit-keyed","prompt":"p","size":"1024x1024"}`, wantPrice: 0.0254},
+		{name: "the edits route pays the edits price", body: `{"model":"edit-keyed","prompt":"p","image":"https://example.com/in.png"}`, edits: true, wantPrice: 0.05},
+		{name: "the edits route selects among the edits keys", body: `{"model":"edit-keyed","prompt":"p","size":"1024x1024","image":"https://example.com/in.png"}`, edits: true, wantPrice: 0.06},
+		{name: "an edits-only model pays its per-image price on the edits route", body: `{"model":"edits-only","prompt":"p","image":"https://example.com/in.png"}`, edits: true, wantPrice: 0.04},
+		{name: "an input image on generations for a model that prices edits apart is refused", body: `{"model":"edit-keyed","prompt":"p","size":"1024x1024","image":"https://example.com/in.png"}`, wantError: "prices image edits apart from generations"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			received := make(chan []byte, 1)
@@ -128,9 +138,16 @@ func TestImageRequestKeyedPricesSelectTheRequestedSizeAndQuality(t *testing.T) {
 				_, _ = io.WriteString(w, `{"error":{"message":"fixture upstream failure","type":"upstream_error"}}`)
 			}))
 			t.Cleanup(upstream.Close)
-			model := ojson.Get(tc.body, "model").String()
-			ownPrice, _ := ratio_setting.GetModelPrice(model, false)
+			billingModel := ojson.Get(tc.body, "model").String()
+			if _, priced := ratio_setting.GetModelPrice(billingModel+"#EDITS", false); tc.edits && priced {
+				billingModel += "#EDITS"
+			}
+			ownPrice, _ := ratio_setting.GetModelPrice(billingModel, false)
 			c, _, info := newImageHelperRequest(t, tc.body, upstream.URL, dto.ChannelOtherSettings{}, ownPrice, &imageReservation{held: 10000, limit: 500000})
+			info.BillingModelName = billingModel
+			if tc.edits {
+				info.RelayMode = relayconstant.RelayModeImagesEdits
+			}
 			if tc.override != nil {
 				common.SetContextKey(c, constant.ContextKeyChannelParamOverride, tc.override)
 			}

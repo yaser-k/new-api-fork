@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -62,10 +63,21 @@ func HandleGroupRatio(ctx *gin.Context, relayInfo *relaycommon.RelayInfo) hostty
 	return groupRatioInfo
 }
 
+// ImageEditsPriceKey names the price row of an image model's edits route,
+// <model>#EDITS, when the upstream prices edits apart from generations. The
+// row is a per-call price, a ratio or a billing expression like any model
+// row; keyed edits prices are <model>#EDITS#<KEY>.
+const ImageEditsPriceKey = "EDITS"
+
 func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens int, meta *types.TokenCountMeta) (hosttypes.PriceData, error) {
 	if info != nil {
 		if matched := resolveBillingModelName(info.GetOriginModelName()); matched != "" && matched != info.OriginModelName {
 			info.BillingModelName = matched
+		}
+		if info.RelayMode == relayconstant.RelayModeImagesEdits {
+			if edits := info.GetBillingModelName() + "#" + ImageEditsPriceKey; HasPriceOrRatioEntry(edits) {
+				info.BillingModelName = edits
+			}
 		}
 	}
 	billingModelName := info.GetBillingModelName()

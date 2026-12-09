@@ -211,6 +211,13 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 		}
 		selection.InputImage = selection.InputImage || imageInputPresent(ojson.GetBytes(jsonData, "image")) || imageInputPresent(ojson.GetBytes(jsonData, "images"))
 	}
+	// A model that prices its edits route apart (<model>#EDITS) has an
+	// input image billed there; a generations request carrying one would be
+	// billed the generations price for what the upstream may bill as an edit.
+	if info.RelayMode != relayconstant.RelayModeImagesEdits && selection.InputImage &&
+		helper.HasPriceOrRatioEntry(info.GetBillingModelName()+imagePriceKeySeparator+helper.ImageEditsPriceKey) {
+		return types.NewErrorWithStatusCode(fmt.Errorf("model %s prices image edits apart from generations; send a request with an input image to /v1/images/edits", info.GetBillingModelName()), types.ErrorCodeModelPriceError, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	}
 	price, keyed, priceErr := resolveImageKeyPrice(info.GetBillingModelName(), info.PriceData.UsePrice, selection)
 	if priceErr != nil {
 		return types.NewErrorWithStatusCode(priceErr, types.ErrorCodeModelPriceError, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
@@ -298,7 +305,9 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 // in the per-call price table: "image-model#1024X1024" prices that model's
 // 1024x1024 images, "image-model#LOW" its low quality ones and
 // "image-model#2048X2048+LOW" the two together. A key is the request value in
-// upper case.
+// upper case. A model whose edits are priced apart bills its edits route by
+// "image-model#EDITS" (helper.ImageEditsPriceKey), and that route's keys
+// follow it: "image-model#EDITS#1024X1024".
 const imagePriceKeySeparator = "#"
 
 // imageSizePriceKey and imageQualityPriceKeys recognise the keys of the two
@@ -344,9 +353,12 @@ func resolveImageKeyPrice(billingModel string, usePrice bool, selection imagePri
 	prefix := billingModel + imagePriceKeySeparator
 	rows := make(map[string]float64)
 	for name, rowPrice := range ratio_setting.GetModelPriceCopy() {
-		if key, found := strings.CutPrefix(name, prefix); found && key != "" {
-			rows[key] = rowPrice
+		key, found := strings.CutPrefix(name, prefix)
+		// The edits route's rows (EDITS, EDITS#<KEY>) price another route.
+		if !found || key == "" || key == helper.ImageEditsPriceKey || strings.HasPrefix(key, helper.ImageEditsPriceKey+imagePriceKeySeparator) {
+			continue
 		}
+		rows[key] = rowPrice
 	}
 	if len(rows) == 0 {
 		return 0, false, nil
