@@ -5233,6 +5233,7 @@
     "Pricing Configuration": "定价配置",
     "Pricing currency": "定价货币",
     "Pricing group example": "定价分组示例",
+    "Pricing group labels must be a JSON object of groups, each an object of labels by language code": "定价分组显示名称必须是以分组为键的 JSON 对象，每个分组的值是以语言代码为键的显示名称对象",
     "Pricing groups": "定价分组",
     "Pricing mode": "定价模式",
     "Pricing must be a JSON object": "定价配置必须是 JSON 对象",
