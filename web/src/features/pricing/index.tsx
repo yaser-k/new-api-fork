@@ -50,6 +50,7 @@ export function Pricing() {
     endpointMap,
     autoGroups,
     modelOrder,
+    retiredModels,
     isLoading,
     priceRate,
     usdExchangeRate,
@@ -76,13 +77,14 @@ export function Pricing() {
     setTokenUnit,
     setViewMode,
     setShowRechargePrice,
+    models: listedModels,
     filteredModels,
     hasActiveFilters,
     activeFilterCount,
     availableTags,
     clearFilters,
     clearSearch,
-  } = useFilters(models || [], modelOrder)
+  } = useFilters(models || [], modelOrder, retiredModels)
 
   const handleModelClick = useCallback((modelName: string) => {
     setSelectedModelName(modelName)
@@ -219,7 +221,7 @@ export function Pricing() {
               groups={availableGroups}
               groupRatios={groupRatio}
               tags={availableTags}
-              models={models || []}
+              models={listedModels}
               hasActiveFilters={hasActiveFilters}
               onClearFilters={clearFilters}
               className='hover-scrollbar sticky top-20 hidden max-h-[calc(100dvh-6rem)] self-start overflow-y-auto xl:block'
@@ -228,7 +230,7 @@ export function Pricing() {
             <main className='min-w-0 space-y-4'>
               <PricingToolbar
                 filteredCount={filteredModels.length}
-                totalCount={models?.length}
+                totalCount={listedModels.length}
                 sortBy={sortBy}
                 onSortChange={setSortBy}
                 tokenUnit={tokenUnit}
@@ -251,7 +253,7 @@ export function Pricing() {
                 groups={availableGroups}
                 groupRatios={groupRatio}
                 tags={availableTags}
-                models={models || []}
+                models={listedModels}
                 hasActiveFilters={hasActiveFilters}
                 activeFilterCount={activeFilterCount}
                 onClearFilters={clearFilters}
