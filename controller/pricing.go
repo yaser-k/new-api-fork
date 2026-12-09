@@ -42,7 +42,12 @@ func filterPricingByUsableGroups(pricing []model.Pricing, usableGroup map[string
 func GetPricing(c *gin.Context) {
 	userGroup := common.GetContextKeyString(c, constant.ContextKeyUserGroup)
 	usableGroup := service.GetUserUsableGroups(userGroup)
-	pricing := filterPricingByUsableGroups(model.GetPricing(), usableGroup)
+	// Only administrators see the billing expressions behind public prices.
+	pricing := model.GetPublicPricing()
+	if c.GetInt("role") >= common.RoleAdminUser {
+		pricing = model.GetPricing()
+	}
+	pricing = filterPricingByUsableGroups(pricing, usableGroup)
 	groupRatio := ratio_setting.GetGroupRatioCopy()
 	for group := range groupRatio {
 		if _, ok := usableGroup[group]; !ok {

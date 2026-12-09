@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"bytes"
 	"encoding/base64"
 	"fmt"
 	"io"
@@ -489,7 +490,7 @@ func TestSharedTaskBillingExpressionSelectionAndFrozenSettlement(t *testing.T) {
 			if tc.plugin == "billing-beta" {
 				field = "credits"
 			}
-			result, usage, err := service.EvaluateTaskCompletionUsage(info.TieredBillingSnapshot, map[string]any{field: float64(4)})
+			result, usage, err := service.EvaluateTaskCompletionUsage(info.TieredBillingSnapshot, map[string]any{field: float64(4)}, 0)
 			require.NoError(t, err)
 			assert.Equal(t, float64(4), usage[field])
 			assert.Equal(t, float64(2), info.TieredBillingSnapshot.UsageFacts[field])
@@ -599,7 +600,7 @@ func TestSharedEndpointBillingKeepsOrdinaryAndPluginPricesSeparate(t *testing.T)
 			require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
 				"billing_setting.billing_expr": `{}`, billing_setting.PluginBillingExprOption: `{}`,
 			}))
-			settlement, _, err := service.EvaluateTaskCompletionUsage(task.TieredBillingSnapshot, map[string]any{"image_count": float64(3)})
+			settlement, _, err := service.EvaluateTaskCompletionUsage(task.TieredBillingSnapshot, map[string]any{"image_count": float64(3)}, 0)
 			require.NoError(t, err)
 			assert.Equal(t, tc.taskFinal, settlement.ActualQuotaAfterGroup)
 			if tc.wantError != "" {
@@ -1224,4 +1225,164 @@ func TestRelayTaskSubmitSyncVideoOfAnAddedModel(t *testing.T) {
 		assert.NotContains(t, string(result.TaskData), "upstream.example", "task data carries no upstream link")
 		assert.Contains(t, string(result.PluginState), "api.upstream.example", "the link stays in private plugin state")
 	})
+}
+
+// A task retried onto another channel reserves and settles on the channel that
+// executes it: the attempt on the first channel fails upstream and the retry
+// completes immediately on the second.
+func TestRelayTaskSubmitPricesTheExecutingChannel(t *testing.T) {
+	service.InitHttpClient()
+	const source = `
+export const meta = {apiVersion:1,key:"channel-task",name:"Channel task",version:"1.0.0",author:{name:"Test"},models:["declared-model"],fetchMode:"per_task",usageSchema:{seconds:{type:"number",unit:"second",description:"Video generation unit price"}}};
+export function buildSubmitRequest(ctx) { return {url: ctx.baseUrl+"/submit", method:"POST", body:{model: ctx.model}, action:"text_to_video"}; }
+export function parseSubmitResponse(ctx, response) { return {taskId: response.body.id, taskData: response.body, immediate:{status:"SUCCESS"}}; }
+export function extractUsageOnComplete(ctx, result, body) { return body.usage; }
+export function buildQueryRequest(ctx) { return {url: ctx.baseUrl+"/query"}; }
+export function parseTaskResult() { return {status:"SUCCESS"}; }
+export function extractUsage() { return {seconds:2}; }
+`
+	const expression = `channel() == 3 ? tier("route_b", u("seconds") * 0.4) : tier("base", u("seconds") * 0.05)`
+	for _, tc := range []struct {
+		name                  string
+		channels              []int
+		wantReserve, wantPaid int
+		wantTier              string
+	}{
+		// 2 seconds reserved and 4 seconds completed, at 500000 quota per USD.
+		{name: "retry leaves the priced channel", channels: []int{3, 5}, wantReserve: 50000, wantPaid: 100000, wantTier: "base"},
+		{name: "retry lands on the priced channel", channels: []int{5, 3}, wantReserve: 400000, wantPaid: 800000, wantTier: "route_b"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			database := setupRelayChannelDB(t)
+			for _, id := range tc.channels {
+				require.NoError(t, database.Create(&model.Channel{Id: id, Name: "channel-task", Status: common.ChannelStatusEnabled}).Error)
+			}
+			saveBillingConfig(t)
+			require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+				billing_setting.PluginBillingExprOption: `{"channel-task::declared-model":` + strconv.Quote(expression) + `}`,
+				"billing_setting.billing_mode":          `{}`,
+				"billing_setting.billing_expr":          `{}`,
+				"group_ratio_setting.group_ratio":       `{"default":1}`,
+			}))
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if strings.HasPrefix(r.URL.Path, "/first/") {
+					w.WriteHeader(http.StatusInternalServerError)
+				}
+				_, _ = w.Write([]byte(`{"id":"job","usage":{"seconds":4}}`))
+			}))
+			defer server.Close()
+
+			c, info := newTaskSubmitContext(t, "declared-model", "")
+			c.Set("group", "default")
+			info.UserGroup, info.UsingGroup, info.OriginModelName = "default", "default", "declared-model"
+			info.Billing = &imageReservation{limit: 1 << 30}
+			pinMappingOrderPlugin(t, c, source)
+			var result *TaskSubmitResult
+			var taskErr *dto.TaskError
+			for attempt, channelID := range tc.channels {
+				path := "/first"
+				if attempt > 0 {
+					path = "/second"
+				}
+				common.SetContextKey(c, constant.ContextKeyChannelId, channelID)
+				common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, server.URL+path)
+				result, taskErr = RelayTaskSubmit(c, info)
+			}
+
+			require.Nil(t, taskErr, "submission error: %+v", taskErr)
+			assert.Equal(t, tc.wantPaid, result.Quota)
+			require.NotNil(t, info.TieredBillingSnapshot)
+			assert.Equal(t, tc.wantReserve, info.TieredBillingSnapshot.EstimatedQuotaAfterGroup)
+			assert.Equal(t, tc.wantTier, info.TieredBillingSnapshot.EstimatedTier)
+		})
+	}
+}
+
+func TestRelayTaskSubmitRunErrorOfPublicPriceModelNamesNoExpression(t *testing.T) {
+	// Two seconds take the route b branch, which multiplies usage by a
+	// request field a task does not have.
+	const failing = `u("seconds") > 1 ? tier("route_b", u("seconds") * param("x")) : tier("base", u("seconds") * 0.4)`
+	const priced = `tier("base", u("seconds") * 0.4)`
+	const public = `tier("public", u("seconds") * 0.6)`
+	source := strings.Replace(billingFallbackPlugin, `fetchMode:"per_task"`, `fetchMode:"per_task",usageSchema:{seconds:{type:"number",unit:"second"}}`, 1) +
+		"export function extractUsage(){return {seconds:2};}\n"
+	_, _, engineErr := billingexpr.RunExprWithRequest(failing, billingexpr.TokenParams{}, billingexpr.RequestInput{Usage: map[string]any{"seconds": float64(2)}})
+	require.Error(t, engineErr)
+	var serverLog bytes.Buffer
+	common.LogWriterMu.Lock()
+	previousWriter := gin.DefaultErrorWriter
+	gin.DefaultErrorWriter = &serverLog
+	common.LogWriterMu.Unlock()
+	t.Cleanup(func() {
+		common.LogWriterMu.Lock()
+		gin.DefaultErrorWriter = previousWriter
+		common.LogWriterMu.Unlock()
+	})
+
+	for _, tc := range []struct {
+		name, model, mapping string
+		modes, exprs, public map[string]string
+		wantMessage          string // empty: the engine's message, unchanged
+		wantQuota            int    // set when the expression succeeds
+	}{
+		{name: "a model with a public expression", model: "declared-model",
+			modes: map[string]string{"declared-model": "tiered_expr"}, exprs: map[string]string{"declared-model": failing},
+			public: map[string]string{"declared-model": public}, wantMessage: "model declared-model tiered expr run failed"},
+		{name: "a model priced by the model it maps to", model: "alias-model", mapping: `{"alias-model":"declared-model"}`,
+			modes: map[string]string{"declared-model": "tiered_expr"}, exprs: map[string]string{"declared-model": failing},
+			public: map[string]string{"declared-model": public}, wantMessage: "model alias-model tiered expr run failed"},
+		{name: "a model without a public expression", model: "declared-model",
+			modes: map[string]string{"declared-model": "tiered_expr"}, exprs: map[string]string{"declared-model": failing}},
+		{name: "a model with its own price that maps to one with a public expression", model: "alias-model", mapping: `{"alias-model":"declared-model"}`,
+			modes: map[string]string{"alias-model": "tiered_expr", "declared-model": "tiered_expr"}, exprs: map[string]string{"alias-model": failing, "declared-model": priced},
+			public: map[string]string{"declared-model": public}},
+		{name: "a priced task of a model with a public expression", model: "declared-model",
+			modes: map[string]string{"declared-model": "tiered_expr"}, exprs: map[string]string{"declared-model": priced},
+			public: map[string]string{"declared-model": public}, wantQuota: 400_000},
+		{name: "a priced task of a model without one", model: "declared-model",
+			modes: map[string]string{"declared-model": "tiered_expr"}, exprs: map[string]string{"declared-model": priced}, wantQuota: 400_000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			saveBillingConfig(t)
+			settings := map[string]string{}
+			for key, values := range map[string]map[string]string{
+				"billing_setting.billing_mode": tc.modes, "billing_setting.billing_expr": tc.exprs, billing_setting.PublicExprOption: tc.public,
+			} {
+				if values == nil {
+					values = map[string]string{}
+				}
+				encoded, err := common.Marshal(values)
+				require.NoError(t, err)
+				settings[key] = string(encoded)
+			}
+			require.NoError(t, config.GlobalConfig.LoadFromDB(settings))
+			c, info := newTaskSubmitContext(t, tc.model, tc.mapping)
+			c.Set("group", "default")
+			info.UserGroup = "default"
+			info.UsingGroup = "default"
+			info.OriginModelName = tc.model
+			pinMappingOrderPlugin(t, c, source)
+			serverLog.Reset()
+
+			_, taskErr := RelayTaskSubmit(c, info)
+			require.NotNil(t, taskErr) // This fixture stops at reservation, before upstream submission.
+			if tc.wantQuota != 0 {
+				require.NotNil(t, info.TieredBillingSnapshot, "submission error: %+v", taskErr)
+				assert.Equal(t, tc.wantQuota, info.TieredBillingSnapshot.EstimatedQuotaAfterGroup)
+				assert.NotEqual(t, "model_price_error", taskErr.Code)
+				return
+			}
+			assert.Equal(t, "model_price_error", taskErr.Code)
+			assert.Equal(t, http.StatusBadRequest, taskErr.StatusCode)
+			assert.Nil(t, info.TieredBillingSnapshot, "a failed evaluation reserves nothing")
+			if tc.wantMessage == "" {
+				assert.Equal(t, engineErr.Error(), taskErr.Message, "the client's message is the engine's, byte for byte")
+				return
+			}
+			assert.Equal(t, tc.wantMessage, taskErr.Message)
+			assert.Equal(t, tc.wantMessage, taskErr.Error.Error(), "report and retry paths see the same message")
+			assert.Contains(t, serverLog.String(), `u("seconds") * param("x")`, "the server log keeps the full message")
+		})
+	}
 }
