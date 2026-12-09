@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
@@ -31,7 +32,12 @@ type LoginRequest struct {
 	Password          string `json:"password"`
 	PasswordEncrypted string `json:"password_encrypted"`
 	EncryptionKeyID   string `json:"encryption_key_id"`
+	Language          string `json:"language"` // the interface language a phone code is written in
 }
+
+// phoneCodeLanguageKey carries the language a sign-in states to the phone
+// stage it may open.
+const phoneCodeLanguageKey = "phone_code_language"
 
 func GetPasswordEncryptionKey(c *gin.Context) {
 	if !common.PasswordLoginEncryptionEnabled {
@@ -96,6 +102,7 @@ func Login(c *gin.Context) {
 		return
 	}
 
+	c.Set(phoneCodeLanguageKey, loginRequest.Language)
 	setupLogin(&user, nil, c)
 }
 
@@ -166,6 +173,20 @@ func setupLoginAtAuthVersion(user *model.User, expectedAuthVersion int64, c *gin
 		common.ApiErrorT(c, "User has been banned")
 		return
 	}
+	// Every sign-in that reaches a session passes here, so an account whose
+	// phone number is not proved is asked for a code first; a Passkey sign-in
+	// counts as its second factor.
+	if common.PhoneVerificationEnabled {
+		challenge, err := service.StartLoginPhoneVerification(user, expectedAuthVersion, loginMethodFromContext(c), c.GetString("login_verification_method"))
+		if err != nil {
+			writeSecurityOperationError(c, err)
+			return
+		}
+		if challenge != nil {
+			answerLoginPhoneStage(c, challenge, c.GetString(phoneCodeLanguageKey))
+			return
+		}
+	}
 	currentUser, err := model.GetSelfUserById(user.Id)
 	if err != nil {
 		common.ApiError(c, err)
@@ -214,8 +235,17 @@ func writeLoginResponse(c *gin.Context, user *model.User, bundle *service.AuthBu
 	})
 }
 
+// registerRequest is the sign-up body: the account, the invitation and the
+// code sent to the phone number.
+type registerRequest struct {
+	invitationRegisterRequest
+	PhoneVerificationCode string `json:"phone_verification_code"`
+	// Language is the interface language of the sign-up page.
+	Language string `json:"language"`
+}
+
 func Register(c *gin.Context) {
-	var request invitationRegisterRequest
+	var request registerRequest
 	err := common.DecodeJson(c.Request.Body, &request)
 	// An invitation is the permission to register, whatever the registration
 	// switches say. The phone number rule below holds for it as for any
@@ -299,6 +329,17 @@ func Register(c *gin.Context) {
 		common.ApiErrorT(c, "Username already exists or has been deleted")
 		return
 	}
+	// The code sent to the number is checked last, so a sign-up refused for
+	// another reason spends none of its tries; a wrong code spends one. It is
+	// used up only once the account exists.
+	var phoneVerifiedAt int64
+	if phone != "" && common.PhoneVerificationEnabled {
+		if err := model.CheckPhoneCode(c.Request.Context(), model.PhoneCodePurposeRegister, phone, request.PhoneVerificationCode); err != nil {
+			writePhoneCodeError(c, err)
+			return
+		}
+		phoneVerifiedAt = time.Now().Unix()
+	}
 	affCode := user.AffCode // this code is the inviter's code, not the user's own code
 	inviterId, _ := model.GetUserIdByAffCode(affCode)
 	cleanUser := model.User{
@@ -313,6 +354,12 @@ func Register(c *gin.Context) {
 	}
 	if phone != "" {
 		cleanUser.Phone = &phone
+		cleanUser.PhoneVerifiedAt = phoneVerifiedAt
+	}
+	// The account keeps the page's language as the language preference saves
+	// it, when the server writes that language.
+	if lang := i18n.SupportedLang(request.Language); lang != "" {
+		cleanUser.SetSetting(dto.UserSetting{Language: i18n.InterfaceLanguageCode(lang)})
 	}
 	// Each run inserts the account from the same values; see RetryPhoneNumberRace.
 	err = model.RetryPhoneNumberRace(c.Request.Context(), &cleanUser, func() error {
@@ -332,6 +379,9 @@ func Register(c *gin.Context) {
 		}
 		common.ApiError(c, err)
 		return
+	}
+	if phoneVerifiedAt > 0 {
+		model.ConsumePhoneCode(c.Request.Context(), model.PhoneCodePurposeRegister, phone, request.PhoneVerificationCode)
 	}
 
 	// 获取插入后的用户ID

@@ -39,6 +39,7 @@ var accessTokenExemptRoutes = []string{
 
 	// Anonymous account entry points.
 	"GET /api/verification",
+	"POST /api/verification/phone",
 	"GET /api/invitation/check",
 	"GET /api/reset_password",
 	"POST /api/user/reset",
@@ -47,6 +48,7 @@ var accessTokenExemptRoutes = []string{
 	"POST /api/user/login",
 	"POST /api/user/login/2fa",
 	"POST /api/user/login/verify",
+	"POST /api/user/login/phone/resend",
 	"POST /api/user/login/passkey/begin",
 	"POST /api/user/login/passkey/finish",
 	"POST /api/user/passkey/login/begin",
