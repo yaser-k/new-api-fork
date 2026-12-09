@@ -3,8 +3,11 @@ package relay
 import (
 	"bytes"
 	"encoding/base64"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -16,6 +19,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
+	builtinplugins "github.com/QuantumNous/new-api/plugins"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	kitdto "github.com/QuantumNous/new-api/relaykit/dto"
@@ -886,6 +890,341 @@ export function extractUsage() { return {seconds:2}; }
 			assert.Equal(t, tc.expressions["retry-b::declared-model"], info.TieredBillingSnapshot.ExprString)
 		})
 	}
+}
+
+// TestRelayTaskSubmitSynchronousVideoBillsTheAnswersSeconds submits through
+// the openai-sync-video plugin, on a Task Plugin channel whose Models setting
+// lists the model's price keys, to an upstream that answers with the finished
+// video, priced per second by resolution, and settles on the answer's
+// duration_seconds, fraction included.
+func TestRelayTaskSubmitSynchronousVideoBillsTheAnswersSeconds(t *testing.T) {
+	database := setupRelayChannelDB(t)
+	service.InitHttpClient()
+	source, err := os.ReadFile("../plugins/tasks/openai-sync-video/plugin.js")
+	require.NoError(t, err)
+	const videoModel = "example-video-model"
+	rates := func(r480, r720, r1080 string) string {
+		return `u("resolution") == "480P" ? tier("480P", u("seconds") * ` + r480 + `) : u("resolution") == "720P" ? tier("720P", u("seconds") * ` + r720 + `) : tier("1080P", u("seconds") * ` + r1080 + `)`
+	}
+	for _, tc := range []struct {
+		name, expression, resolution, answer string
+		wantSeconds                          float64
+		wantQuota                            int
+		wantCode                             string
+	}{
+		{
+			name: "whole seconds", expression: rates("0.0425", "0.085", "0.17"), resolution: "480P",
+			answer:      `{"id":"6a1f3c9e2b7d4e8f0a5c6b1d","status":"completed","videos":[{"url":"https://objects.upstream.example/a.mp4?Expires=1761566400&Signature=cut","duration_seconds":2}],"usage":{},"request_id":"0f1e","billing":{"billed_cost_usd":"0.085000"}}`,
+			wantSeconds: 2, wantQuota: 42500, // 2 s x 0.0425 USD = 0.085 USD
+		},
+		{
+			name: "fractional seconds as a string", expression: rates("0.017", "0.0255", "0.119"), resolution: "480P",
+			answer:      `{"id":"video_3f9a","status":"completed","videos":[{"url":"https://api.upstream.example/v1/videos/artifacts/opaque","duration_seconds":"2.041666666666666667"}],"usage":{},"request_id":"1a2b","billing":{"billed_cost_usd":"0.034708"}}`,
+			wantSeconds: 2.041666666666667, wantQuota: 17354, // 2.0417 s x 0.017 USD = 0.034708 USD
+		},
+		{name: "resolution without a rate", expression: rates("0.0425", "0.085", "0.17"), resolution: "4K", wantCode: "plugin_request_invalid"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			saveBillingConfig(t)
+			expressions, err := common.Marshal(map[string]string{"openai-sync-video::" + videoModel: tc.expression})
+			require.NoError(t, err)
+			require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+				billing_setting.PluginBillingExprOption: string(expressions),
+				"billing_setting.billing_mode":          `{}`,
+				"billing_setting.billing_expr":          `{}`,
+				"group_ratio_setting.group_ratio":       `{"default":1}`,
+			}))
+			var submitted []map[string]any
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]any
+				_ = common.DecodeJson(r.Body, &body)
+				body["path"] = r.URL.Path
+				submitted = append(submitted, body)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(tc.answer))
+			}))
+			defer server.Close()
+
+			channel := &model.Channel{Type: constant.ChannelTypeTaskPlugin, Name: "sync-video", Key: "sk-channel", BaseURL: &server.URL, Status: common.ChannelStatusEnabled, Models: videoModel, Group: "default"}
+			channel.SetSetting(kitdto.ChannelSettings{TaskPluginKey: "openai-sync-video"})
+			channel.SetOtherSettings(kitdto.ChannelOtherSettings{PluginConfig: []byte(`{"models":{"example-video-model":{"keys":["480P","720P","1080P"]}}}`)})
+			require.NoError(t, database.Create(channel).Error)
+
+			c, info := newTaskSubmitContext(t, videoModel, "")
+			common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, server.URL)
+			common.SetContextKey(c, constant.ContextKeyChannelId, channel.Id)
+			common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeTaskPlugin)
+			common.SetContextKey(c, constant.ContextKeyChannelKey, "sk-channel")
+			c.Set("group", "default")
+			c.Set("task_request", map[string]any{"model": videoModel, "prompt": "a red kite over the dunes", "resolution": tc.resolution, "duration": 2})
+			info.UserGroup, info.UsingGroup, info.OriginModelName = "default", "default", videoModel
+			info.Billing = &imageReservation{limit: 1 << 30}
+			pinMappingOrderPlugin(t, c, string(source))
+
+			result, taskErr := RelayTaskSubmit(c, info)
+			if tc.wantCode != "" {
+				require.NotNil(t, taskErr)
+				assert.Equal(t, tc.wantCode, taskErr.Code)
+				assert.Equal(t, http.StatusBadRequest, taskErr.StatusCode)
+				assert.Contains(t, taskErr.Message, "has no price for resolution 4K")
+				assert.Empty(t, submitted, "a resolution without a rate never reaches the upstream")
+				return
+			}
+			require.Nil(t, taskErr, "submission error: %+v", taskErr)
+			require.Len(t, submitted, 1)
+			assert.Equal(t, map[string]any{"path": "/v1/videos/generations", "model": videoModel, "prompt": "a red kite over the dunes", "resolution": "480P", "duration": float64(2)}, submitted[0])
+			require.NotNil(t, result.Immediate)
+			assert.Equal(t, model.TaskStatusSuccess, result.Immediate.Status)
+			assert.InDelta(t, tc.wantSeconds, result.Immediate.UsageFacts["seconds"], 1e-12)
+			assert.Equal(t, tc.wantQuota, result.Quota)
+			assert.NotContains(t, string(result.TaskData), "upstream.example")
+			assert.Contains(t, string(result.PluginState), "upstream.example")
+		})
+	}
+}
+
+// TestRelayTaskSubmitAfterSendIsNotRetriedForNonIdempotentPlugins covers a
+// plugin whose submission is billable work as soon as the upstream receives
+// it (submitIdempotent: false). Once the request was sent, a failed attempt
+// is not retried on another channel, so the same video is not generated, and
+// billed upstream, twice. A failure before sending and a 4xx answer stay
+// retryable, and a plugin without the declaration keeps today's retries.
+func TestRelayTaskSubmitAfterSendIsNotRetriedForNonIdempotentPlugins(t *testing.T) {
+	service.InitHttpClient()
+	const source = `
+export const meta = {apiVersion:1,key:"sync-submit",name:"Sync Submit",version:"1.0.0",author:{name:"Test"},models:["declared-model"],fetchMode:"per_task"DECLARATION};
+export function buildSubmitRequest(ctx) { return {url: ctx.baseUrl+"/submit", method:"POST", body:{model: ctx.model}, action:"text_to_video"}; }
+export function parseSubmitResponse(ctx, response) { if (response.body && response.body.fail) throw new Error("unreadable answer"); return {taskId: "job", immediate: {status: "SUCCESS"}}; }
+export function buildQueryRequest(ctx) { return {url: ctx.baseUrl+"/query"}; }
+export function parseTaskResult() { return {status:"SUCCESS"}; }
+`
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closed.Close()
+	for _, tc := range []struct {
+		name        string
+		upstream    http.HandlerFunc
+		refused     bool
+		wantCode    string
+		wantNoRetry bool
+	}{
+		{name: "connection dropped after the request was sent", wantCode: "do_request_failed", wantNoRetry: true, upstream: func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.ReadAll(r.Body)
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err == nil {
+				_ = conn.Close()
+			}
+		}},
+		{name: "connection refused before anything was sent", refused: true, wantCode: "do_request_failed"},
+		{name: "body cut off after the headers", wantCode: "read_response_body_failed", wantNoRetry: true, upstream: func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Length", "1000")
+			_, _ = w.Write([]byte(`{"id":`))
+		}},
+		{name: "answer the plugin cannot parse", wantCode: "plugin_submit_response_failed", wantNoRetry: true, upstream: func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"fail":true}`))
+		}},
+		{name: "5xx answer", wantCode: "fail_to_fetch_task", wantNoRetry: true, upstream: func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}},
+		{name: "4xx answer refuses the request", wantCode: "fail_to_fetch_task", upstream: func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusTooManyRequests)
+		}},
+	} {
+		for _, declared := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/declared=%t", tc.name, declared), func(t *testing.T) {
+				saveBillingConfig(t)
+				require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+					"billing_setting.billing_mode": `{"declared-model":"tiered_expr"}`,
+					"billing_setting.billing_expr": `{"declared-model":"tier(\"flat\", 3)"}`,
+				}))
+				baseURL := closed.URL
+				if !tc.refused {
+					server := httptest.NewServer(tc.upstream)
+					defer server.Close()
+					baseURL = server.URL
+				}
+				declaration := ""
+				if declared {
+					declaration = ",submitIdempotent:false"
+				}
+				c, info := newTaskSubmitContext(t, "declared-model", "")
+				common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, baseURL)
+				c.Set("group", "default")
+				info.UserGroup, info.UsingGroup, info.OriginModelName = "default", "default", "declared-model"
+				info.Billing = &imageReservation{limit: 1 << 30}
+				pinMappingOrderPlugin(t, c, strings.Replace(source, "DECLARATION", declaration, 1))
+
+				result, taskErr := RelayTaskSubmit(c, info)
+
+				require.Nil(t, result)
+				require.NotNil(t, taskErr)
+				assert.Equal(t, tc.wantCode, taskErr.Code)
+				assert.Equal(t, declared && tc.wantNoRetry, taskErr.NoRetry)
+			})
+		}
+	}
+}
+
+// An upstream that refuses a submission with a server error before doing any
+// work, as an OpenAI-compatible upstream answers 500 "Unexpected proxy error."
+// and 503 "No route ... Retry the request.", lets a plugin list those
+// statuses in submitRetryStatuses: the attempt keeps the usual 5xx retry
+// decision although the plugin's submissions are not idempotent. Any other
+// server error stays final, and no answer carries the upstream's address.
+func TestRelayTaskSubmitRetriesListedServerErrorsOfNonIdempotentPlugins(t *testing.T) {
+	service.InitHttpClient()
+	const source = `
+export const meta = {apiVersion:1,key:"sync-submit",name:"Sync Submit",version:"1.0.0",author:{name:"Test"},models:["declared-model"],fetchMode:"per_task",submitIdempotent:false,submitRetryStatuses:[500,503]};
+export function buildSubmitRequest(ctx) { return {url: ctx.baseUrl+"/submit", method:"POST", body:{model: ctx.model}, action:"text_to_video"}; }
+export function parseSubmitResponse(ctx, response) { return {taskId: "job", immediate: {status: "SUCCESS"}}; }
+export function buildQueryRequest(ctx) { return {url: ctx.baseUrl+"/query"}; }
+export function parseTaskResult() { return {status:"SUCCESS"}; }
+`
+	for _, tc := range []struct {
+		status      int
+		body        string
+		wantNoRetry bool
+	}{
+		{status: http.StatusInternalServerError, body: `{"error":{"message":"Unexpected proxy error.","type":"api_error","param":null,"code":"server_error"}}`},
+		{status: http.StatusServiceUnavailable, body: `{"error":{"type":"api_error","message":"No route for declared-model completed this request. Every route we tried failed or was unavailable; this is not a rate limit or an account limit. Retry the request."}}`},
+		{status: http.StatusBadGateway, body: `{"error":{"message":"bad gateway"}}`, wantNoRetry: true},
+	} {
+		t.Run(strconv.Itoa(tc.status), func(t *testing.T) {
+			saveBillingConfig(t)
+			require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+				"billing_setting.billing_mode": `{"declared-model":"tiered_expr"}`,
+				"billing_setting.billing_expr": `{"declared-model":"tier(\"flat\", 3)"}`,
+			}))
+			calls := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer server.Close()
+			c, info := newTaskSubmitContext(t, "declared-model", "")
+			common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, server.URL)
+			c.Set("group", "default")
+			info.UserGroup, info.UsingGroup, info.OriginModelName = "default", "default", "declared-model"
+			info.Billing = &imageReservation{limit: 1 << 30}
+			pinMappingOrderPlugin(t, c, source)
+
+			result, taskErr := RelayTaskSubmit(c, info)
+
+			require.Nil(t, result)
+			require.NotNil(t, taskErr)
+			assert.Equal(t, 1, calls)
+			assert.Equal(t, "fail_to_fetch_task", taskErr.Code)
+			assert.Equal(t, tc.status, taskErr.StatusCode)
+			assert.Equal(t, tc.wantNoRetry, taskErr.NoRetry)
+			assert.NotContains(t, taskErr.Message, strings.TrimPrefix(server.URL, "http://"))
+		})
+	}
+}
+
+// TestRelayTaskSubmitSyncVideoOfAnAddedModel runs the built-in
+// openai-sync-video plugin for a model an administrator added, on Task Plugin
+// channels whose Models setting lists its price keys. The upstream's answers
+// of 2026-12-09: a 503 is retried on another channel and bills nothing, a
+// request without the duration the model requires never reaches the
+// upstream, and the finished video is billed on the seconds it reports at the
+// 480P rate.
+func TestRelayTaskSubmitSyncVideoOfAnAddedModel(t *testing.T) {
+	database := setupRelayChannelDB(t)
+	service.InitHttpClient()
+	saveBillingConfig(t)
+	const videoModel = "vendor-video-1"
+	const rate480P = 0.017
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		"billing_setting.billing_mode":    `{"vendor-video-1":"tiered_expr"}`,
+		"billing_setting.billing_expr":    `{"vendor-video-1":"u(\"resolution\") == \"480P\" ? tier(\"480P\", u(\"seconds\") * 0.017) : tier(\"720P\", u(\"seconds\") * 0.034)"}`,
+		"group_ratio_setting.group_ratio": `{"default":1}`,
+	}))
+	source, err := builtinplugins.Source("openai-sync-video")
+	require.NoError(t, err)
+	registry := pluginruntime.NewRegistry()
+	_, err = registry.RegisterFactory(source, pluginruntime.Options{Key: "openai-sync-video"})
+	require.NoError(t, err)
+	registry.SetAddedModels(map[string][]string{"openai-sync-video": {videoModel}})
+	plugin, found := registry.Generation().GetByModel(videoModel)
+	require.True(t, found)
+
+	submit := func(t *testing.T, status int, answer string, request map[string]any) (*TaskSubmitResult, *dto.TaskError, int, map[string]any) {
+		t.Helper()
+		calls := 0
+		var sent map[string]any
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			assert.Equal(t, "/v1/videos/generations", r.URL.Path)
+			assert.NoError(t, common.DecodeJson(r.Body, &sent))
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, answer)
+		}))
+		t.Cleanup(server.Close)
+		channel := &model.Channel{Type: constant.ChannelTypeTaskPlugin, Name: "sync-video", Key: "sk-channel", BaseURL: &server.URL, Status: common.ChannelStatusEnabled, Models: videoModel, Group: "default"}
+		channel.SetSetting(kitdto.ChannelSettings{TaskPluginKey: "openai-sync-video"})
+		channel.SetOtherSettings(kitdto.ChannelOtherSettings{PluginConfig: []byte(`{"models":{"vendor-video-1":{"keys":["480P","720P"],"duration_required":true}}}`)})
+		require.NoError(t, database.Create(channel).Error)
+
+		c, info := newTaskSubmitContext(t, videoModel, "")
+		common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, server.URL)
+		common.SetContextKey(c, constant.ContextKeyChannelId, channel.Id)
+		common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeTaskPlugin)
+		common.SetContextKey(c, constant.ContextKeyChannelKey, "sk-channel")
+		c.Set("group", "default")
+		c.Set("task_plugin_key", "openai-sync-video")
+		raw, err := common.Marshal(request)
+		require.NoError(t, err)
+		c.Set(pluginruntime.ContextKeyPinnedEndpoint, pluginruntime.PinnedEndpoint{Plugin: plugin, Model: videoModel, Protocol: "openai_video"})
+		c.Set(pluginruntime.ContextKeyProtocolRequest, pluginruntime.ProtocolRequestContext{
+			RouteRequestContext: pluginruntime.RouteRequestContext{Body: map[string]any{"kind": "json", "value": request}, BodyText: raw},
+			Protocol:            "openai_video", Operation: "create", Model: videoModel,
+		})
+		info.UserGroup, info.UsingGroup, info.OriginModelName = "default", "default", videoModel
+		info.Billing = &imageReservation{limit: 1 << 30}
+		result, taskErr := RelayTaskSubmit(c, info)
+		if taskErr == nil {
+			assert.Equal(t, common.QuotaRound(2*rate480P*common.QuotaPerUnit), info.Billing.GetPreConsumedQuota(), "the requested seconds are reserved")
+		}
+		return result, taskErr, calls, sent
+	}
+	request := map[string]any{"model": videoModel, "prompt": "a red kite over the dunes", "resolution": "480P", "duration": 2}
+
+	t.Run("a 503 is retried on another channel and bills nothing", func(t *testing.T) {
+		result, taskErr, calls, sent := submit(t, http.StatusServiceUnavailable, `{"error":{"type":"api_error","message":"No route for vendor-video-1 completed this request. Every route we tried failed or was unavailable; this is not a rate limit or an account limit. Retry the request."}}`, request)
+		require.Nil(t, result)
+		require.NotNil(t, taskErr)
+		assert.Equal(t, 1, calls)
+		assert.Equal(t, map[string]any{"model": videoModel, "prompt": "a red kite over the dunes", "resolution": "480P", "duration": float64(2)}, sent, "the duration reaches the upstream")
+		assert.Equal(t, http.StatusServiceUnavailable, taskErr.StatusCode)
+		assert.False(t, taskErr.NoRetry, "the controller tries the next channel")
+		assert.False(t, taskErr.LocalError)
+		assert.NotContains(t, taskErr.Message, "127.0.0.1")
+	})
+
+	t.Run("a model that requires a duration is refused before the upstream", func(t *testing.T) {
+		result, taskErr, calls, _ := submit(t, http.StatusBadRequest, `{"error":{"message":"An explicit video duration is required."}}`, map[string]any{"model": videoModel, "prompt": "p", "resolution": "480P"})
+		require.Nil(t, result)
+		require.NotNil(t, taskErr)
+		assert.Zero(t, calls)
+		assert.Equal(t, http.StatusBadRequest, taskErr.StatusCode)
+		assert.Equal(t, "plugin_request_invalid", taskErr.Code)
+		assert.Contains(t, taskErr.Message, "duration is required for model vendor-video-1")
+	})
+
+	t.Run("the finished video is billed on its reported seconds", func(t *testing.T) {
+		result, taskErr, calls, _ := submit(t, http.StatusOK, `{"id":"video_3f9a0c2e5b8d1f4a7c6e9b2d0a3f5c8e1b4d7a0c9e2f5b8d1a4c7e0b3f6a9c2e","status":"completed","videos":[{"url":"https://api.upstream.example/v1/videos/artifacts/opaque-token","duration_seconds":"2.041666666666666667"}],"usage":{},"request_id":"1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d","billing":{"billed_cost_usd":"0.034708"}}`, request)
+		require.Nil(t, taskErr)
+		require.NotNil(t, result)
+		assert.Equal(t, 1, calls)
+		assert.Equal(t, model.TaskStatus(model.TaskStatusSuccess), model.TaskStatus(result.Immediate.Status))
+		assert.Equal(t, common.QuotaRound(2.041666666666666667*rate480P*common.QuotaPerUnit), result.Quota, "2.0417 seconds at the 480P rate")
+		assert.NotContains(t, string(result.TaskData), "upstream.example", "task data carries no upstream link")
+		assert.Contains(t, string(result.PluginState), "api.upstream.example", "the link stays in private plugin state")
+	})
 }
 
 // A task retried onto another channel reserves and settles on the channel that

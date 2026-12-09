@@ -393,7 +393,7 @@ func checkTaskPluginRouteIntent(generation *pluginruntime.RoutingGeneration, can
 		}
 		// The task is named as on the host protocols: a case variant by the
 		// declared spelling, a channel alias by the alias.
-		served, declared, owned := model.ResolveTaskPluginModel(generation, modelName, candidate.Plugin.Meta.Models)
+		served, declared, owned := model.ResolveTaskPluginModel(generation, modelName, generation.Models(candidate.Plugin))
 		if !owned {
 			return intent, "model_not_owned", fmt.Sprintf("model %q is not served by this plugin", modelName)
 		}
@@ -881,7 +881,7 @@ func PrepareTaskPluginEndpoint() gin.HandlerFunc {
 			} else if model, _ := result["model"].(string); strings.TrimSpace(model) == "" {
 				reason = "invalid_model"
 				detail = "decoded request is missing a model"
-			} else if model != pinned.Model || (pinned.MappedModel == "" && !slices.Contains(candidate.Plugin.Meta.Models, model)) {
+			} else if model != pinned.Model || (pinned.MappedModel == "" && !slices.Contains(pinned.Generation.Models(candidate.Plugin), model)) {
 				reason = "resolved_model_not_owned"
 				detail = fmt.Sprintf("model %q is not served by this plugin", model)
 			}
@@ -1826,14 +1826,15 @@ func PrepareTaskPluginSubmit() gin.HandlerFunc {
 			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": gin.H{"message": "model is required", "type": "invalid_request_error"}})
 			return
 		}
-		exactOwned := slices.Contains(plugin.Meta.Models, modelName)
+		served := generation.Models(plugin)
+		exactOwned := slices.Contains(served, modelName)
 		exactAlias := false
 		if target, resolved := model.ResolveTaskModelAlias(generation, modelName); resolved && target.Alias == modelName && target.PluginKey == plugin.Meta.Key {
 			exactAlias = true
 		}
 		if !exactOwned && !exactAlias {
 			folded := ""
-			if declared, ok := generation.CanonicalModel(modelName); ok && slices.Contains(plugin.Meta.Models, declared) && declared != modelName {
+			if declared, ok := generation.CanonicalModel(modelName); ok && slices.Contains(served, declared) && declared != modelName {
 				folded = declared
 			} else if target, resolved := model.ResolveTaskModelAlias(generation, modelName); resolved && target.PluginKey == plugin.Meta.Key && target.Alias != "" && target.Alias != modelName {
 				folded = target.Alias

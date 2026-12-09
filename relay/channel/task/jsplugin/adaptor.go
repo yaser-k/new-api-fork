@@ -136,7 +136,7 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 					resolved, resolvedOK, requestBodyText := decoded.Result, decoded.Result != nil, decoded.RequestBodyText
 					kind, _ := resolved["kind"].(string)
 					resolvedModel, _ := resolved["model"].(string)
-					served, _, owned := model.ResolveTaskPluginModel(pinned.Generation, resolvedModel, a.plugin.Meta.Models)
+					served, _, owned := model.ResolveTaskPluginModel(pinned.Generation, resolvedModel, pinned.Generation.Models(a.plugin))
 					if callErr != nil || !resolvedOK || kind != string(pluginruntime.RouteTypeSubmit) || !owned || served != c.GetString("resolved_task_model") {
 						return service.TaskErrorWrapperLocal(fmt.Errorf("final task plugin decoder rejected the pinned model"), "plugin_request_invalid", http.StatusBadRequest)
 					}
@@ -652,9 +652,20 @@ func (a *TaskAdaptor) ParseResponse(c *gin.Context, resp *http.Response, info *r
 	return response, nil
 }
 
-func (a *TaskAdaptor) GetModelList() []string { return append([]string(nil), a.plugin.Meta.Models...) }
+func (a *TaskAdaptor) GetModelList() []string {
+	return pluginruntime.DefaultRegistry.Generation().Models(a.plugin)
+}
 func (a *TaskAdaptor) GetChannelName() string { return a.plugin.Meta.Name }
 func (a *TaskAdaptor) FetchMode() string      { return a.plugin.Meta.FetchMode }
+
+// IdempotentSubmit reports the plugin's submitIdempotent declaration.
+func (a *TaskAdaptor) IdempotentSubmit() bool {
+	return a.plugin.Meta.IdempotentSubmit()
+}
+
+func (a *TaskAdaptor) RetriesSubmitStatus(status int) bool {
+	return a.plugin.Meta.RetriesSubmitStatus(status)
+}
 
 func (a *TaskAdaptor) FetchBatchTasks(baseURL, key string, tasks []*model.Task, proxy string) (*http.Response, error) {
 	// The host batches only tasks one credential account submitted, so the
