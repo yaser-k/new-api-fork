@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -74,9 +75,11 @@ func GetPricing(c *gin.Context) {
 	usableGroup := pricingVisibleGroups(ownGroup, ratio_setting.GetGroupRatioCopy(),
 		operation_setting.IsPricingShowAllGroups(), operation_setting.GetPricingHiddenGroups())
 	retirements := operation_setting.GetModelRetirementsCopy()
-	// Only administrators see the billing expressions behind public prices.
+	// Only administrators see the billing expressions behind public prices,
+	// and the ratios behind every price.
+	isAdmin := c.GetInt("role") >= common.RoleAdminUser
 	pricing := model.GetPublicPricing()
-	if c.GetInt("role") >= common.RoleAdminUser {
+	if isAdmin {
 		pricing = model.GetPricing()
 	}
 	pricing = filterPricingByUsableGroups(withoutRetiredPricing(pricing, retirements), usableGroup)
@@ -105,7 +108,6 @@ func GetPricing(c *gin.Context) {
 		"success":            true,
 		"data":               pricing,
 		"vendors":            model.GetVendors(),
-		"group_ratio":        groupRatio,
 		"usable_group":       usableGroup,
 		"own_groups":         ownGroups,
 		"group_labels":       groupLabels,
@@ -113,6 +115,13 @@ func GetPricing(c *gin.Context) {
 		"auto_groups":        service.GetUserAutoGroup(userGroup),
 		"model_order":        service.BuildModelSquareOrder(pricing),
 		"pricing_version":    "a42d372ccf0b5dd13ecf71203521f9d2",
+	}
+	if isAdmin {
+		response["group_ratio"] = groupRatio
+	} else {
+		// Everyone else gets each listed group's prices, computed for this
+		// viewer: never the ratios, price levels or expressions behind them.
+		response["data"] = model.GroupPricingFor(pricing, groupRatio, ownGroups, time.Now())
 	}
 	if retiredModels := pricingRetiredModels(retirements); len(retiredModels) > 0 {
 		response["retired_models"] = retiredModels
