@@ -47,6 +47,8 @@ import {
   getSummaryGroupPrice,
   groupPriceRuleGroups,
   groupPriceTiers,
+  groupTaskUsageSchema,
+  hasGroupTaskTiers,
   groupRequestPrice,
   hasGroupPrices,
 } from './group-prices'
@@ -552,12 +554,18 @@ export function getDynamicPricingSummary(
   const groupPrice = hasGroupPrices(model)
     ? getSummaryGroupPrice(model, options.group)
     : undefined
-  if (groupPrice?.task_usage) {
+  if (groupPrice?.task_usage && !hasGroupTaskTiers(groupPrice)) {
     return getTaskUsageGroupSummary(groupPrice, options)
   }
 
   const tiers = getDynamicPricingTiers(model, options.group)
-  const isTaskUsage = isTaskUsagePricingModel(model)
+  const isTaskUsage = groupPrice
+    ? hasGroupTaskTiers(groupPrice)
+    : isTaskUsagePricingModel(model)
+  // Task tiers sent per group carry their labels instead of the schema.
+  const usageSchema = groupPrice
+    ? groupTaskUsageSchema(groupPrice)
+    : model.billing_usage_schema
   const baseExpression = splitBillingExprAndRequestRules(
     model.billing_expr || ''
   ).billingExpr
@@ -584,7 +592,7 @@ export function getDynamicPricingSummary(
       ),
       model.model_name
     ),
-    usageSchema: model.billing_usage_schema,
+    usageSchema,
   }
   let entries = getDynamicPriceEntries(tier, priceOptions)
   let isMixedBilling = false
@@ -605,7 +613,7 @@ export function getDynamicPricingSummary(
   }
   if (isTaskUsage) {
     const priceRanges = new Map<string, { min: number; max: number }>()
-    for (const [field] of getTaskNumberFields(model.billing_usage_schema)) {
+    for (const [field] of getTaskNumberFields(usageSchema)) {
       let min = Number.POSITIVE_INFINITY
       let max = Number.NEGATIVE_INFINITY
       for (const taskTier of tiers) {
@@ -671,7 +679,8 @@ export function getDynamicPricingSummary(
   }
 }
 
-// Task usage prices are not sent per group: only a per-call price is.
+// Task usage prices the server cannot list are not sent per group: only a
+// per-call price is.
 function getTaskUsageGroupSummary(
   price: GroupPrice,
   options: DynamicPriceOptions

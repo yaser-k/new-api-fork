@@ -93,13 +93,55 @@ export type GroupPriceTier = GroupPriceValues & {
   time_conditions?: { condition: string; matches: boolean }[]
 }
 
+type LocalizedLabel = string | Record<string, string>
+
+/**
+ * One tier of a price by plugin task usage: the usage values that select it,
+ * a price per task and a price per unit of each usage quantity, per 1M tokens
+ * for a token quantity. Labels are the plugin's own; the usage schema is not
+ * sent.
+ */
+export type GroupPriceTaskTier = {
+  conditions?: {
+    field: string
+    value: string
+    boolean?: boolean
+    field_label?: LocalizedLabel
+    value_label?: LocalizedLabel
+  }[]
+  constant?: number
+  unit_prices: {
+    field: string
+    price: number
+    unit: BillingUsageUnit
+    label?: LocalizedLabel
+    unit_label?: LocalizedLabel
+  }[]
+}
+
+/**
+ * A keyed price of a model priced per image: the price of each image of a
+ * request that selects `key`, or, with `over_pixels`, the amount added to
+ * each image of more than that many pixels. `edits` marks the edits route;
+ * its entry without a key is its price for a request that selects none.
+ */
+export type GroupImagePrice = {
+  key?: string
+  over_pixels?: number
+  edits?: boolean
+  per_image: number
+}
+
 /**
  * A model's price in one group. The top-level prices head the model card;
  * `special` marks an expression whose prices cannot be listed, `task_usage`
- * prices that depend on plugin task usage, which are not listed.
+ * prices that depend on plugin task usage, listed in `task_tiers` when they
+ * can be. `image_prices` are the keyed prices beside a price per image.
  */
 export type GroupPrice = GroupPriceValues & {
   tiers?: GroupPriceTier[]
+  task_tiers?: GroupPriceTaskTier[]
+  image_prices?: GroupImagePrice[]
   request_rules?: { condition: string; multiplier: number }[]
   special?: boolean
   task_usage?: boolean
