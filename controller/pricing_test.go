@@ -218,9 +218,11 @@ const groupPricesPluginKey = "zz-group-prices-probe"
 // setupGroupPricesFixture prices one model of each kind for the pricing page:
 // a ratio model with cache, image and audio rates, a per-request model, a
 // two-tier expression shown through a public expression, an output-only
-// expression, a ratio model whose plugin declares a usage schema, and a model
-// whose plugin has its own task price. Visitors may use the standard group; a
-// signed-in partner user pays its own rate for the standard group.
+// expression, a ratio model whose plugin declares a usage schema, a model
+// whose plugin has its own task price, a model priced by plugin task usage
+// and an image model with a keyed price that a channel also lists as a model.
+// Visitors may use the standard group; a signed-in partner user pays its own
+// rate for the standard group.
 func setupGroupPricesFixture(t *testing.T) {
 	t.Helper()
 	db := setupModelListControllerTestDB(t)
@@ -264,19 +266,20 @@ func setupGroupPricesFixture(t *testing.T) {
 	require.NoError(t, ratio_setting.UpdateImageRatioByJSONString(`{"zz-ratio-model":2}`))
 	require.NoError(t, ratio_setting.UpdateAudioRatioByJSONString(`{"zz-ratio-model":3}`))
 	require.NoError(t, ratio_setting.UpdateAudioCompletionRatioByJSONString(`{"zz-ratio-model":2}`))
-	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"zz-request-model":0.04}`))
+	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"zz-request-model":0.04,"zz-image-model":0.04,"zz-image-model#1024X1024":0.08}`))
 	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
-		"billing_setting.billing_mode": `{"zz-tiered-model":"tiered_expr","zz-output-model":"tiered_expr"}`,
+		"billing_setting.billing_mode": `{"zz-tiered-model":"tiered_expr","zz-output-model":"tiered_expr","zz-video-model":"tiered_expr"}`,
 		"billing_setting.billing_expr": `{` +
 			`"zz-tiered-model":"len <= 200000 ? tier(\"short\", p * 1.1 + c * 9) : tier(\"long\", p * 2.2 + c * 13.5)",` +
-			`"zz-output-model":"tier(\"base\", c * 12)"}`,
+			`"zz-output-model":"tier(\"base\", c * 12)",` +
+			`"zz-video-model":"tier(\"base\", u(\"seconds\") * 0.05)"}`,
 		billing_setting.PublicExprOption:        `{"zz-tiered-model":"len <= 200000 ? tier(\"short\", p * 1.25 + c * 10) : tier(\"long\", p * 2.5 + c * 15)"}`,
 		billing_setting.PluginBillingExprOption: `{"` + groupPricesPluginKey + `::zz-task-model":"u(\"seconds\") * 0.1"}`,
 	}))
 	_, err := jsplugin.DefaultRegistry.Register(`
 export const meta = {
   apiVersion: 1, key: "`+groupPricesPluginKey+`", name: "Group Prices Probe", version: "1.0.0", author: {name: "Test"},
-  models: ["zz-schema-model", "zz-task-model"], fetchMode: "per_task",
+  models: ["zz-schema-model", "zz-task-model", "zz-video-model"], fetchMode: "per_task",
   usageSchema: {seconds: {type: "number", unit: "second", description: "Clip length."}},
   usageExamples: [{label: "Short clip", facts: {seconds: 5}}]
 };
@@ -288,8 +291,9 @@ export function parseTaskResult() { return {}; }
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = jsplugin.DefaultRegistry.Unregister(groupPricesPluginKey) })
 
-	abilities := make([]model.Ability, 0, 12)
-	for _, name := range []string{"zz-ratio-model", "zz-request-model", "zz-tiered-model", "zz-output-model", "zz-schema-model", "zz-task-model"} {
+	abilities := make([]model.Ability, 0, 18)
+	for _, name := range []string{"zz-ratio-model", "zz-request-model", "zz-tiered-model", "zz-output-model", "zz-schema-model", "zz-task-model",
+		"zz-video-model", "zz-image-model", "zz-image-model#1024X1024"} {
 		for _, group := range []string{"standard", "partner"} {
 			abilities = append(abilities, model.Ability{Model: name, Group: group, ChannelId: 1, Enabled: true})
 		}
@@ -413,6 +417,9 @@ func TestPricingGroupPricesForViewers(t *testing.T) {
 				"zz-output-model": `{"standard":{"output":12,"tiers":[{"output":12}]}}`,
 				"zz-schema-model": `{"standard":{"input":4,"output":12}}`,
 				"zz-task-model":   `{"standard":{"input":2,"output":2}}`,
+				"zz-video-model": `{"standard":{"task_usage":true,"task_tiers":[
+					{"unit_prices":[{"field":"seconds","price":0.05,"unit":"second","label":{"en":"Clip length."}}]}]}}`,
+				"zz-image-model": `{"standard":{"per_request":0.04,"per_image":true,"image_prices":[{"key":"1024X1024","per_image":0.08}]}}`,
 			},
 		},
 		{
@@ -434,6 +441,11 @@ func TestPricingGroupPricesForViewers(t *testing.T) {
 				"zz-output-model": `{"standard":{"output":9.600000000000001,"tiers":[{"output":9.600000000000001}]},"partner":{"output":18,"tiers":[{"output":18}]}}`,
 				"zz-schema-model": `{"standard":{"input":3.2,"output":9.600000000000001},"partner":{"input":6,"output":18}}`,
 				"zz-task-model":   `{"standard":{"input":1.6,"output":1.6},"partner":{"input":3,"output":3}}`,
+				"zz-video-model": `{
+					"standard":{"task_usage":true,"task_tiers":[{"unit_prices":[{"field":"seconds","price":0.04000000000000001,"unit":"second","label":{"en":"Clip length."}}]}]},
+					"partner":{"task_usage":true,"task_tiers":[{"unit_prices":[{"field":"seconds","price":0.07500000000000001,"unit":"second","label":{"en":"Clip length."}}]}]}}`,
+				"zz-image-model": `{"standard":{"per_request":0.032,"per_image":true,"image_prices":[{"key":"1024X1024","per_image":0.064}]},
+					"partner":{"per_request":0.06,"per_image":true,"image_prices":[{"key":"1024X1024","per_image":0.12}]}}`,
 			},
 		},
 		{

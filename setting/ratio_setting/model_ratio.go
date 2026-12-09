@@ -344,6 +344,17 @@ func InitRatioSettings() {
 	audioCompletionRatioMap.AddAll(defaultAudioCompletionRatio)
 }
 
+// ModelPriceKeySeparator separates a model from the key of a price row named
+// <model>#<key>, which prices a key of that model (an image size, quality or
+// option, or its edits route) and is never a model of its own.
+const ModelPriceKeySeparator = "#"
+
+// IsModelPriceKey reports whether name is a price row of a model's key rather
+// than a model, so that no list of models shows it.
+func IsModelPriceKey(name string) bool {
+	return strings.Contains(name, ModelPriceKeySeparator)
+}
+
 func GetModelPriceMap() map[string]float64 {
 	return modelPriceMap.ReadAll()
 }

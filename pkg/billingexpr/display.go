@@ -3,6 +3,7 @@ package billingexpr
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -650,4 +651,203 @@ func FormatJSNumber(value float64) string {
 		return mantissa + "e-" + strings.TrimLeft(exponent[1:], "0")
 	}
 	return strconv.FormatFloat(value, 'f', -1, 64)
+}
+
+// TaskDisplayField is what the task display reader knows of a usage field a
+// plugin declares: its type (number, enum or boolean), the unit of a number
+// and the values of an enum.
+type TaskDisplayField struct {
+	Type string
+	Unit string
+	Enum []string
+}
+
+// TaskDisplayCondition selects a task tier: the usage field has Value, an
+// enum value or "true" / "false".
+type TaskDisplayCondition struct {
+	Field string
+	Value string
+}
+
+// TaskDisplayTier is one tier of a task usage expression: the conditions that
+// select it, all of which must hold, a USD price per task and a USD price per
+// unit of each numeric usage field it bills, per 1M tokens for a token field.
+// Label is the tier's internal name.
+type TaskDisplayTier struct {
+	Label      string
+	Conditions []TaskDisplayCondition
+	Constant   float64
+	UnitPrices map[string]float64
+}
+
+// ReadTaskDisplay reads the tiers of a task usage expression in the canonical
+// shape the console's editor writes (see "Task Usage Expressions" in expr.md),
+// as the console's readTaskTierChain reads it: conditions compare declared
+// enum or boolean fields with literals, joined by &&, and each tier is an
+// optional constant plus u("<number field>") * <unit price> terms, a token
+// field's divided by 1000000. A branch no request can select is skipped, as
+// are conditions and prices on fields the schema no longer declares, and a
+// branch without conditions ends the chain. Request multipliers are read by
+// ReadDisplay. Any other expression has no tiers.
+func ReadTaskDisplay(exprStr string, schema map[string]TaskDisplayField) []TaskDisplayTier {
+	if len(schema) == 0 {
+		return nil
+	}
+	if _, ok := parseDisplayExpr(exprStr); !ok {
+		return nil
+	}
+	billingExpr, _ := splitRequestRules(exprStr)
+	node, ok := parseDisplayExpr(billingExpr)
+	if !ok {
+		return nil
+	}
+	var tiers []TaskDisplayTier
+	for {
+		conditional, isConditional := node.(*ast.ConditionalNode)
+		if !isConditional {
+			break
+		}
+		conditions, reachable, ok := taskConditions(conditional.Cond, schema)
+		if !ok {
+			return nil
+		}
+		for _, earlier := range tiers {
+			if reachable && taskConditionsCover(earlier.Conditions, conditions) {
+				reachable = false
+			}
+		}
+		if reachable {
+			tier, ok := taskTier(conditional.Exp1, conditions, schema)
+			if !ok {
+				return nil
+			}
+			tiers = append(tiers, tier)
+			if len(conditions) == 0 {
+				return tiers
+			}
+		}
+		node = conditional.Exp2
+	}
+	fallback, ok := taskTier(node, nil, schema)
+	if !ok {
+		return nil
+	}
+	return append(tiers, fallback)
+}
+
+// taskConditionsCover reports whether every condition of earlier is among
+// conditions, so a branch on conditions is never reached after earlier.
+func taskConditionsCover(earlier, conditions []TaskDisplayCondition) bool {
+	for _, condition := range earlier {
+		if !slices.Contains(conditions, condition) {
+			return false
+		}
+	}
+	return true
+}
+
+func taskConditions(node ast.Node, schema map[string]TaskDisplayField) (conditions []TaskDisplayCondition, reachable, ok bool) {
+	reachable = true
+	for _, part := range flattenBinary(node, "&&") {
+		comparison, isBinary := part.(*ast.BinaryNode)
+		if !isBinary || comparison.Operator != "==" {
+			return nil, false, false
+		}
+		field, isUsage := usageField(comparison.Left)
+		if !isUsage {
+			return nil, false, false
+		}
+		definition, declared := schema[field]
+		var value string
+		switch literal := comparison.Right.(type) {
+		case *ast.StringNode:
+			if declared && (definition.Type == "boolean" || len(definition.Enum) == 0) {
+				return nil, false, false
+			}
+			if declared && !slices.Contains(definition.Enum, literal.Value) {
+				reachable = false
+			}
+			value = literal.Value
+		case *ast.BoolNode:
+			// A plugin reports a boolean its schema dropped as false.
+			if !declared {
+				reachable = reachable && !literal.Value
+				continue
+			}
+			if definition.Type != "boolean" {
+				return nil, false, false
+			}
+			value = strconv.FormatBool(literal.Value)
+		default:
+			return nil, false, false
+		}
+		if declared {
+			conditions = append(conditions, TaskDisplayCondition{Field: field, Value: value})
+		}
+	}
+	return conditions, reachable, true
+}
+
+// usageField returns the field a u("<field>") call reads.
+func usageField(node ast.Node) (string, bool) {
+	name, args, ok := callName(node)
+	if !ok || name != "u" || len(args) != 1 {
+		return "", false
+	}
+	field, ok := args[0].(*ast.StringNode)
+	if !ok {
+		return "", false
+	}
+	return field.Value, true
+}
+
+func taskTier(node ast.Node, conditions []TaskDisplayCondition, schema map[string]TaskDisplayField) (TaskDisplayTier, bool) {
+	name, args, ok := callName(node)
+	if !ok || name != "tier" || len(args) != 2 {
+		return TaskDisplayTier{}, false
+	}
+	label, ok := args[0].(*ast.StringNode)
+	if !ok {
+		return TaskDisplayTier{}, false
+	}
+	tier := TaskDisplayTier{Label: label.Value, Conditions: conditions, UnitPrices: map[string]float64{}}
+	hasConstant := false
+	for _, term := range flattenBinary(args[1], "+") {
+		if constant, isConstant := nonnegativePriceLiteral(term); isConstant {
+			if hasConstant {
+				return TaskDisplayTier{}, false
+			}
+			hasConstant, tier.Constant = true, constant
+			continue
+		}
+		scaled := false
+		if quotient, isQuotient := term.(*ast.BinaryNode); isQuotient && quotient.Operator == "/" {
+			if divisor, isNumber := numberLiteral(quotient.Right); !isNumber || divisor != 1000000 {
+				return TaskDisplayTier{}, false
+			}
+			term, scaled = quotient.Left, true
+		}
+		product, isProduct := term.(*ast.BinaryNode)
+		if !isProduct || product.Operator != "*" {
+			return TaskDisplayTier{}, false
+		}
+		field, isUsage := usageField(product.Left)
+		price, isPrice := nonnegativePriceLiteral(product.Right)
+		if !isUsage || !isPrice {
+			return TaskDisplayTier{}, false
+		}
+		definition, declared := schema[field]
+		// A plugin reports a quantity its schema dropped as zero.
+		if !declared {
+			continue
+		}
+		if _, duplicate := tier.UnitPrices[field]; duplicate || definition.Type != "number" || definition.Unit == "" || (definition.Unit == "token") != scaled {
+			return TaskDisplayTier{}, false
+		}
+		tier.UnitPrices[field] = price
+	}
+	if len(tier.UnitPrices) == 0 {
+		return TaskDisplayTier{}, false
+	}
+	return tier, true
 }
