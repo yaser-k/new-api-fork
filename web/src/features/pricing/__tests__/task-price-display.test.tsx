@@ -23,6 +23,8 @@ import i18next from 'i18next'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
+import { ROLE } from '@/lib/roles'
+import { useAuthStore } from '@/stores/auth-store'
 import {
   DEFAULT_CURRENCY_CONFIG,
   useSystemConfigStore,
@@ -191,6 +193,10 @@ const imageModel: PricingModel = {
 it.each([false, true])(
   'shows localized image labels and units in base and group pricing when configured=%s',
   async (configured) => {
+    // Base prices are shown to administrators only.
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 1, username: 'admin', role: ROLE.ADMIN })
     vi.spyOn(api, 'get').mockResolvedValue({ data: { data: { groups: [] } } })
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false } },
@@ -258,6 +264,7 @@ it('updates count unit labels across cards, table cells and breakdowns with loca
 
 afterEach(async () => {
   cleanup()
+  useAuthStore.getState().auth.setUser(null)
   clients.forEach((client) => client.clear())
   clients.length = 0
   vi.restoreAllMocks()
@@ -307,6 +314,10 @@ it('refreshes memoized provider prices when the group or display currency change
 })
 
 it('shows one standard task price and a localized group price without duplicate tiers', async () => {
+  // Base prices are shown to administrators only.
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'admin', role: ROLE.ADMIN })
   vi.spyOn(api, 'get').mockResolvedValue({ data: { data: { groups: [] } } })
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -644,6 +655,10 @@ function renderModelDetails(target: PricingModel) {
 }
 
 it('shows the chat token price beside a plugin that cannot use it when ordinary requests still pay it', async () => {
+  // Base prices are shown to administrators only.
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'admin', role: ROLE.ADMIN })
   renderModelDetails({
     ...model,
     model_ratio: 1.5,

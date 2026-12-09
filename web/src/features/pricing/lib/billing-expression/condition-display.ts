@@ -266,3 +266,24 @@ export function formatBillingCondition(
     return null
   }
 }
+
+type TierConditionSource = {
+  conditionText?: string
+  conditions: readonly { var: string; op: string; value: number }[]
+}
+
+/**
+ * The condition of a token tier, as the tiered price table and the group
+ * tables write it, or '' for a tier without one. Never the tier's name.
+ */
+export function formatTierCondition(
+  tier: TierConditionSource,
+  t: Translate,
+  locale = 'en'
+): string {
+  const source =
+    tier.conditionText ||
+    tier.conditions.map((c) => `${c.var} ${c.op} ${c.value}`).join(' && ')
+  if (!source) return ''
+  return formatBillingCondition(source, t, locale) ?? t(source)
+}

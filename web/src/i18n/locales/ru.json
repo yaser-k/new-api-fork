@@ -5233,6 +5233,7 @@
     "Pricing Configuration": "Конфигурация ценообразования",
     "Pricing currency": "Валюта цен",
     "Pricing group example": "Пример группы тарификации",
+    "Pricing group labels must be a JSON object of groups, each an object of labels by language code": "Названия групп для цен должны быть JSON-объектом групп, где каждая группа — объект названий по кодам языков",
     "Pricing groups": "Группы тарификации",
     "Pricing mode": "Режим ценообразования",
     "Pricing must be a JSON object": "Настройки цен должны быть объектом JSON",
