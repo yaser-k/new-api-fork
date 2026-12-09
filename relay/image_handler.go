@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -21,6 +23,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
@@ -211,6 +214,33 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 		}
 		selection.InputImage = selection.InputImage || imageInputPresent(ojson.GetBytes(jsonData, "image")) || imageInputPresent(ojson.GetBytes(jsonData, "images"))
 	}
+	// Key parts selected by a member the administrator names read that
+	// member from the body sent upstream: the converted JSON, the form of a
+	// multipart request, or the client's own JSON passed through.
+	priceModel, _, _ := strings.Cut(info.GetBillingModelName(), imagePriceKeySeparator)
+	selectors := billing_setting.GetImagePriceMembers(priceModel)
+	if len(selectors) > 0 {
+		selection.Members = make(map[string]string, len(selectors))
+		requestJSON, _ := common.Marshal(request)
+		for _, selector := range selectors {
+			member := selector.Member
+			var value ojson.Result
+			switch {
+			case jsonData != nil:
+				value = ojson.GetBytes(jsonData, member)
+			case c.Request.PostForm.Has(member):
+				selection.Members[member] = c.Request.PostForm.Get(member)
+				continue
+			case request.Extra[member] != nil:
+				value = ojson.ParseBytes(request.Extra[member])
+			default:
+				value = ojson.GetBytes(requestJSON, member)
+			}
+			if value.Exists() && value.Type != ojson.Null {
+				selection.Members[member] = value.String()
+			}
+		}
+	}
 	// A model that prices its edits route apart (<model>#EDITS) has an
 	// input image billed there; a generations request carrying one would be
 	// billed the generations price for what the upstream may bill as an edit.
@@ -218,7 +248,7 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 		helper.HasPriceOrRatioEntry(info.GetBillingModelName()+imagePriceKeySeparator+helper.ImageEditsPriceKey) {
 		return types.NewErrorWithStatusCode(fmt.Errorf("model %s prices image edits apart from generations; send a request with an input image to /v1/images/edits", info.GetBillingModelName()), types.ErrorCodeModelPriceError, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 	}
-	price, keyed, priceErr := resolveImageKeyPrice(info.GetBillingModelName(), info.PriceData.UsePrice, selection)
+	price, keyed, priceErr := resolveImageKeyPrice(info.GetBillingModelName(), info.PriceData.UsePrice, selection, selectors)
 	if priceErr != nil {
 		return types.NewErrorWithStatusCode(priceErr, types.ErrorCodeModelPriceError, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 	}
@@ -302,29 +332,48 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 }
 
 // imagePriceKeySeparator joins a model's billing name and an image price key
-// in the per-call price table: "image-model#1024X1024" prices that model's
-// 1024x1024 images, "image-model#LOW" its low quality ones and
-// "image-model#2048X2048+LOW" the two together. A key is the request value in
-// upper case. A model whose edits are priced apart bills its edits route by
+// in the per-call price table. A key is a set of parts joined by "+", in any
+// order, each part the request value it stands for in upper case:
+// "image-model#1024X1024" prices that model's 1024x1024 images,
+// "image-model#LOW" its low quality ones and "image-model#2048X2048+LOW" the
+// two together. A request is priced by the key whose parts are exactly what
+// it selects, and by the model's own per-call price when it selects none.
+//
+// Each part is selected by one request member:
+//   - a size, in pixels (1024X1024), as a tier (0.5K, 1K, 2K, 4K) or in
+//     megapixels (2MP), by size;
+//   - a quality (LOW, MEDIUM, HIGH, STANDARD, HD) by quality;
+//   - a part billing_setting.ImagePriceMembersOption lists for the model by
+//     the member and value it names there, e.g. FAST by "speed=fast";
+//   - any other part, such as VECTOR_ILLUSTRATION, by style.
+//
+// FAST, whose member the gateway does not know, must be listed: until it is,
+// every request for the model is refused. OVER_<N>PX is no part of a key but
+// a surcharge of its own row, added to the price of every image of more than
+// N pixels; a request whose size does not tell whether it has, such as a
+// tier, auto or none, is refused.
+//
+// A model whose edits are priced apart bills its edits route by
 // "image-model#EDITS" (helper.ImageEditsPriceKey), and that route's keys
 // follow it: "image-model#EDITS#1024X1024".
 const imagePriceKeySeparator = "#"
 
-// imageSizePriceKey and imageQualityPriceKeys recognise the keys of the two
-// dimensions a request selects itself: its size (pixels, a 1K-style tier or a
-// megapixel count, as the request names it) and its quality. Any other key,
-// such as a style or a reference-image surcharge, prices something the
-// gateway cannot select.
 var (
-	imageSizePriceKey     = regexp.MustCompile(`^(\d+X\d+|\d+K|\d+MP)$`)
-	imageQualityPriceKeys = []string{"LOW", "MEDIUM", "HIGH", "STANDARD", "HD"}
+	imageSizePriceKey      = regexp.MustCompile(`^(\d+X\d+|\d+(\.\d+)?K|\d+(\.\d+)?MP)$`)
+	imageQualityPriceKeys  = []string{"LOW", "MEDIUM", "HIGH", "STANDARD", "HD"}
+	imageSurchargePriceKey = regexp.MustCompile(`^OVER_(\d+)PX$`)
+	// imageModifierPriceKeys are parts that are no style but are selected
+	// by a member the gateway does not know.
+	imageModifierPriceKeys = []string{"FAST"}
 )
 
 // imagePriceSelection is what an outbound image request selects among a
-// model's keyed prices.
+// model's keyed prices. Members holds the members configured key parts are
+// selected by, as sent.
 type imagePriceSelection struct {
 	Size, Quality, Style string
 	InputImage           bool
+	Members              map[string]string
 }
 
 // imageInputPresent reports whether a request field carries an input image.
@@ -339,80 +388,128 @@ func imageInputPresent(value ojson.Result) bool {
 }
 
 // resolveImageKeyPrice returns the per-image price of a model that has keyed
-// image prices, for what the outbound request selects; keyed is false when
-// the model has none, so its price applies as before. Keyed prices need a
-// per-call price of the model's own, which a request that selects no key
-// pays (the price of the upstream's default). A dimension the model prices
-// and the request names must have a rate: the SIZE+QUALITY key when the
-// request names both, else the SIZE or QUALITY key. A dimension the model
-// does not price is ignored. A request is refused before the upstream is
-// called when that rate is missing, when it matches a size price and a
-// quality price at once, and when it names a style or carries an input image
-// while the model has keys of another kind.
-func resolveImageKeyPrice(billingModel string, usePrice bool, selection imagePriceSelection) (price float64, keyed bool, err error) {
+// image prices (see imagePriceKeySeparator) for what the outbound request
+// selects; keyed is false when the model has none, so its price applies as
+// before. Keyed prices need a per-call price of the model's own. A kind of
+// part the model prices and the request names must have a rate, alone or
+// combined with the other parts the request selects; a kind the model does
+// not price is ignored. The request is refused before the upstream is called
+// when that rate is missing, when the model prices a part no request member
+// is configured to select, and when a surcharge's size threshold cannot be
+// told from the request's size.
+func resolveImageKeyPrice(billingModel string, usePrice bool, selection imagePriceSelection, selectors map[string]billing_setting.ImagePriceMember) (price float64, keyed bool, err error) {
 	prefix := billingModel + imagePriceKeySeparator
 	rows := make(map[string]float64)
+	surcharges := make(map[int64]float64)
+	var pricesSize, pricesQuality, pricesStyle bool
+	pricedSelectors := make(map[string]bool)
+	var unselectable []string
 	for name, rowPrice := range ratio_setting.GetModelPriceCopy() {
 		key, found := strings.CutPrefix(name, prefix)
 		// The edits route's rows (EDITS, EDITS#<KEY>) price another route.
 		if !found || key == "" || key == helper.ImageEditsPriceKey || strings.HasPrefix(key, helper.ImageEditsPriceKey+imagePriceKeySeparator) {
 			continue
 		}
-		rows[key] = rowPrice
+		if match := imageSurchargePriceKey.FindStringSubmatch(key); match != nil {
+			if threshold, parseErr := strconv.ParseInt(match[1], 10, 64); parseErr == nil {
+				surcharges[threshold] = rowPrice
+				continue
+			}
+		}
+		parts := strings.Split(key, "+")
+		for _, part := range parts {
+			_, configured := selectors[part]
+			switch {
+			case configured:
+				pricedSelectors[part] = true
+			case imageSizePriceKey.MatchString(part):
+				pricesSize = true
+			case slices.Contains(imageQualityPriceKeys, part):
+				pricesQuality = true
+			case slices.Contains(imageModifierPriceKeys, part):
+				if !slices.Contains(unselectable, part) {
+					unselectable = append(unselectable, part)
+				}
+			default:
+				pricesStyle = true
+			}
+		}
+		slices.Sort(parts)
+		rows[strings.Join(parts, "+")] = rowPrice
 	}
-	if len(rows) == 0 {
+	if len(rows) == 0 && len(surcharges) == 0 {
 		return 0, false, nil
 	}
 	own, hasOwn := ratio_setting.GetModelPrice(billingModel, false)
 	if !usePrice || !hasOwn {
 		return 0, true, fmt.Errorf("model %s has keyed image prices but no per-call price of its own; set a per-call price for %s, the price of a request that selects no key", billingModel, billingModel)
 	}
-	var pricesSize, pricesQuality, pricesOther bool
-	for key := range rows {
-		size, quality, combined := strings.Cut(key, "+")
-		switch {
-		case combined && imageSizePriceKey.MatchString(size) && slices.Contains(imageQualityPriceKeys, quality):
-			pricesSize, pricesQuality = true, true
-		case !combined && imageSizePriceKey.MatchString(key):
-			pricesSize = true
-		case !combined && slices.Contains(imageQualityPriceKeys, key):
-			pricesQuality = true
-		default:
-			pricesOther = true
+	if len(unselectable) > 0 {
+		slices.Sort(unselectable)
+		return 0, true, fmt.Errorf("model %s has image prices for %s, which no request member is configured to select; name the member in %s", billingModel, strings.Join(unselectable, ", "), billing_setting.ImagePriceMembersOption)
+	}
+
+	var selected []string
+	for _, kind := range []struct {
+		priced bool
+		value  string
+	}{{pricesSize, selection.Size}, {pricesQuality, selection.Quality}, {pricesStyle, selection.Style}} {
+		if value := strings.ToUpper(strings.TrimSpace(kind.value)); kind.priced && value != "" {
+			selected = append(selected, value)
 		}
 	}
-	if pricesOther && (strings.TrimSpace(selection.Style) != "" || selection.InputImage) {
-		return 0, true, fmt.Errorf("model %s has image prices the gateway cannot select, such as a style or a reference image; a request with a style or an input image is refused", billingModel)
-	}
-	var size, quality string
-	if pricesSize {
-		size = strings.ToUpper(strings.TrimSpace(selection.Size))
-	}
-	if pricesQuality {
-		quality = strings.ToUpper(strings.TrimSpace(selection.Quality))
-	}
-	switch {
-	case size == "" && quality == "":
-		return own, true, nil
-	case size != "" && quality != "":
-		if combined, found := rows[size+"+"+quality]; found {
-			return combined, true, nil
+	configuredParts := slices.Sorted(maps.Keys(pricedSelectors))
+	for _, part := range configuredParts {
+		selector := selectors[part]
+		if sent, found := selection.Members[selector.Member]; found && strings.EqualFold(strings.TrimSpace(sent), selector.Value) {
+			selected = append(selected, part)
 		}
-		_, sizeRow := rows[size]
-		_, qualityRow := rows[quality]
-		if sizeRow && qualityRow {
-			return 0, true, fmt.Errorf("model %s prices image size %s and quality %s separately; set a price for %s+%s", billingModel, size, quality, size, quality)
-		}
-		return 0, true, fmt.Errorf("model %s has no image price for %s+%s", billingModel, size, quality)
-	case size != "":
-		if sizePrice, found := rows[size]; found {
-			return sizePrice, true, nil
-		}
-		return 0, true, fmt.Errorf("model %s has no image price for %s", billingModel, size)
-	default:
-		if qualityPrice, found := rows[quality]; found {
-			return qualityPrice, true, nil
-		}
-		return 0, true, fmt.Errorf("model %s has no image price for %s", billingModel, quality)
 	}
+	price = own
+	if len(selected) > 0 {
+		key := slices.Sorted(slices.Values(selected))
+		rowPrice, found := rows[strings.Join(key, "+")]
+		if !found {
+			separately := len(selected) > 1
+			for _, part := range selected {
+				if _, alone := rows[part]; !alone {
+					separately = false
+				}
+			}
+			if separately {
+				return 0, true, fmt.Errorf("model %s prices image %s separately; set a price for %s", billingModel, strings.Join(selected, " and "), strings.Join(selected, "+"))
+			}
+			return 0, true, fmt.Errorf("model %s has no image price for %s", billingModel, strings.Join(selected, "+"))
+		}
+		price = rowPrice
+	}
+
+	if len(surcharges) > 0 {
+		var fewest, most int64
+		size := strings.ToUpper(strings.TrimSpace(selection.Size))
+		// Sides of up to 2^32-1 pixels and up to a million megapixels keep
+		// the products inside int64.
+		if width, height, isPixels := strings.Cut(size, "X"); isPixels {
+			w, wErr := strconv.ParseUint(width, 10, 32)
+			h, hErr := strconv.ParseUint(height, 10, 32)
+			if wErr == nil && hErr == nil {
+				fewest, most = int64(w*h), int64(w*h)
+			}
+		} else if megapixels, isMegapixels := strings.CutSuffix(size, "MP"); isMegapixels {
+			// A megapixel is a million pixels or 2^20 of them.
+			if count, parseErr := strconv.ParseFloat(megapixels, 64); parseErr == nil && count > 0 && count <= 1e6 {
+				fewest, most = int64(count*1e6), int64(count*(1<<20))
+			}
+		}
+		for _, threshold := range slices.Sorted(maps.Keys(surcharges)) {
+			switch {
+			case fewest > threshold:
+				price += surcharges[threshold]
+			case most > 0 && most <= threshold:
+			default:
+				return 0, true, fmt.Errorf("model %s adds OVER_%dPX to images of more than %d pixels; name the size as WIDTHxHEIGHT so that the gateway can tell", billingModel, threshold, threshold)
+			}
+		}
+	}
+	return price, true, nil
 }
