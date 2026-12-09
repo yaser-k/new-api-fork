@@ -22,6 +22,7 @@ import { TOKEN_UNIT_DIVISORS } from '../constants'
 import type {
   BillingUsageSchema,
   BillingUsageUnit,
+  GroupPrice,
   PricingModel,
   TokenUnit,
 } from '../types'
@@ -41,6 +42,14 @@ import {
   getTierCachePricingMode,
   type CachePricingMode,
 } from './cache-pricing'
+import {
+  currentGroupPriceTiers,
+  getSummaryGroupPrice,
+  groupPriceRuleGroups,
+  groupPriceTiers,
+  groupRequestPrice,
+  hasGroupPrices,
+} from './group-prices'
 import { getDisplayGroupRatio } from './model-helpers'
 import { withPluginPricing } from './plugin-pricing'
 import {
@@ -59,6 +68,8 @@ export type DynamicPriceOptions = {
   priceRate?: number
   usdExchangeRate?: number
   groupRatioMultiplier?: number
+  /** The chosen group, for prices sent per group with the ratio applied. */
+  group?: string
   usageSchema?: BillingUsageSchema
   now?: Date
 }
@@ -149,6 +160,10 @@ function isTaskPricingTier(tier: DynamicPricingTier): tier is ParsedTaskTier {
 }
 
 export function isDynamicPricingModel(model: PricingModel): boolean {
+  if (hasGroupPrices(model)) {
+    const price = getSummaryGroupPrice(model)
+    return Boolean(price?.tiers?.length || price?.special || price?.task_usage)
+  }
   if (model.billing_plugin_variants?.length) {
     return model.billing_plugin_variants.some(
       (variant) =>
@@ -283,8 +298,12 @@ export function formatTaskUsageUnitPrice(
 }
 
 export function getDynamicPricingTiers(
-  model: PricingModel
+  model: PricingModel,
+  group?: string
 ): DynamicPricingTier[] {
+  if (hasGroupPrices(model)) {
+    return groupPriceTiers(getSummaryGroupPrice(model, group))
+  }
   if (model.billing_plugin_variants?.length) {
     return model.billing_plugin_variants.flatMap((variant) =>
       getDynamicPricingTiers(withPluginPricing(model, variant))
@@ -301,6 +320,9 @@ export function getDynamicPricingTiers(
 }
 
 export function hasDynamicRequestRules(model: PricingModel): boolean {
+  if (hasGroupPrices(model)) {
+    return groupPriceRuleGroups(getSummaryGroupPrice(model)).length > 0
+  }
   if (model.billing_plugin_variants?.length) {
     return model.billing_plugin_variants.some((variant) =>
       hasDynamicRequestRules(withPluginPricing(model, variant))
@@ -526,21 +548,35 @@ export function getDynamicPricingSummary(
     }
   }
   if (!isDynamicPricingModel(model)) return null
+  // Prices sent per group carry the group's ratio already.
+  const groupPrice = hasGroupPrices(model)
+    ? getSummaryGroupPrice(model, options.group)
+    : undefined
+  if (groupPrice?.task_usage) {
+    return getTaskUsageGroupSummary(groupPrice, options)
+  }
 
-  const tiers = getDynamicPricingTiers(model)
+  const tiers = getDynamicPricingTiers(model, options.group)
   const isTaskUsage = isTaskUsagePricingModel(model)
   const baseExpression = splitBillingExprAndRequestRules(
     model.billing_expr || ''
   ).billingExpr
-  const timeTiers = isTaskUsage
-    ? null
-    : getCurrentTimePricingTiers(baseExpression, options.now ?? new Date())
+  let timeTiers: ParsedTier[] | null = null
+  if (groupPrice) {
+    timeTiers = currentGroupPriceTiers(groupPrice, options.now ?? new Date())
+  } else if (!isTaskUsage) {
+    timeTiers = getCurrentTimePricingTiers(
+      baseExpression,
+      options.now ?? new Date()
+    )
+  }
   const summaryTiers = timeTiers ?? tiers
   const tier = isTaskUsage
     ? (summaryTiers.at(-1) ?? null)
     : (summaryTiers[0] ?? null)
   const priceOptions = {
     ...options,
+    ...(groupPrice ? { groupRatioMultiplier: 1 } : {}),
     modelName: model.model_name,
     cachePricingMode: getTierCachePricingMode(
       summaryTiers.filter(
@@ -604,7 +640,9 @@ export function getDynamicPricingSummary(
     tier,
     tierCount: tiers.length,
     hasRequestRules: hasDynamicRequestRules(model),
-    isSpecialExpression: rawExpression.trim().length > 0 && tiers.length === 0,
+    isSpecialExpression: groupPrice
+      ? Boolean(groupPrice.special)
+      : rawExpression.trim().length > 0 && tiers.length === 0,
     rawExpression,
     entries,
     primaryEntries: isTaskUsage
@@ -630,6 +668,45 @@ export function getDynamicPricingSummary(
     isTaskUsage,
     isTimePricing: timeTiers !== null,
     ...(isMixedBilling ? { isMixedBilling } : {}),
+  }
+}
+
+// Task usage prices are not sent per group: only a per-call price is.
+function getTaskUsageGroupSummary(
+  price: GroupPrice,
+  options: DynamicPriceOptions
+): DynamicPricingSummary {
+  const perCall = groupRequestPrice(price)
+  const entries: DynamicPriceEntry[] = Number.isNaN(perCall)
+    ? []
+    : [
+        {
+          key: 'modelPrice:request',
+          field: 'modelPrice',
+          label: 'Price per request',
+          shortLabel: 'Per-call',
+          labelKind: 'i18n',
+          value: perCall,
+          minValue: perCall,
+          maxValue: perCall,
+          formatted: formatTaskUsageUnitPrice(perCall, {
+            ...options,
+            groupRatioMultiplier: 1,
+          }),
+          unit: 'request',
+        },
+      ]
+  return {
+    tiers: [],
+    tier: null,
+    tierCount: 0,
+    hasRequestRules: false,
+    isSpecialExpression: false,
+    rawExpression: '',
+    entries,
+    primaryEntries: entries,
+    secondaryEntries: [],
+    isTaskUsage: true,
   }
 }
 
