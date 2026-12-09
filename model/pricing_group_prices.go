@@ -1,13 +1,18 @@
 package model
 
 import (
+	"cmp"
+	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
+	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 )
 
 // PricingPrices are prices in USD before currency and recharge conversion:
@@ -60,16 +65,66 @@ type PricingRequestRule struct {
 	Multiplier float64 `json:"multiplier"`
 }
 
+// PricingTaskCondition selects a task tier: the usage field has Value, an
+// enum value or, for a boolean field, "true" or "false". The labels are those
+// the plugin gives the field and the value.
+type PricingTaskCondition struct {
+	Field      string                 `json:"field"`
+	Value      string                 `json:"value"`
+	Boolean    bool                   `json:"boolean,omitempty"`
+	FieldLabel jsplugin.LocalizedText `json:"field_label,omitempty"`
+	ValueLabel jsplugin.LocalizedText `json:"value_label,omitempty"`
+}
+
+// PricingTaskUnitPrice is a task tier's price per unit of a usage quantity,
+// per 1M tokens for a token quantity. Unit is the quantity's unit (second,
+// count, token or credit); the labels are those the plugin gives its price
+// and, for a count, its unit.
+type PricingTaskUnitPrice struct {
+	Field     string                 `json:"field"`
+	Price     float64                `json:"price"`
+	Unit      string                 `json:"unit"`
+	Label     jsplugin.LocalizedText `json:"label,omitempty"`
+	UnitLabel jsplugin.LocalizedText `json:"unit_label,omitempty"`
+}
+
+// PricingTaskTier is one tier of a price by plugin task usage: the usage
+// values that select it, all of which must hold, a price per task and a price
+// per unit of each usage quantity it bills, by field name. A tier without
+// conditions prices every other task.
+type PricingTaskTier struct {
+	Conditions []PricingTaskCondition `json:"conditions,omitempty"`
+	Constant   float64                `json:"constant,omitempty"`
+	UnitPrices []PricingTaskUnitPrice `json:"unit_prices"`
+}
+
+// PricingImagePrice is a keyed price of a model priced per image (see
+// resolveImageKeyPrice in relay/image_handler.go): the price of each image of
+// a request that selects Key, whose parts are joined by "+" (a size such as
+// 1024X1024 or 2K, a quality, a style or an option such as FAST), or, with
+// OverPixels, the amount added to the price of each image of more than that
+// many pixels. Edits marks a price of the edits route; the entry of that route
+// without a key is its price for a request that selects none.
+type PricingImagePrice struct {
+	Key        string  `json:"key,omitempty"`
+	OverPixels int64   `json:"over_pixels,omitempty"`
+	Edits      bool    `json:"edits,omitempty"`
+	PerImage   float64 `json:"per_image"`
+}
+
 // PricingGroupPrice is a model's price in one group, with the group's ratio
 // applied. The embedded prices are the ones the model card heads with: for an
 // expression price, those of its first tier, or of its first tier in effect
 // now when tiers depend on the time; with tiers priced per token and per
 // request, the first of each. Special marks an expression whose prices the
 // page cannot list; TaskUsage marks prices that depend on plugin task usage,
-// which are not listed.
+// listed in TaskTiers when the page can list them. ImagePrices are the keyed
+// prices beside a price per image.
 type PricingGroupPrice struct {
 	PricingPrices
 	Tiers        []PricingGroupTier   `json:"tiers,omitempty"`
+	TaskTiers    []PricingTaskTier    `json:"task_tiers,omitempty"`
+	ImagePrices  []PricingImagePrice  `json:"image_prices,omitempty"`
 	RequestRules []PricingRequestRule `json:"request_rules,omitempty"`
 	Special      bool                 `json:"special,omitempty"`
 	TaskUsage    bool                 `json:"task_usage,omitempty"`
@@ -105,8 +160,9 @@ type GroupPricing struct {
 // changed.
 func GroupPricingFor(pricing []Pricing, groupRatio map[string]float64, ownGroups []string, now time.Time) []GroupPricing {
 	rows := make([]GroupPricing, 0, len(pricing))
+	imagePrices := keyedImagePrices(ratio_setting.GetModelPriceCopy())
 	for _, item := range pricing {
-		shape := readPriceShape(item, now)
+		shape := readPriceShape(item, now, imagePrices[item.ModelName])
 		prices := make(map[string]PricingGroupPrice, len(item.EnableGroup))
 		for _, group := range item.EnableGroup {
 			ratio, ok := groupRatio[group]
@@ -174,18 +230,76 @@ const (
 
 // priceShape is what a row's group prices are made of, read once per row.
 type priceShape struct {
-	kind     priceShapeKind
-	row      Pricing
-	tiers    []billingexpr.DisplayTier
-	headline []billingexpr.DisplayTier
-	rules    []billingexpr.RequestRuleTrace
-	perCall  bool
+	kind        priceShapeKind
+	row         Pricing
+	tiers       []billingexpr.DisplayTier
+	headline    []billingexpr.DisplayTier
+	taskTiers   []billingexpr.TaskDisplayTier
+	taskSchema  map[string]jsplugin.UsageFieldSchema
+	rules       []billingexpr.RequestRuleTrace
+	imagePrices []PricingImagePrice
+	perCall     bool
+	perImage    bool
+}
+
+// keyedImagePrices files the price rows named <model>#<key> by model, as
+// resolveImageKeyPrice in relay/image_handler.go reads them: <key> is parts
+// joined by "+", OVER_<N>PX or, for the edits route, EDITS or EDITS#<key>.
+func keyedImagePrices(modelPrices map[string]float64) map[string][]PricingImagePrice {
+	byModel := make(map[string][]PricingImagePrice)
+	for name, price := range modelPrices {
+		model, key, found := strings.Cut(name, ratio_setting.ModelPriceKeySeparator)
+		if !found || model == "" || key == "" {
+			continue
+		}
+		entry := PricingImagePrice{PerImage: price}
+		if rest, isEdits := strings.CutPrefix(key, "EDITS"); isEdits && (rest == "" || strings.HasPrefix(rest, ratio_setting.ModelPriceKeySeparator)) {
+			entry.Edits, key = true, strings.TrimPrefix(rest, ratio_setting.ModelPriceKeySeparator)
+		}
+		if digits, isSurcharge := strings.CutPrefix(key, "OVER_"); isSurcharge && strings.HasSuffix(digits, "PX") {
+			if pixels, err := strconv.ParseInt(strings.TrimSuffix(digits, "PX"), 10, 64); err == nil && pixels > 0 {
+				entry.OverPixels, key = pixels, ""
+			}
+		}
+		if key != "" {
+			parts := strings.Split(key, "+")
+			slices.Sort(parts)
+			entry.Key = strings.Join(parts, "+")
+		}
+		byModel[model] = append(byModel[model], entry)
+	}
+	for _, entries := range byModel {
+		slices.SortFunc(entries, func(a, b PricingImagePrice) int {
+			if a.Edits != b.Edits {
+				if a.Edits {
+					return 1
+				}
+				return -1
+			}
+			return cmp.Or(cmp.Compare(a.OverPixels, b.OverPixels), cmp.Compare(a.Key, b.Key))
+		})
+	}
+	return byModel
+}
+
+// readTaskTiers reads the tiers of a price by plugin task usage, and its
+// request multipliers when it has tiers; schema labels the tiers.
+func (s *priceShape) readTaskTiers(expression string, schema map[string]jsplugin.UsageFieldSchema) {
+	fields := make(map[string]billingexpr.TaskDisplayField, len(schema))
+	for name, field := range schema {
+		fields[name] = billingexpr.TaskDisplayField{Type: field.Type, Unit: field.Unit, Enum: field.Enum}
+	}
+	s.taskTiers = billingexpr.ReadTaskDisplay(expression, fields)
+	if len(s.taskTiers) > 0 {
+		s.taskSchema = schema
+		s.rules = billingexpr.ReadDisplay(expression).RequestRules
+	}
 }
 
 // readPriceShape reads a row as the pricing page summarises it: the
 // model-level price when ordinary requests still pay it, otherwise the plugin
-// prices.
-func readPriceShape(row Pricing, now time.Time) priceShape {
+// prices. imagePrices are the row's keyed image prices.
+func readPriceShape(row Pricing, now time.Time, imagePrices []PricingImagePrice) priceShape {
 	if row.OrdinaryPricing {
 		row.BillingUsageSchema, row.BillingUsageExamples, row.BillingPluginVariants = nil, nil, nil
 	}
@@ -203,6 +317,10 @@ func readPriceShape(row Pricing, now time.Time) priceShape {
 		switch {
 		case taskPriced:
 			shape.kind = priceShapeTaskUsage
+			// Prices that differ by plugin are not listed.
+			if variant := row.BillingPluginVariants[0]; len(row.BillingPluginVariants) == 1 {
+				shape.readTaskTiers(variant.BillingExpr, variant.BillingUsageSchema)
+			}
 		case shape.perCall:
 			shape.kind = priceShapePerRequest
 		default:
@@ -213,6 +331,7 @@ func readPriceShape(row Pricing, now time.Time) priceShape {
 	if row.BillingMode == billing_setting.BillingModeTieredExpr && row.BillingExpr != "" {
 		if len(row.BillingUsageSchema) > 0 {
 			shape.kind = priceShapeTaskUsage
+			shape.readTaskTiers(row.BillingExpr, row.BillingUsageSchema)
 			return shape
 		}
 		display := billingexpr.ReadDisplay(row.BillingExpr)
@@ -243,6 +362,13 @@ func readPriceShape(row Pricing, now time.Time) priceShape {
 	}
 	if row.QuotaType == 1 {
 		shape.kind = priceShapePerRequest
+		// The per-call price of an image model, which keyed image prices
+		// stand beside, is charged for each image.
+		shape.imagePrices = imagePrices
+		shape.perImage = len(imagePrices) > 0 || len(row.SupportedEndpointTypes) > 0 &&
+			!slices.ContainsFunc(row.SupportedEndpointTypes, func(endpoint constant.EndpointType) bool {
+				return endpoint != constant.EndpointTypeImageGeneration
+			})
 		return shape
 	}
 	shape.kind = priceShapeRatio
@@ -280,10 +406,33 @@ func (s priceShape) at(ratio float64) PricingGroupPrice {
 		}
 	case priceShapePerRequest:
 		price.PerRequest = priceOf(row.ModelPrice * ratio)
+		price.PerImage = s.perImage
+		for _, image := range s.imagePrices {
+			image.PerImage *= ratio
+			price.ImagePrices = append(price.ImagePrices, image)
+		}
 	case priceShapeTaskUsage:
 		price.TaskUsage = true
 		if s.perCall {
 			price.PerRequest = priceOf(row.ModelPrice * ratio)
+		}
+		for _, tier := range s.taskTiers {
+			out := PricingTaskTier{Constant: tier.Constant * ratio, UnitPrices: make([]PricingTaskUnitPrice, 0, len(tier.UnitPrices))}
+			for _, condition := range tier.Conditions {
+				field := s.taskSchema[condition.Field]
+				out.Conditions = append(out.Conditions, PricingTaskCondition{
+					Field: condition.Field, Value: condition.Value, Boolean: field.Type == "boolean",
+					FieldLabel: field.Description, ValueLabel: field.EnumLabels[condition.Value],
+				})
+			}
+			for _, name := range slices.Sorted(maps.Keys(tier.UnitPrices)) {
+				field := s.taskSchema[name]
+				out.UnitPrices = append(out.UnitPrices, PricingTaskUnitPrice{
+					Field: name, Price: tier.UnitPrices[name] * ratio, Unit: field.Unit,
+					Label: field.Description, UnitLabel: field.UnitLabel,
+				})
+			}
+			price.TaskTiers = append(price.TaskTiers, out)
 		}
 	case priceShapeSpecial:
 		price.Special = true
@@ -296,7 +445,7 @@ func (s priceShape) at(ratio float64) PricingGroupPrice {
 			mergePrices(&price.PricingPrices, groupTier(tier, ratio).PricingPrices)
 		}
 	}
-	if s.kind == priceShapeExpression || s.kind == priceShapeSpecial {
+	if s.kind == priceShapeExpression || s.kind == priceShapeSpecial || len(s.taskTiers) > 0 {
 		for _, rule := range s.rules {
 			price.RequestRules = append(price.RequestRules, PricingRequestRule{Condition: rule.Cond, Multiplier: rule.Multiplier})
 		}
