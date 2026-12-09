@@ -892,10 +892,12 @@ export function extractUsage() { return {seconds:2}; }
 }
 
 // TestRelayTaskSubmitSynchronousVideoBillsTheAnswersSeconds submits through
-// the openai-sync-video plugin to an upstream that answers with the finished
+// the openai-sync-video plugin, on a Task Plugin channel whose Models setting
+// lists the model's price keys, to an upstream that answers with the finished
 // video, priced per second by resolution, and settles on the answer's
 // duration_seconds, fraction included.
 func TestRelayTaskSubmitSynchronousVideoBillsTheAnswersSeconds(t *testing.T) {
+	database := setupRelayChannelDB(t)
 	service.InitHttpClient()
 	source, err := os.ReadFile("../plugins/tasks/openai-sync-video/plugin.js")
 	require.NoError(t, err)
@@ -942,8 +944,16 @@ func TestRelayTaskSubmitSynchronousVideoBillsTheAnswersSeconds(t *testing.T) {
 			}))
 			defer server.Close()
 
+			channel := &model.Channel{Type: constant.ChannelTypeTaskPlugin, Name: "sync-video", Key: "sk-channel", BaseURL: &server.URL, Status: common.ChannelStatusEnabled, Models: videoModel, Group: "default"}
+			channel.SetSetting(kitdto.ChannelSettings{TaskPluginKey: "openai-sync-video"})
+			channel.SetOtherSettings(kitdto.ChannelOtherSettings{PluginConfig: []byte(`{"models":{"example-video-model":{"keys":["480P","720P","1080P"]}}}`)})
+			require.NoError(t, database.Create(channel).Error)
+
 			c, info := newTaskSubmitContext(t, videoModel, "")
 			common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, server.URL)
+			common.SetContextKey(c, constant.ContextKeyChannelId, channel.Id)
+			common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeTaskPlugin)
+			common.SetContextKey(c, constant.ContextKeyChannelKey, "sk-channel")
 			c.Set("group", "default")
 			c.Set("task_request", map[string]any{"model": videoModel, "prompt": "a red kite over the dunes", "resolution": tc.resolution, "duration": 2})
 			info.UserGroup, info.UsingGroup, info.OriginModelName = "default", "default", videoModel
@@ -955,7 +965,7 @@ func TestRelayTaskSubmitSynchronousVideoBillsTheAnswersSeconds(t *testing.T) {
 				require.NotNil(t, taskErr)
 				assert.Equal(t, tc.wantCode, taskErr.Code)
 				assert.Equal(t, http.StatusBadRequest, taskErr.StatusCode)
-				assert.Contains(t, taskErr.Message, "has no per-second rate for resolution 4K")
+				assert.Contains(t, taskErr.Message, "has no price for resolution 4K")
 				assert.Empty(t, submitted, "a resolution without a rate never reaches the upstream")
 				return
 			}
