@@ -152,3 +152,10 @@ type TaskValidatedUsageFactsProvider interface {
 type TaskSubmitIdempotency interface {
 	IdempotentSubmit() bool
 }
+
+// TaskSubmitRetryStatuses is implemented by task adaptors whose upstream
+// answers some server error statuses without doing billable work, so that a
+// submission that is not idempotent is still retried after such an answer.
+type TaskSubmitRetryStatuses interface {
+	RetriesSubmitStatus(status int) bool
+}

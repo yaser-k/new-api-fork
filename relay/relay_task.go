@@ -384,10 +384,16 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	// sent, a failed attempt is not retried on another channel: the first
 	// upstream may still finish, and bill, the work. A failure before the
 	// request was sent, and an upstream 4xx, which refuses the request, keep
-	// the usual retry decision.
+	// the usual retry decision, and so does a server error status the plugin
+	// lists in submitRetryStatuses: its upstream answers it without doing
+	// billable work.
 	idempotent := true
 	if policy, ok := adaptor.(channel.TaskSubmitIdempotency); ok {
 		idempotent = policy.IdempotentSubmit()
+	}
+	retriesStatus := func(int) bool { return false }
+	if policy, ok := adaptor.(channel.TaskSubmitRetryStatuses); ok {
+		retriesStatus = policy.RetriesSubmitStatus
 	}
 	resp, err := adaptor.DoRequest(c, info, requestBody)
 	if err != nil {
@@ -406,7 +412,7 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	if resp.StatusCode/100 != 2 {
 		responseBody, _ := io.ReadAll(resp.Body)
 		taskErr := service.TaskErrorWrapper(fmt.Errorf("%s", string(responseBody)), "fail_to_fetch_task", resp.StatusCode, common.UpstreamAddresses(c)...)
-		taskErr.NoRetry = !idempotent && resp.StatusCode >= http.StatusInternalServerError
+		taskErr.NoRetry = !idempotent && resp.StatusCode >= http.StatusInternalServerError && !retriesStatus(resp.StatusCode)
 		return nil, taskErr
 	}
 

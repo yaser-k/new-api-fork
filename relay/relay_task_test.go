@@ -1053,3 +1053,61 @@ export function parseTaskResult() { return {status:"SUCCESS"}; }
 		}
 	}
 }
+
+// An upstream that refuses a submission with a server error before doing any
+// work, as an OpenAI-compatible upstream answers 500 "Unexpected proxy error."
+// and 503 "No route ... Retry the request.", lets a plugin list those
+// statuses in submitRetryStatuses: the attempt keeps the usual 5xx retry
+// decision although the plugin's submissions are not idempotent. Any other
+// server error stays final, and no answer carries the upstream's address.
+func TestRelayTaskSubmitRetriesListedServerErrorsOfNonIdempotentPlugins(t *testing.T) {
+	service.InitHttpClient()
+	const source = `
+export const meta = {apiVersion:1,key:"sync-submit",name:"Sync Submit",version:"1.0.0",author:{name:"Test"},models:["declared-model"],fetchMode:"per_task",submitIdempotent:false,submitRetryStatuses:[500,503]};
+export function buildSubmitRequest(ctx) { return {url: ctx.baseUrl+"/submit", method:"POST", body:{model: ctx.model}, action:"text_to_video"}; }
+export function parseSubmitResponse(ctx, response) { return {taskId: "job", immediate: {status: "SUCCESS"}}; }
+export function buildQueryRequest(ctx) { return {url: ctx.baseUrl+"/query"}; }
+export function parseTaskResult() { return {status:"SUCCESS"}; }
+`
+	for _, tc := range []struct {
+		status      int
+		body        string
+		wantNoRetry bool
+	}{
+		{status: http.StatusInternalServerError, body: `{"error":{"message":"Unexpected proxy error.","type":"api_error","param":null,"code":"server_error"}}`},
+		{status: http.StatusServiceUnavailable, body: `{"error":{"type":"api_error","message":"No route for declared-model completed this request. Every route we tried failed or was unavailable; this is not a rate limit or an account limit. Retry the request."}}`},
+		{status: http.StatusBadGateway, body: `{"error":{"message":"bad gateway"}}`, wantNoRetry: true},
+	} {
+		t.Run(strconv.Itoa(tc.status), func(t *testing.T) {
+			saveBillingConfig(t)
+			require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+				"billing_setting.billing_mode": `{"declared-model":"tiered_expr"}`,
+				"billing_setting.billing_expr": `{"declared-model":"tier(\"flat\", 3)"}`,
+			}))
+			calls := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer server.Close()
+			c, info := newTaskSubmitContext(t, "declared-model", "")
+			common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, server.URL)
+			c.Set("group", "default")
+			info.UserGroup, info.UsingGroup, info.OriginModelName = "default", "default", "declared-model"
+			info.Billing = &imageReservation{limit: 1 << 30}
+			pinMappingOrderPlugin(t, c, source)
+
+			result, taskErr := RelayTaskSubmit(c, info)
+
+			require.Nil(t, result)
+			require.NotNil(t, taskErr)
+			assert.Equal(t, 1, calls)
+			assert.Equal(t, "fail_to_fetch_task", taskErr.Code)
+			assert.Equal(t, tc.status, taskErr.StatusCode)
+			assert.Equal(t, tc.wantNoRetry, taskErr.NoRetry)
+			assert.NotContains(t, taskErr.Message, strings.TrimPrefix(server.URL, "http://"))
+		})
+	}
+}

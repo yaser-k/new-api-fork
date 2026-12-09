@@ -98,6 +98,7 @@ type Meta struct {
 	AllowedHosts         []string                    `json:"allowedHosts"`
 	Upstreams            []string                    `json:"upstreams,omitempty"`
 	SubmitIdempotent     *bool                       `json:"submitIdempotent,omitempty"`
+	SubmitRetryStatuses  []int                       `json:"submitRetryStatuses,omitempty"`
 	Routes               []Route                     `json:"routes"`
 	Protocols            []ProtocolClaim             `json:"protocols"`
 	UsageSchema          map[string]UsageFieldSchema `json:"usageSchema,omitempty"`
@@ -393,6 +394,14 @@ func (m Meta) SupportsUpstream(kind string) bool {
 // as the upstream receives it; absent means true.
 func (m Meta) IdempotentSubmit() bool {
 	return m.SubmitIdempotent == nil || *m.SubmitIdempotent
+}
+
+// RetriesSubmitStatus reports whether the plugin declared in
+// submitRetryStatuses that an upstream answering status did no billable work,
+// so that a submission of a plugin with submitIdempotent: false is retried on
+// another channel after that answer as after any other failed attempt.
+func (m Meta) RetriesSubmitStatus(status int) bool {
+	return slices.Contains(m.SubmitRetryStatuses, status)
 }
 
 // PreservesJSONOrder reports whether the plugin declared json-order@1: its
@@ -779,7 +788,7 @@ func CompilePlugin(source string, options Options) (*LoadedPlugin, error) {
 }
 
 // taskOnlyMetaFields are the manifest fields only a task part reads.
-var taskOnlyMetaFields = []string{"routes", "protocols", "fetchMode", "submitResponseTypes", "usageSchema", "usageExamples", "usageProfiles", "auth", "channelTypes", "upstreams", "submitIdempotent"}
+var taskOnlyMetaFields = []string{"routes", "protocols", "fetchMode", "submitResponseTypes", "usageSchema", "usageExamples", "usageProfiles", "auth", "channelTypes", "upstreams", "submitIdempotent", "submitRetryStatuses"}
 
 // ProviderHooks are the optional credential, relay and channel exports of a
 // plugin.
@@ -849,6 +858,7 @@ func cloneMeta(meta Meta) Meta {
 		idempotent := *meta.SubmitIdempotent
 		meta.SubmitIdempotent = &idempotent
 	}
+	meta.SubmitRetryStatuses = slices.Clone(meta.SubmitRetryStatuses)
 	meta.Routes = append([]Route(nil), meta.Routes...)
 	for index := range meta.Routes {
 		meta.Routes[index].Models = append([]string(nil), meta.Routes[index].Models...)
@@ -947,7 +957,7 @@ func (e *UnknownMetaFieldError) Error() string {
 var metaFields = []string{
 	"requiredCapabilities", "submitResponseTypes", "sortPriority", "website", "apiVersion", "key", "name", "icon",
 	"description", "version", "author", "baseUrl", "channelTypes", "models", "fetchMode", "allowedHosts", "upstreams",
-	"submitIdempotent", "routes", "protocols", "usageSchema", "usageExamples", "usageProfiles", "auth", "relay", "configSchema", "optional",
+	"submitIdempotent", "submitRetryStatuses", "routes", "protocols", "usageSchema", "usageExamples", "usageProfiles", "auth", "relay", "configSchema", "optional",
 	"scope", "samples", "channelConfig", "keyHint",
 }
 
@@ -1074,6 +1084,9 @@ func decodeMeta(value any) (Meta, error) {
 			return Meta{}, fmt.Errorf("plugin meta submitIdempotent must be a boolean")
 		}
 		meta.SubmitIdempotent = &idempotent
+	}
+	if meta.SubmitRetryStatuses, err = submitRetryStatusesMetaField(object); err != nil {
+		return Meta{}, err
 	}
 	meta.Routes, err = decodeRoutes(object["routes"])
 	if err != nil {
@@ -2038,6 +2051,30 @@ func integerSliceMetaField(object map[string]any, name string) ([]int, error) {
 		numbers = append(numbers, number)
 	}
 	return numbers, nil
+}
+
+// maxSubmitRetryStatuses bounds meta.submitRetryStatuses.
+const maxSubmitRetryStatuses = 16
+
+// submitRetryStatusesMetaField reads meta.submitRetryStatuses: distinct
+// upstream server error statuses (500 to 599), at most 16.
+func submitRetryStatusesMetaField(object map[string]any) ([]int, error) {
+	statuses, err := integerSliceMetaField(object, "submitRetryStatuses")
+	if err != nil || statuses == nil {
+		return statuses, err
+	}
+	if len(statuses) > maxSubmitRetryStatuses {
+		return nil, fmt.Errorf("plugin meta submitRetryStatuses lists at most %d statuses", maxSubmitRetryStatuses)
+	}
+	for index, status := range statuses {
+		if status < 500 || status > 599 {
+			return nil, fmt.Errorf("plugin meta submitRetryStatuses element %d must be a server error status from 500 to 599", index+1)
+		}
+		if slices.Contains(statuses[:index], status) {
+			return nil, fmt.Errorf("plugin meta submitRetryStatuses lists %d twice", status)
+		}
+	}
+	return statuses, nil
 }
 
 // MaxMetaBaseURLLength bounds a normalized plugin default base URL. The value

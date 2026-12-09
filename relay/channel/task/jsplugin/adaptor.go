@@ -663,6 +663,10 @@ func (a *TaskAdaptor) IdempotentSubmit() bool {
 	return a.plugin.Meta.IdempotentSubmit()
 }
 
+func (a *TaskAdaptor) RetriesSubmitStatus(status int) bool {
+	return a.plugin.Meta.RetriesSubmitStatus(status)
+}
+
 func (a *TaskAdaptor) FetchBatchTasks(baseURL, key string, tasks []*model.Task, proxy string) (*http.Response, error) {
 	// The host batches only tasks one credential account submitted, so the
 	// first task's account polls them all.
