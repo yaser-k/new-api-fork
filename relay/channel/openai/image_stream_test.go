@@ -656,6 +656,17 @@ const (
 	// The per-token model, second measurement: an output breakdown and the
 	// generation parameters echoed back.
 	measuredPerTokenDetailedAnswer = `{"created":1761998400,"data":[{"b64_json":"iVBORw0KGgoAAAANSUhEUgAAAAM","generation_id":"gen_0a1b2c3d"}],"background":"opaque","output_format":"png","quality":"low","size":"1024x1024","request_id":"3a4b5c6d-7e8f-4a0b-9c1d-2e3f4a5b6c7d","usage":{"total_tokens":210,"input_tokens":14,"output_tokens":196,"input_tokens_details":{"text_tokens":14,"image_tokens":0},"output_tokens_details":{"image_tokens":196,"text_tokens":0}},"billing":{"billed_cost_usd":"0.005057"}}`
+	// Measured 2026-12-09, a per-image model priced flat: JPEG bytes with
+	// their media_type, no usage, and the upstream's own billing record.
+	measuredFlatJPEGAnswer = `{"created":1765238400,"data":[{"b64_json":"/9j/4AAQSkZJRgABAQAAAQABAAAtanBlZw==","media_type":"image/jpeg"}],"request_id":"6e7f8091-a2b3-4c4d-8e5f-6a7b8c9d0e1f","billing":{"status":"settled","billed_cost_usd":"0.014220","currency":"USD","zero_data_retention":false,"effective_discount_percent":21}}`
+	// Measured 2026-12-09, a per-image model priced by size: b64_json alone
+	// and a usage of zeros.
+	measuredSizedAnswer = `{"created":1765238400,"data":[{"b64_json":"iVBORw0KGgoAAAANSUhEUgAABAAAAAQALXBuZw=="}],"usage":{"total_tokens":0,"input_tokens":0,"output_tokens":0}}`
+	// Measured 2026-12-09, a per-token model asked for quality low: the
+	// generation settings, a null safety_identifier and a usage breakdown.
+	measuredPerTokenLowAnswer = `{"created":1765238400,"background":"opaque","data":[{"b64_json":"iVBORw0KGgoAAAANSUhEUgAABAAAAAQALXBuZw=="}],"output_format":"png","quality":"low","safety_identifier":null,"size":"1024x1024","usage":{"input_tokens":19,"input_tokens_details":{"image_tokens":0,"text_tokens":19},"output_tokens":196,"output_tokens_details":{"image_tokens":196,"text_tokens":0},"total_tokens":215},"request_id":"8091a2b3-c4d5-4e6f-a071-8c9d0e1f2a3b","billing":{"status":"settled","currency":"USD"}}`
+	// Measured 2026-12-09, an edits-only model: b64_json alone, no usage.
+	measuredEditsOnlyAnswer = `{"created":1765238400,"data":[{"b64_json":"/9j/4AAQSkZJRgABAQAAAQABAAAtanBlZw=="}]}`
 )
 
 var testPNG = []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR-image-fixture")
@@ -695,7 +706,7 @@ func newImageObjectServer(t *testing.T) (*httptest.Server, *atomic.Int32) {
 	return server, &hits
 }
 
-func newOpenAIChannelImageContext(t *testing.T, body string, channelType int, inline bool, responseFormat string, stream bool) (*gin.Context, *httptest.ResponseRecorder, *http.Response, *relaycommon.RelayInfo) {
+func newOpenAIChannelImageContext(t *testing.T, body string, channelType int, responseFormat string, stream bool) (*gin.Context, *httptest.ResponseRecorder, *http.Response, *relaycommon.RelayInfo) {
 	t.Helper()
 	contentType := "application/json"
 	if strings.HasPrefix(body, "data:") {
@@ -704,7 +715,6 @@ func newOpenAIChannelImageContext(t *testing.T, body string, channelType int, in
 	c, recorder, resp, info := newImageTestContext(t, body, contentType, stream)
 	info.RelayMode = relayconstant.RelayModeImagesGenerations
 	info.ChannelMeta.ChannelType = channelType
-	info.ChannelMeta.ChannelOtherSettings.ImageResponseInline = inline
 	info.Request = &dto.ImageRequest{Model: "image-model", Prompt: "a lighthouse", Size: "1024x1024", ResponseFormat: responseFormat}
 	info.PriceData.UsePrice = true
 	info.PriceData.AddOtherRatio("n", 1)
@@ -722,37 +732,40 @@ func TestOpenaiImageAnswersWithoutUpstreamLinksOrFields(t *testing.T) {
 		name           string
 		body           string
 		channelType    int
-		inline         bool
 		responseFormat string
 		wantForwarded  bool
 		wantB64        string
-		wantURL        string
 		wantFetches    int32
 		wantKept       []string
 		wantRevised    string
+		wantFormat     string
 		wantImages     []string
 	}{
-		{name: "url answer, setting on", body: urlAnswer, channelType: constant.ChannelTypeOpenAI, inline: true, wantB64: fetched, wantFetches: 1},
-		{name: "url answer, b64_json asked, setting off", body: urlAnswer, channelType: constant.ChannelTypeOpenAI, responseFormat: "b64_json", wantB64: fetched, wantFetches: 1},
-		{name: "url answer, url asked, setting off, keeps the link", body: urlAnswer, channelType: constant.ChannelTypeOpenAI, responseFormat: "url", wantURL: imageURL},
-		{name: "url answer, no response_format, setting off, keeps the link", body: urlAnswer, channelType: constant.ChannelTypeOpenAI, wantURL: imageURL},
-		{name: "url answer on another channel type, as today", body: urlAnswer, channelType: constant.ChannelTypeCustom, inline: true, responseFormat: "b64_json", wantForwarded: true},
-		{name: "b64 answer, setting on", body: measuredPerImageB64Answer, channelType: constant.ChannelTypeOpenAI, inline: true, wantB64: "iVBORw0KGgoAAAANSUhEUgAAAAE", wantKept: []string{"usage"}},
-		{name: "b64 answer, setting off", body: measuredPerImageB64Answer, channelType: constant.ChannelTypeOpenAI, wantB64: "iVBORw0KGgoAAAANSUhEUgAAAAE", wantKept: []string{"usage"}},
+		{name: "url answer", body: urlAnswer, channelType: constant.ChannelTypeOpenAI, wantB64: fetched, wantFormat: "png", wantFetches: 1},
+		{name: "url answer, b64_json asked", body: urlAnswer, channelType: constant.ChannelTypeOpenAI, responseFormat: "b64_json", wantB64: fetched, wantFormat: "png", wantFetches: 1},
+		{name: "url answer, url asked, still the image and not the link", body: urlAnswer, channelType: constant.ChannelTypeOpenAI, responseFormat: "url", wantB64: fetched, wantFormat: "png", wantFetches: 1},
+		{name: "url answer on another channel type, as today", body: urlAnswer, channelType: constant.ChannelTypeCustom, responseFormat: "b64_json", wantForwarded: true},
+		{name: "b64 answer", body: measuredPerImageB64Answer, channelType: constant.ChannelTypeOpenAI, wantB64: "iVBORw0KGgoAAAANSUhEUgAAAAE", wantFormat: "png", wantKept: []string{"usage"}},
 		{
 			name:        "url images around a b64_json image keep their order",
 			body:        `{"created":1761480000,"data":[{"url":"` + imageURL + `"},{"b64_json":"aW1hZ2Ux"},{"url":"` + server.URL + `/object/second.png"}]}`,
-			channelType: constant.ChannelTypeOpenAI, inline: true, wantFetches: 2,
+			channelType: constant.ChannelTypeOpenAI, wantFetches: 2,
 			wantImages: []string{fetched, "aW1hZ2Ux", base64.StdEncoding.EncodeToString(append(append([]byte(nil), testPNG...), "-second"...))},
 		},
-		{name: "data URL image", body: `{"created":1761480000,"data":[{"url":"data:image/png;base64,` + fetched + `"}],"request_id":"r"}`, channelType: constant.ChannelTypeOpenAI, inline: true, wantB64: fetched},
-		{name: "split url and b64_json entries return the one billed image", body: `{"created":1761480000,"data":[{"url":"` + imageURL + `"},{"b64_json":"aW1hZ2U=","revised_prompt":"a lighthouse at dusk"}],"request_id":"r"}`, channelType: constant.ChannelTypeOpenAI, inline: true, wantB64: "aW1hZ2U=", wantRevised: "a lighthouse at dusk"},
-		{name: "per-token answer, setting on", body: measuredPerTokenDetailedAnswer, channelType: constant.ChannelTypeOpenAI, inline: true, wantB64: "iVBORw0KGgoAAAANSUhEUgAAAAM", wantKept: []string{"usage", "background", "output_format", "quality", "size"}},
-		{name: "per-token answer, setting off", body: measuredPerTokenDetailedAnswer, channelType: constant.ChannelTypeOpenAI, wantB64: "iVBORw0KGgoAAAANSUhEUgAAAAM", wantKept: []string{"usage", "background", "output_format", "quality", "size"}},
+		{name: "data URL image", body: `{"created":1761480000,"data":[{"url":"data:image/png;base64,` + fetched + `"}],"request_id":"r"}`, channelType: constant.ChannelTypeOpenAI, wantB64: fetched, wantFormat: "png"},
+		{name: "split url and b64_json entries return the one billed image", body: `{"created":1761480000,"data":[{"url":"` + imageURL + `"},{"b64_json":"aW1hZ2U=","revised_prompt":"a lighthouse at dusk"}],"request_id":"r"}`, channelType: constant.ChannelTypeOpenAI, wantB64: "aW1hZ2U=", wantRevised: "a lighthouse at dusk"},
+		{name: "per-token answer", body: measuredPerTokenDetailedAnswer, channelType: constant.ChannelTypeOpenAI, wantB64: "iVBORw0KGgoAAAANSUhEUgAAAAM", wantFormat: "png", wantKept: []string{"usage", "background", "output_format", "quality", "size"}},
+		{name: "2026-12-09 flat per-image answer: media_type becomes output_format", body: measuredFlatJPEGAnswer, channelType: constant.ChannelTypeOpenAI, wantB64: "/9j/4AAQSkZJRgABAQAAAQABAAAtanBlZw==", wantFormat: "jpeg"},
+		{name: "2026-12-09 per-size answer", body: measuredSizedAnswer, channelType: constant.ChannelTypeOpenAI, wantB64: "iVBORw0KGgoAAAANSUhEUgAABAAAAAQALXBuZw==", wantFormat: "png", wantKept: []string{"usage"}},
+		{name: "2026-12-09 per-token answer", body: measuredPerTokenLowAnswer, channelType: constant.ChannelTypeOpenAI, wantB64: "iVBORw0KGgoAAAANSUhEUgAABAAAAAQALXBuZw==", wantFormat: "png", wantKept: []string{"usage", "background", "output_format", "quality", "size"}},
+		{name: "2026-12-09 edits-only answer", body: measuredEditsOnlyAnswer, channelType: constant.ChannelTypeOpenAI, wantB64: "/9j/4AAQSkZJRgABAQAAAQABAAAtanBlZw==", wantFormat: "jpeg"},
+		{name: "the image bytes win over a media_type that disagrees", body: `{"created":1765238400,"data":[{"b64_json":"iVBORw0KGgoAAAANSUhEUgAABAAAAAQALXBuZw==","media_type":"image/jpeg"}]}`, channelType: constant.ChannelTypeOpenAI, wantB64: "iVBORw0KGgoAAAANSUhEUgAABAAAAAQALXBuZw==", wantFormat: "png"},
+		{name: "media_type names bytes the gateway does not recognise", body: `{"created":1765238400,"data":[{"b64_json":"aW1hZ2U=","media_type":"image/webp"}]}`, channelType: constant.ChannelTypeOpenAI, wantB64: "aW1hZ2U=", wantFormat: "webp"},
+		{name: "an upstream output_format is kept as given", body: `{"created":1765238400,"data":[{"b64_json":"UklGRiQAAABXRUJQVlA4IC13ZWJw","media_type":"image/webp"}],"output_format":"webp"}`, channelType: constant.ChannelTypeOpenAI, wantB64: "UklGRiQAAABXRUJQVlA4IC13ZWJw", wantFormat: "webp", wantKept: []string{"output_format"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := hits.Load()
-			c, recorder, resp, info := newOpenAIChannelImageContext(t, tc.body, tc.channelType, tc.inline, tc.responseFormat, false)
+			c, recorder, resp, info := newOpenAIChannelImageContext(t, tc.body, tc.channelType, tc.responseFormat, false)
 			resp.Header.Set("X-Request-Id", "upstream-request-id")
 			resp.Header.Set("Set-Cookie", "upstream-session=1")
 
@@ -777,17 +790,17 @@ func TestOpenaiImageAnswersWithoutUpstreamLinksOrFields(t *testing.T) {
 				}
 				assert.Equal(t, tc.wantImages, images)
 				assert.Equal(t, 2.0, info.PriceData.OtherRatios()["n"])
+				assert.False(t, answer.Get("output_format").Exists(), "images of different formats name none")
 				return
 			}
 			assert.Equal(t, 1.0, info.PriceData.OtherRatios()["n"], "billed per image returned")
 			assert.Equal(t, int64(1), answer.Get("data.#").Int())
 			assert.Equal(t, tc.wantB64, answer.Get("data.0.b64_json").String())
-			assert.Equal(t, tc.wantURL, answer.Get("data.0.url").String())
+			assert.False(t, answer.Get("data.0.url").Exists(), "no image link reaches the client")
+			assert.NotContains(t, out, server.URL)
 			assert.Equal(t, ojson.Get(tc.body, "created").Int(), answer.Get("created").Int())
-			if tc.wantURL == "" {
-				assert.NotContains(t, out, server.URL)
-			}
-			for _, field := range []string{"billing", "request_id", "id", "data.0.generation_id"} {
+			assert.Equal(t, tc.wantFormat, answer.Get("output_format").String())
+			for _, field := range []string{"billing", "request_id", "id", "safety_identifier", "data.0.generation_id", "data.0.media_type"} {
 				assert.False(t, answer.Get(field).Exists(), field)
 			}
 			for _, field := range tc.wantKept {
@@ -818,7 +831,7 @@ func TestOpenaiImageFetchFailureIsAnErrorBilledAsTheUpstreamBilled(t *testing.T)
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := strings.ReplaceAll(measuredPerImageURLAnswer, "{{IMAGE_URL}}", tc.link)
-			c, recorder, resp, info := newOpenAIChannelImageContext(t, body, constant.ChannelTypeOpenAI, true, "", tc.stream)
+			c, recorder, resp, info := newOpenAIChannelImageContext(t, body, constant.ChannelTypeOpenAI, "", tc.stream)
 			if tc.clientGone {
 				gone, cancel := context.WithCancel(c.Request.Context())
 				cancel()
@@ -866,14 +879,19 @@ func TestOpenaiImageStreamsCarryTheImageWithoutTheLink(t *testing.T) {
 	const usage = `{"input_tokens":16,"output_tokens":196,"total_tokens":212}`
 
 	for _, tc := range []struct {
-		name, body string
-		keepLink   bool
-		wantEvents []string
+		name, body     string
+		responseFormat string
+		wantEvents     []string
 	}{
 		{
 			name:       "JSON answer wrapped as SSE",
 			body:       strings.ReplaceAll(measuredPerImageURLAnswer, "{{IMAGE_URL}}", imageURL),
-			wantEvents: []string{`{"type":"image_generation.completed","created_at":1761480000,"b64_json":"` + fetched + `"}`},
+			wantEvents: []string{`{"type":"image_generation.completed","created_at":1761480000,"output_format":"png","b64_json":"` + fetched + `"}`},
+		},
+		{
+			name:       "2026-12-09 flat per-image answer wrapped as SSE",
+			body:       measuredFlatJPEGAnswer,
+			wantEvents: []string{`{"type":"image_generation.completed","created_at":1765238400,"output_format":"jpeg","b64_json":"/9j/4AAQSkZJRgABAQAAAQABAAAtanBlZw=="}`},
 		},
 		{
 			name: "SSE events with a url and the upstream's own fields",
@@ -881,23 +899,23 @@ func TestOpenaiImageStreamsCarryTheImageWithoutTheLink(t *testing.T) {
 				"data: {\"type\":\"image_generation.completed\",\"created_at\":1761480000,\"url\":\"" + imageURL + "\",\"usage\":" + usage + "," + upstreamFields + "}\n\ndata: [DONE]\n\n",
 			wantEvents: []string{
 				`{"type":"image_generation.partial_image","partial_image_index":0,"b64_json":"cGFydGlhbA=="}`,
-				`{"type":"image_generation.completed","created_at":1761480000,"usage":` + usage + `,"b64_json":"` + fetched + `"}`,
+				`{"type":"image_generation.completed","created_at":1761480000,"usage":` + usage + `,"output_format":"png","b64_json":"` + fetched + `"}`,
 			},
 		},
 		{
 			name:       "SSE event nesting the image in a data list",
-			body:       "data: {\"type\":\"image_generation.completed\",\"data\":[{\"url\":\"" + imageURL + "\",\"generation_id\":\"gen_0a1b\"}]," + upstreamFields + "}\n\ndata: [DONE]\n\n",
-			wantEvents: []string{`{"type":"image_generation.completed","b64_json":"` + fetched + `"}`},
+			body:       "data: {\"type\":\"image_generation.completed\",\"data\":[{\"url\":\"" + imageURL + "\",\"generation_id\":\"gen_0a1b\",\"media_type\":\"image/png\"}]," + upstreamFields + "}\n\ndata: [DONE]\n\n",
+			wantEvents: []string{`{"type":"image_generation.completed","output_format":"png","b64_json":"` + fetched + `"}`},
 		},
 		{
-			name:       "setting off keeps the link without the upstream's fields",
-			body:       "data: {\"type\":\"image_generation.completed\",\"url\":\"" + imageURL + "\"," + upstreamFields + "}\n\ndata: [DONE]\n\n",
-			keepLink:   true,
-			wantEvents: []string{`{"type":"image_generation.completed","url":"` + imageURL + `"}`},
+			name:           "url asked still receives the image and not the link",
+			body:           "data: {\"type\":\"image_generation.completed\",\"url\":\"" + imageURL + "\"," + upstreamFields + "}\n\ndata: [DONE]\n\n",
+			responseFormat: "url",
+			wantEvents:     []string{`{"type":"image_generation.completed","output_format":"png","b64_json":"` + fetched + `"}`},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c, recorder, resp, info := newOpenAIChannelImageContext(t, tc.body, constant.ChannelTypeOpenAI, !tc.keepLink, "", true)
+			c, recorder, resp, info := newOpenAIChannelImageContext(t, tc.body, constant.ChannelTypeOpenAI, tc.responseFormat, true)
 
 			_, apiErr := (&Adaptor{}).DoResponse(c, resp, info)
 
@@ -913,11 +931,7 @@ func TestOpenaiImageStreamsCarryTheImageWithoutTheLink(t *testing.T) {
 			for index, want := range tc.wantEvents {
 				assert.JSONEq(t, want, events[index])
 			}
-			leaked := []string{"billing", "request_id", "generation_id", `"id"`, `"data"`}
-			if !tc.keepLink {
-				leaked = append(leaked, server.URL)
-			}
-			for _, field := range leaked {
+			for _, field := range []string{"billing", "request_id", "generation_id", "media_type", `"id"`, `"data"`, `"url"`, server.URL} {
 				assert.NotContains(t, out, field)
 			}
 			assert.Equal(t, 1, strings.Count(out, "event: image_generation.completed"))
@@ -944,6 +958,7 @@ func TestOpenaiImagePerTokenUsageBillsImageOutputAtItsRate(t *testing.T) {
 		{"first measurement", measuredPerTokenAnswer, constant.ChannelTypeOpenAI, 16, 196, 16*4.25 + 196*25.5},
 		{"second measurement", measuredPerTokenDetailedAnswer, constant.ChannelTypeOpenAI, 14, 196, 14*4.25 + 196*25.5},
 		{"first measurement on another channel type, as today", measuredPerTokenAnswer, constant.ChannelTypeCustom, 16, 0, 16 * 4.25},
+		{"2026-12-09 measurement", measuredPerTokenLowAnswer, constant.ChannelTypeOpenAI, 19, 196, 19*4.25 + 196*25.5},
 		{"first measurement streamed", "data: {\"type\":\"image_generation.completed\",\"b64_json\":\"aW1hZ2U=\",\"usage\":" + ojson.Get(measuredPerTokenAnswer, "usage").Raw + "}\n\ndata: [DONE]\n\n", constant.ChannelTypeOpenAI, 16, 196, 16*4.25 + 196*25.5},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -953,7 +968,7 @@ func TestOpenaiImagePerTokenUsageBillsImageOutputAtItsRate(t *testing.T) {
 				constant.StreamingTimeout = 30
 				t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
 			}
-			c, _, resp, info := newOpenAIChannelImageContext(t, tc.body, tc.channelType, false, "b64_json", stream)
+			c, _, resp, info := newOpenAIChannelImageContext(t, tc.body, tc.channelType, "b64_json", stream)
 			result, apiErr := (&Adaptor{}).DoResponse(c, resp, info)
 			require.Nil(t, apiErr)
 			usage := result.(*dto.Usage)

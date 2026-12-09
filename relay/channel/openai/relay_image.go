@@ -57,7 +57,7 @@ func OpenaiImageHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 		service.IOCopyBytesGracefully(c, resp, responseBody)
 		return &usageResp.Usage, nil
 	}
-	rebuilt, rebuildErr := rebuildOpenAIImageResponse(c, responseBody, openaiImageInline(c, info))
+	rebuilt, rebuildErr := rebuildOpenAIImageResponse(c, responseBody)
 	if rebuildErr != nil {
 		return &usageResp.Usage, rebuildErr
 	}
@@ -76,53 +76,32 @@ func OpenaiImageHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 var ErrGeneratedImageUndelivered = errors.New("the upstream generated the image, but the gateway could not fetch it")
 
 // openaiImageAnswerRebuilt reports whether an image answer reaches the client
-// rebuilt from the OpenAI Images fields alone, so that fields and headers the
-// upstream adds of its own never do: answers of OpenAI channels are; answers
-// of every other channel type are forwarded as they came.
+// rebuilt from the OpenAI Images fields alone, with every image as b64_json,
+// so that fields, headers and image links of the upstream's own never do:
+// answers of OpenAI channels are; answers of every other channel type are
+// forwarded as they came.
 func openaiImageAnswerRebuilt(info *relaycommon.RelayInfo) bool {
 	return info.HasChannelMeta() && info.ChannelType == constant.ChannelTypeOpenAI
 }
 
-// openaiImageInline reports whether a rebuilt answer carries its images as
-// b64_json, fetching those the upstream returned only as a url: when the
-// channel turns on image_response_inline, and when the client asked for
-// b64_json. Otherwise an image keeps the form the upstream gave it.
-func openaiImageInline(c *gin.Context, info *relaycommon.RelayInfo) bool {
-	if !info.HasChannelMeta() {
-		return false
-	}
-	if info.ChannelOtherSettings.ImageResponseInline {
-		return true
-	}
-	request, ok := info.Request.(*dto.ImageRequest)
-	if !ok {
-		return false
-	}
-	format := request.ResponseFormat
-	if format == "" && c != nil && c.Request != nil {
-		// Multipart edits keep their fields in the parsed form.
-		format = c.Request.PostForm.Get("response_format")
-	}
-	return strings.EqualFold(strings.TrimSpace(format), "b64_json")
-}
-
 // rebuildOpenAIImageResponse rebuilds an OpenAI Images answer from the OpenAI
 // Images fields alone (created, data, background, output_format, quality,
-// size, usage; per image url, b64_json and revised_prompt), leaving out the
-// fields the upstream adds of its own. Without inline every image keeps the
-// form the upstream gave it. With inline every image is b64_json and the
-// images keep the answer's order: images the upstream returned as a url are
-// fetched in their place, except that an upstream that splits each image into
-// a url entry and a b64_json entry, so that the b64_json entries alone make up
-// the billed count (openaiImageResponseCount), keeps those and its urls are
-// not fetched.
-func rebuildOpenAIImageResponse(c *gin.Context, responseBody []byte, inline bool) ([]byte, *types.NewAPIError) {
+// size, usage; per image revised_prompt and b64_json), leaving out the fields
+// the upstream adds of its own. Every image is b64_json and the images keep
+// the answer's order: images the upstream returned as a url are fetched in
+// their place, except that an upstream that splits each image into a url
+// entry and a b64_json entry, so that the b64_json entries alone make up the
+// billed count (openaiImageResponseCount), keeps those and its urls are not
+// fetched. A client that asked for url receives b64_json too: an image link
+// is the upstream's own. An answer without output_format gets the one its
+// images share (openaiImageFormat), which is where an upstream's per-image
+// media_type ends up.
+func rebuildOpenAIImageResponse(c *gin.Context, responseBody []byte) ([]byte, *types.NewAPIError) {
 	billed := openaiImageResponseCount(responseBody)
 	// The results share memory with responseBody, which stays unchanged
 	// here, so multi-MB b64_json payloads are written without copying.
 	type inlineImage struct {
 		entry ojson.Result
-		url   string
 		b64   string
 	}
 	entries := ojson.GetBytesNoCopy(responseBody, "data").Array()
@@ -132,23 +111,19 @@ func rebuildOpenAIImageResponse(c *gin.Context, responseBody []byte, inline bool
 			b64Images++
 		}
 	}
-	// With inline, url-only entries are the split duplicates of b64_json
-	// entries when those already make up the billed count; otherwise each
-	// is an image of its own and is fetched in its place.
-	skipURLOnly := inline && b64Images >= billed
+	// url-only entries are the split duplicates of b64_json entries when
+	// those already make up the billed count; otherwise each is an image of
+	// its own and is fetched in its place.
+	skipURLOnly := b64Images >= billed
 	var images []inlineImage
 	for _, entry := range entries {
 		image := inlineImage{entry: entry}
-		hasURL := openaiImageDataHasField(entry, "url")
-		if !inline && hasURL {
-			image.url = entry.Get("url").Raw
-		}
 		switch {
 		case openaiImageDataHasField(entry, "b64_json"):
 			image.b64 = entry.Get("b64_json").Raw
-		case !hasURL || skipURLOnly:
+		case !openaiImageDataHasField(entry, "url") || skipURLOnly:
 			continue
-		case inline:
+		default:
 			encoded, err := fetchOpenAIImageBase64(c.Request.Context(), entry.Get("url").String())
 			if err != nil {
 				// The url is the upstream's own link: keep it out of the
@@ -169,36 +144,37 @@ func rebuildOpenAIImageResponse(c *gin.Context, responseBody []byte, inline bool
 	out.WriteString(`{"created":`)
 	out.WriteString(strconv.FormatInt(created, 10))
 	out.WriteString(`,"data":[`)
+	// sharedFormat is the format every image has, or empty.
+	sharedFormat := ""
 	for index, image := range images {
-		if index > 0 {
+		format := openaiImageFormat(image.entry, image.b64)
+		if index == 0 {
+			sharedFormat = format
+		} else {
 			out.WriteByte(',')
-		}
-		fields := 0
-		writeField := func(name string, value string) {
-			if fields > 0 {
-				out.WriteByte(',')
+			if format != sharedFormat {
+				sharedFormat = ""
 			}
-			fields++
-			out.WriteString(`"` + name + `":`)
-			out.WriteString(value)
 		}
 		out.WriteByte('{')
 		if openaiImageDataHasField(image.entry, "revised_prompt") {
-			writeField("revised_prompt", image.entry.Get("revised_prompt").Raw)
-		}
-		if image.url != "" {
-			writeField("url", image.url)
+			out.WriteString(`"revised_prompt":`)
+			out.WriteString(image.entry.Get("revised_prompt").Raw)
+			out.WriteByte(',')
 		}
 		// b64_json goes last, after the small fields.
-		if image.b64 != "" {
-			writeField("b64_json", image.b64)
-		}
+		out.WriteString(`"b64_json":`)
+		out.WriteString(image.b64)
 		out.WriteByte('}')
 	}
 	out.WriteByte(']')
 	for _, field := range []string{"background", "output_format", "quality", "size", "usage"} {
 		value := ojson.GetBytesNoCopy(responseBody, field)
 		if !value.Exists() {
+			if field == "output_format" && sharedFormat != "" {
+				out.WriteString(`,"output_format":`)
+				out.WriteString(strconv.Quote(sharedFormat))
+			}
 			continue
 		}
 		out.WriteString(`,"` + field + `":`)
@@ -206,6 +182,37 @@ func rebuildOpenAIImageResponse(c *gin.Context, responseBody []byte, inline bool
 	}
 	out.WriteByte('}')
 	return out.Bytes(), nil
+}
+
+// openaiImageFormat names the OpenAI output_format (png, jpeg or webp) of one
+// image: by the leading bytes of its b64Raw, the JSON string of its Base64,
+// and otherwise by the media_type an upstream may give the image. It is empty
+// when neither says.
+func openaiImageFormat(image ojson.Result, b64Raw string) string {
+	// 16 Base64 characters decode to the 12 bytes a WebP header needs. A JSON
+	// string may escape "/" as "\/", so the escapes are dropped first.
+	prefix := strings.ReplaceAll(strings.TrimPrefix(b64Raw[:min(len(b64Raw), 40)], `"`), `\`, "")
+	if len(prefix) >= 16 {
+		if head, err := base64.StdEncoding.DecodeString(prefix[:16]); err == nil {
+			switch {
+			case bytes.HasPrefix(head, []byte("\x89PNG\r\n\x1a\n")):
+				return "png"
+			case bytes.HasPrefix(head, []byte{0xFF, 0xD8, 0xFF}):
+				return "jpeg"
+			case len(head) >= 12 && bytes.HasPrefix(head, []byte("RIFF")) && string(head[8:12]) == "WEBP":
+				return "webp"
+			}
+		}
+	}
+	switch strings.ToLower(strings.TrimSpace(image.Get("media_type").String())) {
+	case "image/png":
+		return "png"
+	case "image/jpeg", "image/jpg":
+		return "jpeg"
+	case "image/webp":
+		return "webp"
+	}
+	return ""
 }
 
 // openaiImageFetchTimeout bounds one image download; a client that leaves
@@ -396,7 +403,7 @@ func OpenaiImageStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp 
 	var lastStreamData []byte
 	var completedImages int64
 	var inlineErr *types.NewAPIError
-	rebuildEvents, inline := openaiImageAnswerRebuilt(info), openaiImageInline(c, info)
+	rebuildEvents := openaiImageAnswerRebuilt(info)
 
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 		raw := common.StringToByteSlice(data)
@@ -420,7 +427,7 @@ func OpenaiImageStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp 
 			}
 		}
 		if rebuildEvents {
-			rebuilt, err := rebuildOpenAIImageStreamEvent(c, raw, inline)
+			rebuilt, err := rebuildOpenAIImageStreamEvent(c, raw)
 			if err != nil {
 				inlineErr = err
 				sr.Stop(err)
@@ -468,9 +475,10 @@ var openaiImageStreamEventFields = []string{"type", "created_at", "partial_image
 // rebuildOpenAIImageStreamEvent rebuilds a streamed image event from the
 // OpenAI image stream fields alone, so fields the upstream adds of its own
 // never reach the client. The image is the event's b64_json or url, or the
-// first image of a data list an upstream nests in the event. With inline, an
-// image sent only as a url is fetched into b64_json and no url is kept.
-func rebuildOpenAIImageStreamEvent(c *gin.Context, raw []byte, inline bool) ([]byte, *types.NewAPIError) {
+// first image of a data list an upstream nests in the event; an image sent
+// only as a url is fetched into b64_json and no url is kept. An event without
+// output_format gets its image's (openaiImageFormat).
+func rebuildOpenAIImageStreamEvent(c *gin.Context, raw []byte) ([]byte, *types.NewAPIError) {
 	event := ojson.Parse(string(raw))
 	image := event
 	if !openaiImageDataHasField(event, "b64_json") && !openaiImageDataHasField(event, "url") {
@@ -480,6 +488,18 @@ func rebuildOpenAIImageStreamEvent(c *gin.Context, raw []byte, inline bool) ([]b
 				break
 			}
 		}
+	}
+	b64 := ""
+	switch {
+	case openaiImageDataHasField(image, "b64_json"):
+		b64 = image.Get("b64_json").Raw
+	case openaiImageDataHasField(image, "url"):
+		encoded, err := fetchOpenAIImageBase64(c.Request.Context(), image.Get("url").String())
+		if err != nil {
+			logger.LogError(c, common.LogText("inline image fetch failed: %s", common.MaskSensitiveInfo(err.Error())))
+			return nil, types.NewErrorWithStatusCode(ErrGeneratedImageUndelivered, types.ErrorCodeBadResponse, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+		}
+		b64 = strconv.Quote(encoded)
 	}
 	var out bytes.Buffer
 	out.WriteByte('{')
@@ -494,25 +514,17 @@ func rebuildOpenAIImageStreamEvent(c *gin.Context, raw []byte, inline bool) ([]b
 	for _, field := range openaiImageStreamEventFields {
 		if value := event.Get(field); value.Exists() {
 			write(field, value.Raw)
+		} else if field == "output_format" && b64 != "" {
+			if format := openaiImageFormat(image, b64); format != "" {
+				write(field, strconv.Quote(format))
+			}
 		}
 	}
 	if openaiImageDataHasField(image, "revised_prompt") {
 		write("revised_prompt", image.Get("revised_prompt").Raw)
 	}
-	hasB64 := openaiImageDataHasField(image, "b64_json")
-	if openaiImageDataHasField(image, "url") && !inline {
-		write("url", image.Get("url").Raw)
-	}
-	switch {
-	case hasB64:
-		write("b64_json", image.Get("b64_json").Raw)
-	case inline && openaiImageDataHasField(image, "url"):
-		encoded, err := fetchOpenAIImageBase64(c.Request.Context(), image.Get("url").String())
-		if err != nil {
-			logger.LogError(c, common.LogText("inline image fetch failed: %s", common.MaskSensitiveInfo(err.Error())))
-			return nil, types.NewErrorWithStatusCode(ErrGeneratedImageUndelivered, types.ErrorCodeBadResponse, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
-		}
-		write("b64_json", strconv.Quote(encoded))
+	if b64 != "" {
+		write("b64_json", b64)
 	}
 	out.WriteByte('}')
 	return out.Bytes(), nil
@@ -605,12 +617,17 @@ func openaiImageJSONAsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo,
 	attributeOpenAIImageOutputTokens(info, &usageResp.Usage)
 
 	info.UpdateImageCount(openaiImageResponseCount(responseBody))
+	// A rebuilt answer's events also carry the answer's image settings
+	// (background, output_format, quality, size), as OpenAI's completed
+	// events do.
+	var answerSettings []string
 	if openaiImageAnswerRebuilt(info) {
-		rebuilt, rebuildErr := rebuildOpenAIImageResponse(c, responseBody, openaiImageInline(c, info))
+		rebuilt, rebuildErr := rebuildOpenAIImageResponse(c, responseBody)
 		if rebuildErr != nil {
 			return &usageResp.Usage, rebuildErr
 		}
 		responseBody = rebuilt
+		answerSettings = []string{"background", "output_format", "quality", "size"}
 	}
 
 	helper.SetEventStreamHeaders(c)
@@ -646,6 +663,13 @@ func openaiImageJSONAsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo,
 		payload := ojson.NewDocString(`{"type":"image_generation.completed"}`)
 		if err := payload.Set("created_at", created); err != nil {
 			return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
+		}
+		for _, field := range answerSettings {
+			if value := ojson.GetBytesNoCopy(responseBody, field); value.Exists() {
+				if err := payload.SetRaw(field, value.Raw); err != nil {
+					return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
+				}
+			}
 		}
 		if validUsage {
 			if err := payload.SetRawBytes("usage", usageJSON); err != nil {

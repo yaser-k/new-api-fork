@@ -151,12 +151,6 @@ type ChannelOtherSettings struct {
 	// off, keyed by route (see pluginkit.RelayRouteKey). Only entries that
 	// differ from the route's default are kept.
 	PluginRoutes map[string]bool `json:"plugin_routes,omitempty"`
-	// ImageResponseInline makes an OpenAI channel answer image generations
-	// and edits with the images themselves: the gateway fetches every image
-	// the upstream returns as a url into b64_json, so a client never receives
-	// the upstream's links. OpenAI channels rebuild every image answer from
-	// the OpenAI Images fields whether it is on or not. Off by default.
-	ImageResponseInline bool `json:"image_response_inline,omitempty"`
 }
 
 func (s *ChannelOtherSettings) IsOpenRouterEnterprise() bool {

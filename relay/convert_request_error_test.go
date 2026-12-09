@@ -188,7 +188,7 @@ func TestImageRequestSettlesAnImageTheGatewayCouldNotFetch(t *testing.T) {
 	t.Cleanup(upstream.Close)
 	reservation := &settlingImageReservation{imageReservation: imageReservation{held: 12700, limit: 500000}}
 	c, recorder, info := newImageHelperRequest(t, `{"model":"per-image","prompt":"p","size":"1024x1024"}`, upstream.URL,
-		dto.ChannelOtherSettings{ImageResponseInline: true}, 0.0254, reservation)
+		dto.ChannelOtherSettings{}, 0.0254, reservation)
 
 	apiErr := ImageHelper(c, info)
 
