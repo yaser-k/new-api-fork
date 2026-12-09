@@ -33,9 +33,16 @@ import { visitExpression } from './billing-expression/types'
 import {
   getCardExamplePrice,
   getDynamicPricingSummary,
+  getDynamicPricingTiers,
   hasTaskUsageSchema,
   isUnconfiguredTaskUsageModel,
 } from './dynamic-price'
+import {
+  getSummaryGroupPrice,
+  groupRequestPrice,
+  groupTokenPrice,
+  hasGroupPrices,
+} from './group-prices'
 import { isTokenBasedModel } from './model-helpers'
 import { withBasePricing } from './plugin-pricing'
 import { calculateTokenPrice } from './price'
@@ -91,7 +98,18 @@ export function getModelQuotaType(
 ): Exclude<QuotaTypeOption, 'all'> | undefined {
   const model = withBasePricing(listedModel)
   // Task-usage models retain their own category.
-  if (hasTaskUsageSchema(model)) return QUOTA_TYPES.TASK
+  if (hasTaskUsageSchema(model) || model.task_billing) return QUOTA_TYPES.TASK
+
+  // Expression prices sent per group come as tiers: they price per request
+  // when every tier does.
+  const tiers = hasGroupPrices(model) ? getDynamicPricingTiers(model) : []
+  if (tiers.length > 0) {
+    return tiers.every(
+      (tier) => !('unitPrices' in tier) && tier.billingUnit === 'request'
+    )
+      ? QUOTA_TYPES.REQUEST
+      : QUOTA_TYPES.TOKEN
+  }
 
   if (model.billing_mode === 'tiered_expr' && model.billing_expr) {
     const compiled = compileBillingExpression(model.billing_expr)
@@ -158,7 +176,8 @@ const PRICE_SORTS: Partial<
 
 /**
  * Base USD price shown on the model card: input/output per 1M tokens, request
- * per call (task models use their first usage example). Undefined when the
+ * per call (task models use their first usage example). Prices sent per group
+ * have no base price: the card's group price stands in. Undefined when the
  * model has no price of that kind.
  */
 function getSortPrice(
@@ -178,7 +197,10 @@ function getSortPrice(
         (entry) => entry.field === 'fixedPrice' || entry.field === 'modelPrice'
       )?.value
     }
-    return isTokenBasedModel(model) ? undefined : model.model_price
+    if (isTokenBasedModel(model)) return undefined
+    return hasGroupPrices(model)
+      ? definedPrice(groupRequestPrice(getSummaryGroupPrice(model)))
+      : model.model_price
   }
   if (summary) {
     const field = kind === 'input' ? 'inputPrice' : 'outputPrice'
@@ -189,7 +211,14 @@ function getSortPrice(
   if (!isTokenBasedModel(model) || isUnconfiguredTaskUsageModel(model)) {
     return undefined
   }
+  if (hasGroupPrices(model)) {
+    return definedPrice(groupTokenPrice(getSummaryGroupPrice(model), kind))
+  }
   return calculateTokenPrice(model, kind, 1)
+}
+
+function definedPrice(price: number): number | undefined {
+  return Number.isNaN(price) ? undefined : price
 }
 
 function compareModelNames(a: PricingModel, b: PricingModel): number {

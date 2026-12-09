@@ -58,6 +58,53 @@ export type BillingPluginVariant = {
 /** Group display names by group, then by interface language code. */
 export type GroupLabels = Record<string, Record<string, string>>
 
+/**
+ * Prices in USD before currency and recharge conversion, with the group's
+ * ratio applied: token prices per 1M tokens, per_request per request. A price
+ * the pricing page does not show is absent.
+ */
+export type GroupPriceValues = {
+  input?: number
+  output?: number
+  cache_read?: number
+  cache_write?: number
+  cache_write_1h?: number
+  cache_write_12h?: number
+  image?: number
+  image_cache_read?: number
+  image_output?: number
+  audio_input?: number
+  audio_output?: number
+  per_request?: number
+  /** per_request is charged for each generated image. */
+  per_image?: boolean
+}
+
+/** One tier of an expression price, in expression order. */
+export type GroupPriceTier = GroupPriceValues & {
+  /** The tier's condition; absent on the tier of every other request. */
+  condition?: string
+  conditions?: {
+    var: 'p' | 'c' | 'len'
+    op: '<' | '<=' | '>' | '>='
+    value: number
+  }[]
+  /** The tier applies when each condition evaluates to `matches`. */
+  time_conditions?: { condition: string; matches: boolean }[]
+}
+
+/**
+ * A model's price in one group. The top-level prices head the model card;
+ * `special` marks an expression whose prices cannot be listed, `task_usage`
+ * prices that depend on plugin task usage, which are not listed.
+ */
+export type GroupPrice = GroupPriceValues & {
+  tiers?: GroupPriceTier[]
+  request_rules?: { condition: string; multiplier: number }[]
+  special?: boolean
+  task_usage?: boolean
+}
+
 export type PricingModel = {
   billing_plugin_variants?: BillingPluginVariant[]
   // Requests outside the plugin variants still pay the model-level price.
@@ -71,8 +118,9 @@ export type PricingModel = {
   vendor_icon?: string
   vendor_description?: string
   quota_type: number
-  model_ratio: number
-  completion_ratio: number
+  /** Ratios and expressions reach administrators only; see group_prices. */
+  model_ratio?: number
+  completion_ratio?: number
   model_price?: number
   cache_ratio?: number | null
   create_cache_ratio?: number | null
@@ -88,6 +136,12 @@ export type PricingModel = {
   own_groups?: string[]
   /** Display names of the listed groups; older servers omit them. */
   group_labels?: GroupLabels
+  /** Each listed group's prices, sent instead of ratios below administrator. */
+  group_prices?: Record<string, GroupPrice>
+  /** The group whose prices head the model when no group is chosen. */
+  headline_group?: string
+  /** Filed under task billing, as a plugin usage schema files a model. */
+  task_billing?: boolean
   /** Billing mode (e.g. "tiered_expr") used to flag dynamic pricing */
   billing_mode?: string
   /** Raw expression describing dynamic / tiered billing */
@@ -151,7 +205,8 @@ export type PricingData = {
   message?: string
   data: PricingModel[]
   vendors: PricingVendor[]
-  group_ratio: Record<string, number>
+  /** Sent to administrators only. */
+  group_ratio?: Record<string, number>
   usable_group: Record<string, { desc: string; ratio: number }>
   /** The groups of usable_group the viewer may use; older servers omit it. */
   own_groups?: string[]

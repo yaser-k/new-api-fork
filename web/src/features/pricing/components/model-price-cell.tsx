@@ -30,6 +30,13 @@ import {
   getDynamicPricingSummary,
   isUnconfiguredTaskUsageModel,
 } from '../lib/dynamic-price'
+import {
+  getSummaryGroupPrice,
+  groupPriceTimeCondition,
+  groupRequestPrice,
+  groupTokenPrice,
+  hasGroupPrices,
+} from '../lib/group-prices'
 import { isTokenBasedModel } from '../lib/model-helpers'
 import { withBasePricing } from '../lib/plugin-pricing'
 import { formatPrice, formatRequestPrice } from '../lib/price'
@@ -57,7 +64,9 @@ export function ModelPriceCell(props: {
   const options = props.options ?? {}
   const tokenUnit = options.tokenUnit ?? DEFAULT_TOKEN_UNIT
   const tokenUnitLabel = tokenUnit === 'K' ? '1K' : '1M'
-  const billingTime = useBillingTime(model.billing_expr)
+  const billingTime = useBillingTime(
+    model.billing_expr ?? groupPriceTimeCondition(model)
+  )
   const dynamic = useMemo(
     () =>
       getDynamicPricingSummary(model, {
@@ -71,6 +80,7 @@ export function ModelPriceCell(props: {
           model,
           options.selectedGroup
         ),
+        group: options.selectedGroup,
       }),
     // Currency is read indirectly by the price formatter.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -111,7 +121,7 @@ export function ModelPriceCell(props: {
                 .join(' · ')}
             </span>
           )}
-          {props.showExpression !== false && (
+          {props.showExpression !== false && dynamic.rawExpression && (
             <code className='text-muted-foreground mt-1 line-clamp-2 block text-xs break-all whitespace-normal'>
               {dynamic.rawExpression}
             </code>
@@ -144,11 +154,15 @@ export function ModelPriceCell(props: {
         }
       })
     if (metrics.length === 0) {
+      let label = t('Dynamic Pricing')
+      if (dynamic.hasUnconfiguredProviders) {
+        label = t('Not configured')
+      } else if (dynamic.isTaskUsage && hasGroupPrices(model)) {
+        label = t('Usage-based billing')
+      }
       return (
         <span className='text-muted-foreground text-sm'>
-          {dynamic.hasUnconfiguredProviders
-            ? t('Not configured')
-            : t('Dynamic Pricing')}
+          {label}
           {providerCaption && (
             <span className='block text-xs'>
               {[providerCaption, unconfiguredCaption]
@@ -178,7 +192,14 @@ export function ModelPriceCell(props: {
       )
     }
     const tokenBased = isTokenBasedModel(model)
-    if (!Number.isFinite(tokenBased ? model.model_ratio : model.model_price)) {
+    let unitPrice = tokenBased ? model.model_ratio : model.model_price
+    if (hasGroupPrices(model)) {
+      const price = getSummaryGroupPrice(model, options.selectedGroup)
+      unitPrice = tokenBased
+        ? groupTokenPrice(price, 'input')
+        : groupRequestPrice(price)
+    }
+    if (!Number.isFinite(unitPrice)) {
       return (
         <span className='text-muted-foreground text-sm'>
           {t('Unset price')}
