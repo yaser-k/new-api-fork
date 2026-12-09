@@ -263,6 +263,81 @@ func TestImageRequestSettlesAnImageTheGatewayCouldNotFetch(t *testing.T) {
 	assert.Equal(t, common.QuotaFromFloat(0.0254*common.QuotaPerUnit), *reservation.settled)
 }
 
+// TestImageRequestSettlesTokensAndImagesFromOneAnswer settles the answers of
+// 2026-12-09 by billing expressions: a model priced per token and per image
+// at once bills both from one answer, and a per-token model with rates per
+// size tier bills the rates of the size the request names. The client
+// receives the images without the upstream's billing record.
+func TestImageRequestSettlesTokensAndImagesFromOneAnswer(t *testing.T) {
+	database := setupRelayChannelDB(t)
+	require.NoError(t, database.AutoMigrate(&model.User{}, &model.Token{}, &model.Log{}))
+	previousLogDB, previousRedis := model.LOG_DB, common.RedisEnabled
+	model.LOG_DB, common.RedisEnabled = database, false
+	t.Cleanup(func() { model.LOG_DB, common.RedisEnabled = previousLogDB, previousRedis })
+	service.InitHttpClient()
+	saved := map[string]string{}
+	require.NoError(t, config.GlobalConfig.SaveToDB(func(key, value string) error {
+		saved[key] = value
+		return nil
+	}))
+	t.Cleanup(func() { require.NoError(t, config.GlobalConfig.LoadFromDB(saved)) })
+	// Token prices are $/1M; $0.01 per image is image_count * 10000.
+	const mixed = `tier("base", p * 5 + img_o * 40 + image_count * 10000)`
+	const perTier = `lower(param("size") ?? "") == "2k" ? tier("2k", p * 5 + img_o * 80) : lower(param("size") ?? "") == "4k" ? tier("4k", p * 5 + img_o * 160) : tier("1k", p * 5 + img_o * 40)`
+	modes, expressions := map[string]string{"mixed-image": "tiered_expr", "tier-tokens": "tiered_expr"}, map[string]string{"mixed-image": mixed, "tier-tokens": perTier}
+	modesJSON, err := common.Marshal(modes)
+	require.NoError(t, err)
+	expressionsJSON, err := common.Marshal(expressions)
+	require.NoError(t, err)
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		"billing_setting.billing_mode": string(modesJSON),
+		"billing_setting.billing_expr": string(expressionsJSON),
+	}))
+	// The per-token answer measured on 2026-12-09, and the same with two images.
+	const oneImage = `{"created":1765238400,"background":"opaque","data":[{"b64_json":"iVBORw0KGgoAAAANSUhEUgAABAAAAAQALXBuZw=="}],"output_format":"png","quality":"low","safety_identifier":null,"size":"1024x1024","usage":{"input_tokens":19,"input_tokens_details":{"image_tokens":0,"text_tokens":19},"output_tokens":196,"output_tokens_details":{"image_tokens":196,"text_tokens":0},"total_tokens":215},"request_id":"8091a2b3-c4d5-4e6f-a071-8c9d0e1f2a3b","billing":{"status":"settled","currency":"USD"}}`
+	twoImages := strings.Replace(oneImage, `[{"b64_json":"iVBORw0KGgoAAAANSUhEUgAABAAAAAQALXBuZw=="}]`, `[{"b64_json":"iVBORw0KGgoAAAANSUhEUgAABAAAAAQALXBuZw=="},{"b64_json":"iVBORw0KGgoAAAANSUhEUgAABAAAAAQALXBuZw=="}]`, 1)
+
+	for _, tc := range []struct {
+		name, body, answer string
+		wantCost           float64
+		wantTier           string
+	}{
+		{name: "mixed: tokens and one image", body: `{"model":"mixed-image","prompt":"p","quality":"low"}`, answer: oneImage, wantCost: 19*5 + 196*40 + 10000, wantTier: "base"},
+		{name: "mixed: tokens and two images", body: `{"model":"mixed-image","prompt":"p","quality":"low","n":2}`, answer: twoImages, wantCost: 19*5 + 196*40 + 2*10000, wantTier: "base"},
+		{name: "per tier: 2K", body: `{"model":"tier-tokens","prompt":"p","size":"2K"}`, answer: oneImage, wantCost: 19*5 + 196*80, wantTier: "2k"},
+		{name: "per tier: 1k", body: `{"model":"tier-tokens","prompt":"p","size":"1k"}`, answer: oneImage, wantCost: 19*5 + 196*40, wantTier: "1k"},
+		{name: "per tier: the default size pays the default tier", body: `{"model":"tier-tokens","prompt":"p"}`, answer: oneImage, wantCost: 19*5 + 196*40, wantTier: "1k"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, tc.answer)
+			}))
+			t.Cleanup(upstream.Close)
+			reservation := &settlingImageReservation{imageReservation: imageReservation{limit: 500000}}
+			c, recorder, info := newImageHelperRequest(t, tc.body, upstream.URL, dto.ChannelOtherSettings{}, 0, reservation)
+			request := info.Request.(*dto.ImageRequest)
+			priceData, err := helper.ModelPriceHelper(c, info, 0, request.GetTokenCountMeta())
+			require.NoError(t, err)
+			info.PriceData = priceData
+			require.NoError(t, reservation.Reserve(priceData.QuotaToPreConsume))
+
+			apiErr := ImageHelper(c, info)
+
+			require.Nil(t, apiErr)
+			require.NotNil(t, reservation.settled)
+			assert.Equal(t, billingexpr.QuotaRound(tc.wantCost/1e6*common.QuotaPerUnit), *reservation.settled)
+			_, trace, err := billingexpr.RunExprWithRequest(expressions[request.Model], service.BuildTieredTokenParams(&dto.Usage{
+				PromptTokens: 19, CompletionTokens: 196, CompletionTokenDetails: dto.OutputTokenDetails{ImageTokens: 196},
+			}, false, billingexpr.UsedVars(expressions[request.Model])), billingexpr.RequestInput{Body: []byte(tc.body), ImageCount: info.BillingImageCount})
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantTier, trace.MatchedTier)
+			assert.NotContains(t, recorder.Body.String(), "billing")
+			assert.NotContains(t, recorder.Body.String(), "request_id")
+		})
+	}
+}
+
 func TestImageRequestReservesFinalQuantityBeforeUpstream(t *testing.T) {
 	service.InitHttpClient()
 	previous := common.GetDiskCacheConfig()
