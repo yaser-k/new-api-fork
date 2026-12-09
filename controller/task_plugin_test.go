@@ -2287,3 +2287,58 @@ func TestUploadTaskPluginAppliesMarketplaceKeyRulesAndCountsCommunityInstalls(t 
 	assert.Equal(t, map[string]string{"key": "alice_foo", "version": "1.0.0", "gateway": gateway, "path": "/api/v1/community/installs"}, count)
 	assert.Regexp(t, `^[0-9a-f]{64}$`, gateway)
 }
+
+func putTaskPluginModelsOption(t *testing.T, value string) (bool, string) {
+	t.Helper()
+	body, err := common.Marshal(map[string]string{"key": setting.TaskPluginModelsKey, "value": value})
+	require.NoError(t, err)
+	recorder := httptest.NewRecorder()
+	context, _ := gin.CreateTestContext(recorder)
+	context.Request = httptest.NewRequest(http.MethodPut, "/api/option/", bytes.NewReader(body))
+	UpdateOption(context)
+	var payload struct {
+		Success bool   `json:"success"`
+		Message string `json:"message"`
+	}
+	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &payload))
+	return payload.Success, payload.Message
+}
+
+func TestTaskPluginModelsOptionAddsModelsToATaskPlugin(t *testing.T) {
+	setupTaskPluginFactoryDisableTest(t)
+	common.OptionMap[setting.TaskPluginModelsKey] = "{}"
+	t.Cleanup(func() { jsplugin.DefaultRegistry.SetAddedModels(nil) })
+	kling, ok := jsplugin.DefaultRegistry.Get("kling")
+	require.True(t, ok)
+	require.NotEmpty(t, kling.Meta.Models)
+
+	for value, message := range map[string]string{
+		`["added-video-model"]`: "object from plugin key",
+		`{"openai-sync-video":["` + strings.ToUpper(kling.Meta.Models[0]) + `"]}`: "is declared by plugin kling",
+		`{"openai-sync-video":["added-video-model"],"kling":["Added-Video-Model"]}`: "is also added to plugin",
+		`{"openai-sync-video":["added-video-model","ADDED-video-model"]}`:           "is listed twice",
+		`{"openai-sync-video":[" "]}`:                                               "a model name is empty",
+	} {
+		success, got := putTaskPluginModelsOption(t, value)
+		assert.False(t, success, value)
+		assert.Contains(t, got, message, value)
+	}
+	_, ok = jsplugin.DefaultRegistry.Generation().GetByModel("added-video-model")
+	assert.False(t, ok, "a refused value adds nothing")
+
+	// A value the option API accepts is stored and published as any option is.
+	value := `{"openai-sync-video":["added-video-model"]}`
+	require.NoError(t, validateTaskPluginModels(value))
+	require.NoError(t, model.UpdateOption(setting.TaskPluginModelsKey, value))
+	generation := jsplugin.DefaultRegistry.Generation()
+	owner, ok := generation.GetByModel("added-video-model")
+	require.True(t, ok)
+	assert.Equal(t, "openai-sync-video", owner.Meta.Key)
+	assert.Contains(t, generation.Models(owner), "added-video-model")
+	_, ok = generation.LookupEndpoint(http.MethodPost, "/v1/videos", "added-video-model")
+	assert.True(t, ok, "the added model is served on the plugin's host protocols")
+
+	require.NoError(t, model.UpdateOption(setting.TaskPluginModelsKey, `{}`))
+	_, ok = jsplugin.DefaultRegistry.Generation().GetByModel("added-video-model")
+	assert.False(t, ok)
+}

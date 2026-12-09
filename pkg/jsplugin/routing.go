@@ -126,6 +126,10 @@ type RoutingGeneration struct {
 	// switched off included.
 	factoryKeys map[string]struct{}
 	skipped     []SkippedRoute
+	// addedModels are the task models an administrator added to each plugin
+	// (TaskPluginModels), by plugin key, as far as this generation admitted
+	// them.
+	addedModels map[string][]string
 }
 
 func (g *RoutingGeneration) Get(key string) (*LoadedPlugin, bool) {
@@ -134,6 +138,29 @@ func (g *RoutingGeneration) Get(key string) (*LoadedPlugin, bool) {
 	}
 	plugin, ok := g.byKey[key]
 	return plugin, ok
+}
+
+// Models returns the task models plugin serves in this generation: those it
+// declares, then those an administrator added to it. Code that asks which
+// models a plugin serves reads them here, not from Meta.Models.
+func (g *RoutingGeneration) Models(plugin *LoadedPlugin) []string {
+	if plugin == nil {
+		return nil
+	}
+	models := slices.Clone(plugin.Meta.Models)
+	if g == nil {
+		return models
+	}
+	return append(models, g.addedModels[plugin.Meta.Key]...)
+}
+
+// AddedModels returns the models an administrator added to the plugin of key
+// that this generation admitted.
+func (g *RoutingGeneration) AddedModels(key string) []string {
+	if g == nil {
+		return nil
+	}
+	return slices.Clone(g.addedModels[key])
 }
 
 // PluginsByChannelType returns the plugins declaring a built-in channel type
@@ -381,7 +408,7 @@ func (g *RoutingGeneration) RebuildWithPlugins(plugins []*LoadedPlugin) (*Routin
 		}
 		byKey[plugin.Meta.Key] = plugin
 	}
-	rebuilt, err := buildRoutingGeneration(byKey, nil, g.Number)
+	rebuilt, err := buildRoutingGeneration(byKey, nil, g.Number, g.addedModels)
 	if err != nil {
 		return nil, err
 	}
@@ -414,9 +441,9 @@ func cloneStringSet(source map[string]struct{}) map[string]struct{} {
 	return clone
 }
 
-func buildRoutingGeneration(factory, override map[string]*LoadedPlugin, number uint64) (*RoutingGeneration, error) {
+func buildRoutingGeneration(factory, override map[string]*LoadedPlugin, number uint64, added map[string][]string) (*RoutingGeneration, error) {
 	effective := effectivePlugins(factory, override)
-	return buildRoutingGenerationFromPlugins(effective, number)
+	return buildRoutingGenerationFromPlugins(effective, number, added)
 }
 
 func buildRoutingGenerationAdmitting(
@@ -424,6 +451,7 @@ func buildRoutingGenerationAdmitting(
 	number uint64,
 	current *RoutingGeneration,
 	retainCurrent map[string]struct{},
+	added map[string][]string,
 ) (*RoutingGeneration, map[string]string, error) {
 	candidates := effectivePlugins(factory, override)
 	accepted := make(map[string]*LoadedPlugin, len(candidates))
@@ -433,7 +461,7 @@ func buildRoutingGenerationAdmitting(
 			currentByKey[plugin.Meta.Key] = plugin
 		}
 	}
-	generation, err := buildRoutingGenerationFromPlugins(accepted, number)
+	generation, err := buildRoutingGenerationFromPlugins(accepted, number, added)
 	if err != nil {
 		return nil, nil, fmt.Errorf("initialize routing generation: %w", err)
 	}
@@ -463,7 +491,7 @@ func buildRoutingGenerationAdmitting(
 	for _, key := range orderedKeys {
 		candidate := candidates[key]
 		accepted[key] = candidate
-		trial, trialErr := buildRoutingGenerationFromPlugins(accepted, number)
+		trial, trialErr := buildRoutingGenerationFromPlugins(accepted, number, added)
 		if trialErr == nil {
 			generation = trial
 			continue
@@ -481,7 +509,7 @@ func buildRoutingGenerationAdmitting(
 			continue
 		}
 		accepted[key] = incumbent
-		fallback, fallbackErr := buildRoutingGenerationFromPlugins(accepted, number)
+		fallback, fallbackErr := buildRoutingGenerationFromPlugins(accepted, number, added)
 		if fallbackErr == nil {
 			generation = fallback
 			continue
@@ -499,7 +527,7 @@ func effectivePlugins(factory, override map[string]*LoadedPlugin) map[string]*Lo
 	return effective
 }
 
-func buildRoutingGenerationFromPlugins(effective map[string]*LoadedPlugin, number uint64) (*RoutingGeneration, error) {
+func buildRoutingGenerationFromPlugins(effective map[string]*LoadedPlugin, number uint64, added map[string][]string) (*RoutingGeneration, error) {
 	keys := make([]string, 0, len(effective))
 	for key := range effective {
 		keys = append(keys, key)
@@ -591,7 +619,51 @@ func buildRoutingGenerationFromPlugins(effective map[string]*LoadedPlugin, numbe
 			}
 		}
 	}
+	generation.admitAddedModels(keys, effective, added)
 	return generation, nil
+}
+
+// admitAddedModels serves the models an administrator added to each task
+// plugin as if the plugin declared them, after every declared model: an added
+// model whose name, in any letter case, another plugin declares or an earlier
+// plugin added is left out, so an added model never takes a declared one's
+// place or fails the generation. Host protocols bind added models where the
+// plugin's claim lists no models of its own.
+func (g *RoutingGeneration) admitAddedModels(keys []string, effective map[string]*LoadedPlugin, added map[string][]string) {
+	for _, key := range keys {
+		plugin := effective[key]
+		if !plugin.Meta.HasTaskPart() {
+			continue
+		}
+		for _, model := range added[key] {
+			folded := ASCIIFold(model)
+			if _, taken := g.canonicalModelByFold[folded]; taken {
+				continue
+			}
+			g.modelPlugins[model] = append(g.modelPlugins[model], plugin)
+			g.byModel[model] = plugin
+			g.canonicalModelByFold[folded] = model
+			if g.addedModels == nil {
+				g.addedModels = make(map[string][]string)
+			}
+			g.addedModels[key] = append(g.addedModels[key], model)
+			for _, claim := range plugin.Meta.Protocols {
+				if len(claim.Models) > 0 {
+					continue
+				}
+				definition, _ := HostProtocol(claim.Name)
+				for _, operation := range definition.Operations {
+					if operation.ModelField == "" {
+						continue
+					}
+					for _, method := range operation.Methods {
+						indexKey := endpointIndexKey(method, operation.Path, model)
+						g.protocolIndex[indexKey] = append(g.protocolIndex[indexKey], ProtocolBinding{Plugin: plugin, Protocol: claim.Name, Operation: operation, Model: model})
+					}
+				}
+			}
+		}
+	}
 }
 
 // PreflightRoutingConflict reports whether admitting candidate into the
@@ -612,7 +684,8 @@ func PreflightRoutingConflict(current *RoutingGeneration, candidate *LoadedPlugi
 		number = current.Number
 	}
 	effective[candidate.Meta.Key] = candidate
-	_, err := buildRoutingGenerationFromPlugins(effective, number)
+	// Added models give way to declared ones and never conflict.
+	_, err := buildRoutingGenerationFromPlugins(effective, number, nil)
 	return err
 }
 
