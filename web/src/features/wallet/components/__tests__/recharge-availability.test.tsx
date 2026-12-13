@@ -78,10 +78,12 @@ function renderCard(info: TopupInfo) {
   )
 }
 
-it('describes the card as a redemption code top-up while online top-up is off', () => {
+it('describes the card as a top-up by redemption code or through support while online top-up is off', () => {
   renderCard(topupInfo())
 
-  expect(screen.getByText('Top up with a redemption code')).toBeVisible()
+  expect(
+    screen.getByText('Top up with a redemption code or through support')
+  ).toBeVisible()
   expect(
     screen.queryByText('Choose an amount and payment method')
   ).not.toBeInTheDocument()
@@ -93,7 +95,7 @@ it('keeps the amount and payment description while online top-up is on', () => {
 
   expect(screen.getByText('Choose an amount and payment method')).toBeVisible()
   expect(
-    screen.queryByText('Top up with a redemption code')
+    screen.queryByText('Top up with a redemption code or through support')
   ).not.toBeInTheDocument()
 })
 
@@ -101,7 +103,7 @@ it('does not offer redemption codes in the description when they are disabled to
   renderCard(topupInfo({ enable_redemption: false }))
 
   expect(
-    screen.queryByText('Top up with a redemption code')
+    screen.queryByText('Top up with a redemption code or through support')
   ).not.toBeInTheDocument()
 })
 
