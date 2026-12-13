@@ -1,12 +1,14 @@
 package helper
 
 import (
+	"bytes"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -792,6 +794,62 @@ func TestInputPreConsumeMultiplierLegacyAndRequestPrices(t *testing.T) {
 	}
 }
 
+func TestTieredReservationPricesTheSelectedChannel(t *testing.T) {
+	previous := config.GlobalConfig.ExportAllConfigs()
+	previousMultiplier := operation_setting.GetQuotaSetting().PreConsumeMultiplier
+	t.Cleanup(func() {
+		operation_setting.GetQuotaSetting().PreConsumeMultiplier = previousMultiplier
+		require.NoError(t, config.GlobalConfig.LoadFromDB(previous))
+	})
+	operation_setting.GetQuotaSetting().PreConsumeMultiplier = 1
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		"billing_setting.billing_mode":    `{"channel-route-model":"tiered_expr","channel-image-model":"tiered_expr"}`,
+		"billing_setting.billing_expr":    `{"channel-route-model":"channel() == 3 ? tier(\"route_b\", p * 0.72 + c * 2.64) : tier(\"base\", p * 0.6 + c * 2.2)","channel-image-model":"channel() == 3 ? tier(\"route_b\", p * 6) * image_count : tier(\"base\", p * 3) * image_count"}`,
+		"group_ratio_setting.group_ratio": `{"default":1}`,
+	}))
+	newContext := func(channelID int) *gin.Context {
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		if channelID != 0 {
+			common.SetContextKey(ctx, constant.ContextKeyChannelId, channelID)
+		}
+		return ctx
+	}
+
+	for _, tc := range []struct {
+		name    string
+		channel int
+		quota   int
+		tier    string
+	}{
+		// 1000 estimated input tokens: route_b 720, base 600 per 1M.
+		{"first attempt on the priced channel", 3, 360, "route_b"},
+		{"first attempt on another channel", 5, 300, "base"},
+		{"no channel selected", 0, 300, "base"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info := &relaycommon.RelayInfo{OriginModelName: "channel-route-model", UserGroup: "default", UsingGroup: "default", BillingRequestInput: &billingexpr.RequestInput{}}
+			price, err := ModelPriceHelper(newContext(tc.channel), info, 1000, &types.TokenCountMeta{})
+			require.NoError(t, err)
+			assert.Equal(t, tc.quota, price.QuotaToPreConsume)
+			assert.Equal(t, tc.tier, info.TieredBillingSnapshot.EstimatedTier)
+		})
+	}
+
+	// An image retry reserves again on the channel of the new attempt.
+	info := &relaycommon.RelayInfo{OriginModelName: "channel-image-model", UserGroup: "default", UsingGroup: "default", BillingRequestInput: &billingexpr.RequestInput{}}
+	price, err := ModelPriceHelper(newContext(5), info, 100, &types.TokenCountMeta{})
+	require.NoError(t, err)
+	require.Equal(t, 150, price.QuotaToPreConsume)
+	reservation := &priceTestReservation{held: price.QuotaToPreConsume}
+	info.Billing = reservation
+	retry := newContext(3)
+	info.InitChannelMeta(retry)
+	require.Nil(t, service.PrepareImageBillingForRequest(retry, info, 2))
+	assert.Equal(t, 600, reservation.held)
+	assert.Equal(t, "route_b", info.TieredBillingSnapshot.EstimatedTier)
+}
+
 // priceTestReservation observes the reservation requested before image submission.
 type priceTestReservation struct{ held int }
 
@@ -802,3 +860,137 @@ func (s *priceTestReservation) GetPreConsumedQuota() int { return s.held }
 func (s *priceTestReservation) Reserve(quota int) error  { s.held = max(s.held, quota); return nil }
 
 func (s *priceTestReservation) ReserveBeforeSubmit(quota int) error { return s.Reserve(quota) }
+
+func TestModelPriceHelperTieredRunErrorOfPublicPriceModelNamesNoExpression(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	saved := map[string]string{}
+	require.NoError(t, config.GlobalConfig.SaveToDB(func(key, value string) error {
+		saved[key] = value
+		return nil
+	}))
+	t.Cleanup(func() { require.NoError(t, config.GlobalConfig.LoadFromDB(saved)) })
+	// Route b multiplies tokens by a request field, which fails on text.
+	const expression = `param("route") == "b" ? tier("route_b", p * param("x")) : tier("base", p * 3)`
+	expressions, err := common.Marshal(map[string]string{"routed-model": expression, "plain-model": expression})
+	require.NoError(t, err)
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		"billing_setting.billing_mode":   `{"routed-model":"tiered_expr","plain-model":"tiered_expr"}`,
+		"billing_setting.billing_expr":   string(expressions),
+		billing_setting.PublicExprOption: `{"routed-model":"tier(\"public\", p * 6)"}`,
+	}))
+	var serverLog bytes.Buffer
+	common.LogWriterMu.Lock()
+	previousWriter := gin.DefaultErrorWriter
+	gin.DefaultErrorWriter = &serverLog
+	common.LogWriterMu.Unlock()
+	t.Cleanup(func() {
+		common.LogWriterMu.Lock()
+		gin.DefaultErrorWriter = previousWriter
+		common.LogWriterMu.Unlock()
+	})
+	price := func(modelName, body string) (*relaycommon.RelayInfo, int, error) {
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		ctx.Set("group", "default")
+		info := &relaycommon.RelayInfo{
+			OriginModelName:     modelName,
+			UserGroup:           "default",
+			UsingGroup:          "default",
+			BillingRequestInput: &billingexpr.RequestInput{Body: []byte(body)},
+		}
+		priceData, err := ModelPriceHelper(ctx, info, 1000, &types.TokenCountMeta{})
+		return info, priceData.QuotaToPreConsume, err
+	}
+
+	for _, tc := range []struct {
+		model    string
+		internal bool
+	}{{"routed-model", true}, {"plain-model", false}} {
+		t.Run(tc.model, func(t *testing.T) {
+			serverLog.Reset()
+			info, quota, err := price(tc.model, `{"route":"a"}`)
+			require.NoError(t, err)
+			assert.Equal(t, 1500, quota, "the reservation is the billing expression's")
+			assert.Equal(t, expression, info.TieredBillingSnapshot.ExprString)
+
+			_, _, err = price(tc.model, `{"route":"b","x":"text"}`)
+			require.Error(t, err)
+			if tc.internal {
+				assert.Equal(t, "model routed-model tiered expr run failed", err.Error())
+				assert.Contains(t, serverLog.String(), `p * param("x")`, "the server log keeps the full message")
+				return
+			}
+			assert.Contains(t, err.Error(), `model plain-model tiered expr run failed: expr run error:`)
+			assert.Contains(t, err.Error(), `p * param("x")`)
+		})
+	}
+}
+
+func TestImageReservationRunErrorOfPublicPriceModelNamesNoExpression(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	saved := map[string]string{}
+	require.NoError(t, config.GlobalConfig.SaveToDB(func(key, value string) error {
+		saved[key] = value
+		return nil
+	}))
+	t.Cleanup(func() { require.NoError(t, config.GlobalConfig.LoadFromDB(saved)) })
+	previousMultiplier := operation_setting.GetQuotaSetting().PreConsumeMultiplier
+	operation_setting.GetQuotaSetting().PreConsumeMultiplier = 1
+	t.Cleanup(func() { operation_setting.GetQuotaSetting().PreConsumeMultiplier = previousMultiplier })
+	// More than two images multiply tokens by a request field, which fails on text.
+	const expression = `image_count > 2 ? tier("many", p * param("x")) : tier("few", p * 3) * image_count`
+	expressions, err := common.Marshal(map[string]string{"routed-image": expression, "plain-image": expression})
+	require.NoError(t, err)
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		"billing_setting.billing_mode":    `{"routed-image":"tiered_expr","plain-image":"tiered_expr"}`,
+		"billing_setting.billing_expr":    string(expressions),
+		billing_setting.PublicExprOption:  `{"routed-image":"tier(\"public\", p * 9) * image_count"}`,
+		"group_ratio_setting.group_ratio": `{"default":1}`,
+	}))
+	var serverLog bytes.Buffer
+	common.LogWriterMu.Lock()
+	previousWriter := gin.DefaultErrorWriter
+	gin.DefaultErrorWriter = &serverLog
+	common.LogWriterMu.Unlock()
+	t.Cleanup(func() {
+		common.LogWriterMu.Lock()
+		gin.DefaultErrorWriter = previousWriter
+		common.LogWriterMu.Unlock()
+	})
+	body := []byte(`{"x":"text"}`)
+	three := 3
+	_, _, engineErr := billingexpr.RunExprWithRequest(expression, billingexpr.TokenParams{P: 1000, Len: 1000}, billingexpr.RequestInput{Body: body, ImageCount: &three})
+	require.Error(t, engineErr)
+
+	for _, tc := range []struct {
+		model    string
+		internal bool
+	}{{"routed-image", true}, {"plain-image", false}} {
+		t.Run(tc.model, func(t *testing.T) {
+			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", nil)
+			ctx.Set("group", "default")
+			info := &relaycommon.RelayInfo{OriginModelName: tc.model, UserGroup: "default", UsingGroup: "default", BillingRequestInput: &billingexpr.RequestInput{Body: body}}
+			price, err := ModelPriceHelper(ctx, info, 1000, &types.TokenCountMeta{})
+			require.NoError(t, err)
+			assert.Equal(t, 1500, price.QuotaToPreConsume)
+			reservation := &priceTestReservation{held: price.QuotaToPreConsume}
+			info.Billing = reservation
+			require.Nil(t, service.PrepareImageBillingForRequest(ctx, info, 2))
+			assert.Equal(t, 3000, reservation.held, "two images reserve the billing expression's price")
+
+			serverLog.Reset()
+			apiErr := service.PrepareImageBillingForRequest(ctx, info, 3)
+			require.NotNil(t, apiErr)
+			assert.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
+			assert.Equal(t, types.ErrorCodeModelPriceError, apiErr.GetErrorCode())
+			assert.Equal(t, 3000, reservation.held, "a failed evaluation reserves nothing more")
+			if tc.internal {
+				assert.Equal(t, "model routed-image tiered expr run failed", apiErr.Error())
+				assert.Contains(t, serverLog.String(), `p * param("x")`, "the server log keeps the full message")
+				return
+			}
+			assert.Equal(t, engineErr.Error(), apiErr.Error(), "the client's message is the engine's, byte for byte")
+		})
+	}
+}
