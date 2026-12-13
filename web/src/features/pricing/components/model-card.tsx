@@ -40,6 +40,7 @@ import { parseTags } from '../lib/filters'
 import { pricingGroupLabel } from '../lib/group-labels'
 import {
   getSummaryGroupPrice,
+  groupImagePriceRange,
   groupPriceTimeCondition,
   groupRequestPrice,
   groupTokenPrice,
@@ -48,7 +49,11 @@ import {
 } from '../lib/group-prices'
 import { isTokenBasedModel } from '../lib/model-helpers'
 import { withBasePricing } from '../lib/plugin-pricing'
-import { formatPrice, formatRequestPrice } from '../lib/price'
+import {
+  formatListedGroupPrice,
+  formatPrice,
+  formatRequestPrice,
+} from '../lib/price'
 import { taskPriceLabel, taskUsageUnitLabel } from '../lib/task-price-display'
 import type { PricingModel, PriceType, TokenUnit } from '../types'
 import { ModelBillingModeBadge } from './model-billing-mode-badge'
@@ -295,6 +300,17 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
       </div>
     ))
   } else {
+    const groupPrice = hasGroupPrices(model)
+      ? getSummaryGroupPrice(model, props.selectedGroup)
+      : undefined
+    const imagePriceRange = groupImagePriceRange(groupPrice)
+    const formatImagePrice = (price: number) =>
+      formatListedGroupPrice(
+        price,
+        showRechargePrice,
+        priceRate,
+        usdExchangeRate
+      )
     priceSummary = (
       <div className='col-span-full flex min-w-0 flex-col gap-1'>
         <span className='font-mono text-sm font-semibold tabular-nums'>
@@ -307,9 +323,20 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
           )}
           <span className='text-muted-foreground text-xs font-normal'>
             {' '}
-            / {t('request')}
+            / {groupPrice?.per_image ? t('image') : t('request')}
           </span>
         </span>
+        {imagePriceRange && (
+          <span className='text-muted-foreground text-xs'>
+            {t('Prices by image option')}:{' '}
+            <span className='font-mono tabular-nums'>
+              {formatImagePrice(imagePriceRange.min)}
+              {imagePriceRange.max > imagePriceRange.min &&
+                ` – ${formatImagePrice(imagePriceRange.max)}`}
+            </span>{' '}
+            / {t('image')}
+          </span>
+        )}
       </div>
     )
   }

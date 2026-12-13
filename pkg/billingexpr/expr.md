@@ -39,6 +39,7 @@ Powered by [expr-lang/expr](https://github.com/expr-lang/expr). Expressions are 
 | `img` | 图片输入 token 数 |
 | `img_cr` | 图片缓存读取 token 数；只有表达式显式引用且上游提供有效缓存模态明细时才单独拆分 |
 | `ai` | 音频输入 token 数 |
+| `vid_sec` | 上游报告的输入视频秒数（`Usage.InputVideoSeconds`）；单位是秒，不是 token（见下方说明） |
 
 **输出侧变量：**
 
@@ -47,6 +48,16 @@ Powered by [expr-lang/expr](https://github.com/expr-lang/expr). Expressions are 
 | `c` | 输出 token 数。**自动排除**表达式中单独计价的子类别（见下方说明） |
 | `img_o` | 图片输出 token 数 |
 | `ao` | 音频输出 token 数 |
+
+#### 输入视频秒数 `vid_sec`
+
+`vid_sec` 是上游按秒计费的输入视频时长（例如 Bedrock TwelveLabs Pegasus 的 `inputVideoSecond`），
+任何设置 `Usage.InputVideoSeconds` 的适配器都按同一方式计价。它不是 token：不会从 `p` 或 `c` 中扣除，
+也不改变 `len`。与其他变量一样，系数是**每 100 万单位的价格**（token 表达式的结果除以 1,000,000），
+因此每秒 USD 0.00049 写作 `vid_sec * 490`。数值不取整，需要按整秒计费时写 `ceil(vid_sec)`；
+负数、NaN 或无穷读作 0。秒数只在上游回包中出现，预扣阶段为 0，结算时按实际秒数计费。
+不引用 `vid_sec` 的表达式、倍率计费和按次计费不受影响。表达式引用 `vid_sec` 时，
+消费日志的 `billing_tokens` 记录本次计费的秒数（键 `vid_sec`）。
 
 #### `p` 和 `c` 的自动排除机制
 
@@ -171,6 +182,7 @@ OpenAI 已于 2026-05-12 下线 DALL·E 2/3；其校验、默认值和倍率保�
 | `fixed` | `fixed(amount) → float64` | A USD price per request, used only as the complete price in `tier(name, fixed(amount))` |
 | `param` | `param(path) → any` | Reads a JSON path from the request body (uses ojson, gjson path syntax) |
 | `header` | `header(key) → string` | Reads a request header value |
+| `channel` | `channel() → int` | Id of the channel serving the request; 0 when no channel is known |
 | `has` | `has(source, substr) → bool` | Substring check |
 | `hour` | `hour(tz) → int` | Current hour in timezone (0-23) |
 | `minute` | `minute(tz) → int` | Current minute (0-59) |
@@ -204,7 +216,37 @@ tier("base", p * 2 + c * 8 + img * 2.5)
 
 # Multimodal with audio
 tier("base", p * 0.43 + c * 3.06 + img * 0.78 + ai * 3.81 + ao * 15.11)
+
+# Video input billed per second ($0.00049/s is vid_sec * 490) plus output tokens;
+# p is left unpriced by not naming it
+tier("base", c * 7.5 + vid_sec * 490)
 ```
+
+### Channel Pricing
+
+`channel()` lets channels that cost differently price one model differently,
+as a branch or as a request rule (the rule is written in its stored form):
+
+```
+# A branch per channel
+channel() == 3
+  ? tier("route_b", p * 0.72 + c * 2.64)
+  : tier("base", p * 0.6 + c * 2.2)
+
+# A request rule per channel
+(tier("base", p * 0.6 + c * 2.2)) * (channel() == 3 ? 1.2 : 1)
+```
+
+Pre-consume prices the channel selected for the attempt it reserves for: a
+request's reservation is made once, before the retry loop, on the first
+attempt's channel, while an image request priced by `image_count` and every
+task attempt reserve again on their own attempt's channel.
+Settlement prices the channel of the attempt that produced the answer, and
+nothing frozen with the request keeps a channel, so a retry onto another
+channel is charged, and logged with, that channel's tier and request rules.
+`channel()` reads 0 where no channel serves the request: saving and smoke
+tests, price previews and the console's simulator. Tasks settle on the
+channel stored with the task.
 
 ### Fixed Request Prices
 
@@ -258,7 +300,7 @@ At compile time, the engine instruments ternary factors with this exact shape:
 <request-probe condition> ? <numeric literal> : 1
 ```
 
-The condition must reference at least one request probe (`param`, `header`, `hour`, `minute`, `weekday`, `month`, or `day`). Both branches must be numeric literals and the fallback must equal `1`. Other conditionals, including `(condition ? 2 : 1.5)`, are evaluated normally but are not traced. Integer-only factors use an integer-preserving trace callback, so instrumentation does not change expressions that require an integer operand (for example, `%`). The internal trace callback names are reserved and cannot be used in stored expressions.
+The condition must reference at least one request probe (`param`, `header`, `channel`, `hour`, `minute`, `weekday`, `month`, or `day`). Both branches must be numeric literals and the fallback must equal `1`. Other conditionals, including `(condition ? 2 : 1.5)`, are evaluated normally but are not traced. Integer-only factors use an integer-preserving trace callback, so instrumentation does not change expressions that require an integer operand (for example, `%`). The internal trace callback names are reserved and cannot be used in stored expressions.
 
 The compiled cache stores the canonical condition and multiplier for every instrumented node. Each run starts with the full detected rule list marked as unmatched; callbacks mark rules that actually evaluate true. Rules skipped by normal expression short-circuiting remain unmatched. This keeps the expression's numeric result unchanged and avoids reparsing it on each request.
 
@@ -492,10 +534,35 @@ request can be charged.
   its `billing_expr` map. A model without a public expression is returned
   exactly as before, to everyone, and the pricing page renders a public
   expression as it renders any expression.
-- **Billing ignores it.** Pre-consume, settlement, the billing snapshot and the
-  consume log (`expr_b64`, `matched_tier`, `request_rules`) use the billing
-  expression only, so a user's own consume logs still show the billing
-  expression of the requests that user made.
+- **Billing ignores it.** Pre-consume, settlement and the billing snapshot use
+  the billing expression only, and the consume log stores it (`expr_b64`,
+  `matched_tier`, `request_rules`) as it does for any other model.
+- **Consume logs.** A consume or task row of a model with a public expression
+  is internal. It is written with `expr_internal: true` beside `expr_b64`, so it
+  stays internal after the public expression is removed, and a row is also
+  internal while its model has a public expression, which covers rows written
+  before the mark. A task of a model without expression billing of its own
+  counts the public expression of the model it maps to. A caller who is not an
+  administrator receives an internal row without `expr_b64`, `request_rules`
+  and `matched_tier` (a tier's label is chosen with the expression and can name
+  an internal condition) from their own log list (`GET /api/log/self`), their
+  log export (`GET /api/log/self/export`) and the log list read with an API key
+  (`GET /api/log/token`), which sets no role; the quota and every other field
+  stay, the stored row keeps all three, and the console shows the billing mode,
+  the charge and the billed image count, without a tier and without the formula
+  breakdown. The public expression is never put in a log row: it did not
+  produce the charge.
+  Administrators receive every row as before, and rows of models without a
+  public expression are returned byte for byte, to everyone.
+- **Evaluation errors.** An expression that fails before the request is sent
+  upstream (when a request's reservation is first priced, when an image
+  request reserves again for its final image count, or when a task is
+  submitted) is reported to the client as `model_price_error`, and the
+  engine's message quotes the expression. For a model with a public expression,
+  and for a task whose model has no expression billing of its own and maps to
+  such a model, the client receives `model <name> tiered expr run failed`; the
+  full message goes to the server log. A failure at settlement keeps the
+  reservation and never reaches the client.
 - **Validation at save.** A public expression must compile and pass the checks
   the model's billing expression would (smoke tests, task usage keys), must not
   call a request probe (the functions listed under Request Rule Tracing), and

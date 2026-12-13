@@ -81,7 +81,12 @@ import {
 } from '../lib/dynamic-price'
 import { parseTags } from '../lib/filters'
 import { pricingGroupLabel } from '../lib/group-labels'
-import { getSummaryGroupPrice, hasGroupPrices } from '../lib/group-prices'
+import {
+  getSummaryGroupPrice,
+  groupTaskUsageSchema,
+  hasGroupPrices,
+  hasGroupTaskTiers,
+} from '../lib/group-prices'
 import { getAvailableGroups, isTokenBasedModel } from '../lib/model-helpers'
 import {
   withBasePricing,
@@ -109,6 +114,7 @@ import type {
   TokenUnit,
 } from '../types'
 import { DynamicPricingBreakdown } from './dynamic-pricing-breakdown'
+import { GroupImagePrices } from './group-image-prices'
 import { ModelBillingModeBadge } from './model-billing-mode-badge'
 import { ModelDetailsApi } from './model-details-api'
 import { ModelDetailsPerformance } from './model-details-performance'
@@ -1138,6 +1144,11 @@ function ProviderGroupPricingSection(
   const tokenUnitLabel = props.tokenUnit === 'K' ? '1K' : '1M'
   const groupPriced = hasGroupPrices(props.model)
   const summaryGroupPrice = getSummaryGroupPrice(props.model)
+  // Task tiers sent per group carry their labels instead of the schema.
+  const groupTaskTiers = hasGroupTaskTiers(summaryGroupPrice)
+  const usageSchema = groupTaskTiers
+    ? groupTaskUsageSchema(summaryGroupPrice)
+    : props.model.billing_usage_schema
 
   const extraPriceTypes = useMemo(() => {
     const types: { label: string; type: PriceType }[] = []
@@ -1186,11 +1197,12 @@ function ProviderGroupPricingSection(
 
   const thClass = cn(
     'text-muted-foreground py-2 text-xs font-medium whitespace-normal break-words',
-    !props.model.billing_usage_schema && 'tracking-wider uppercase'
+    !usageSchema && 'tracking-wider uppercase'
   )
 
-  // Task usage prices are not sent per group: only a per-call price is.
-  if (summaryGroupPrice?.task_usage && isTokenBased) {
+  // Task usage prices the server cannot list are not sent per group: only a
+  // per-call price is.
+  if (summaryGroupPrice?.task_usage && !groupTaskTiers && isTokenBased) {
     return (
       <section>
         {!props.hideTitle && (
@@ -1204,13 +1216,14 @@ function ProviderGroupPricingSection(
     )
   }
 
-  if (isDynamicPricingModel(props.model) && !summaryGroupPrice?.task_usage) {
-    const dynamicTiers = props.model.billing_usage_schema
-      ? getTaskPricingDisplayTiers(
-          props.model.billing_expr,
-          props.model.billing_usage_schema
-        )
-      : getDynamicPricingTiers(props.model)
+  if (
+    isDynamicPricingModel(props.model) &&
+    (!summaryGroupPrice?.task_usage || groupTaskTiers)
+  ) {
+    const dynamicTiers =
+      usageSchema && !groupPriced
+        ? getTaskPricingDisplayTiers(props.model.billing_expr, usageSchema)
+        : getDynamicPricingTiers(props.model)
     const hasRequestPrice = dynamicTiers.some(
       (tier) => !('unitPrices' in tier) && tier.billingUnit === 'request'
     )
@@ -1230,7 +1243,7 @@ function ProviderGroupPricingSection(
               {t(
                 pricingDisplayFallbackKey(
                   props.model.billing_expr || '',
-                  props.model.billing_usage_schema
+                  usageSchema
                 )
               )}
             </p>
@@ -1256,7 +1269,7 @@ function ProviderGroupPricingSection(
         'unitPrices' in tier
           ? taskTierConditions(
               tier as ParsedTaskTier,
-              props.model.billing_usage_schema,
+              usageSchema,
               i18n.language,
               t
             )
@@ -1278,7 +1291,7 @@ function ProviderGroupPricingSection(
       priceRate: props.priceRate,
       usdExchangeRate: props.usdExchangeRate,
       groupRatioMultiplier: 1,
-      usageSchema: props.model.billing_usage_schema,
+      usageSchema,
     })
     const formattedPricesByGroup = new Map(
       availableGroups.map((group) => {
@@ -1290,7 +1303,7 @@ function ProviderGroupPricingSection(
           usdExchangeRate: props.usdExchangeRate,
           // Prices sent per group carry the group's ratio already.
           groupRatioMultiplier: groupPriced ? 1 : props.groupRatio[group] || 1,
-          usageSchema: props.model.billing_usage_schema,
+          usageSchema,
         }
         return [
           group,
@@ -1350,7 +1363,7 @@ function ProviderGroupPricingSection(
                       : [
                           {
                             id: 'tier',
-                            header: props.model.billing_usage_schema
+                            header: usageSchema
                               ? t('Applicable conditions')
                               : t('Tier'),
                             className: thClass,
@@ -1555,7 +1568,9 @@ function ProviderGroupPricingSection(
             : [
                 {
                   id: 'price',
-                  header: t('Price'),
+                  header: summaryGroupPrice?.per_image
+                    ? t('Price per image')
+                    : t('Price'),
                   className: `${thClass} text-end`,
                   cellClassName: 'py-2.5 text-end font-mono',
                   cell: renderFixedGroupPrice,
@@ -1563,6 +1578,16 @@ function ProviderGroupPricingSection(
               ]),
         ]}
       />
+      {!isTokenBased && (
+        <GroupImagePrices
+          model={props.model}
+          groups={availableGroups}
+          headerClassName={thClass}
+          showRechargePrice={showRechargePrice}
+          priceRate={props.priceRate}
+          usdExchangeRate={props.usdExchangeRate}
+        />
+      )}
       <div className='-mx-4 sm:mx-0'>
         {isTokenBased && (
           <p className='text-muted-foreground/40 mt-1.5 px-4 text-[10px] sm:px-0'>
@@ -1612,9 +1637,14 @@ export function ModelDetailsContent(props: ModelDetailsContentProps) {
     ? getSummaryGroupPrice(baseModel)
     : undefined
   const isDynamic = summaryGroupPrice
-    ? isDynamicPricingModel(baseModel) && !summaryGroupPrice.task_usage
+    ? isDynamicPricingModel(baseModel) &&
+      (!summaryGroupPrice.task_usage || hasGroupTaskTiers(summaryGroupPrice))
     : baseModel.billing_mode === 'tiered_expr' &&
       Boolean(baseModel.billing_expr)
+  // Task tiers sent per group carry their labels instead of the schema.
+  const breakdownUsageSchema = hasGroupTaskTiers(summaryGroupPrice)
+    ? groupTaskUsageSchema(summaryGroupPrice)
+    : baseModel.billing_usage_schema
 
   const simpleTaskPricing = hasSimpleTaskPricing(baseModel)
   const taskTiers = getTaskPricingDisplayTiers(
@@ -1667,7 +1697,7 @@ export function ModelDetailsContent(props: ModelDetailsContentProps) {
                 modelName={baseModel.model_name}
                 billingExpr={baseModel.billing_expr}
                 groupPrice={summaryGroupPrice}
-                usageSchema={baseModel.billing_usage_schema}
+                usageSchema={breakdownUsageSchema}
                 taskPriceOptions={{
                   showRechargePrice,
                   priceRate: props.priceRate,

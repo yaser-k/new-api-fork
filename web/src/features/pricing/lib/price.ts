@@ -258,6 +258,22 @@ export function formatFixedPrice(
 }
 
 /**
+ * Format a price the server lists for a group in USD, its group ratio already
+ * applied, such as a keyed price per image.
+ */
+export function formatListedGroupPrice(
+  priceInUSD: number,
+  showWithRecharge = false,
+  priceRate = 1,
+  usdExchangeRate = 1
+): string {
+  return formatBillingCurrencyFromUSD(
+    applyRechargeRate(priceInUSD, showWithRecharge, priceRate, usdExchangeRate),
+    { digitsLarge: 4, digitsSmall: 4, abbreviate: false }
+  )
+}
+
+/**
  * Format fixed price for pay-per-request models (minimum price from all groups)
  */
 export function formatRequestPrice(
