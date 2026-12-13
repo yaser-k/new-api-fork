@@ -102,7 +102,7 @@ func TestToClaudeErrorAnswersAnAnthropicErrorType(t *testing.T) {
 		{
 			name: "error new-api builds itself, 500",
 			err:  NewOpenAIError(errors.New("dial tcp: connection refused"), ErrorCodeDoRequestFailed, http.StatusInternalServerError),
-			want: ClaudeError{Type: "api_error", Message: "dial tcp: connection refused"},
+			want: ClaudeError{Type: "api_error", Message: "Network connection failed or server not responding"},
 		},
 		{
 			name: "Claude-shaped error passes as it is",
