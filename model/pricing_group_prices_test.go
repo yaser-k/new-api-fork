@@ -23,7 +23,7 @@ func TestGroupPricingRatiosAndHeadline(t *testing.T) {
 	cacheRatio := 0.5
 	shared := []Pricing{{ModelName: "ratio-model", ModelRatio: 1, CompletionRatio: 3, CacheRatio: &cacheRatio,
 		EnableGroup: []string{"partner", "standard", "all", "internal"}}}
-	rows := GroupPricingFor(shared, map[string]float64{"standard": 1, "partner": 0.5, "internal": 0.25}, []string{"standard", "partner"}, time.Now())
+	rows := GroupPricingFor(shared, map[string]float64{"standard": 1, "partner": 0.5, "internal": 0.25}, []string{"standard", "partner"}, "", time.Now())
 	require.Len(t, rows, 1)
 	assert.JSONEq(t, `{
 		"partner":{"input":1,"output":3,"cache_read":0.5},
@@ -45,7 +45,7 @@ func TestGroupPricingRatiosAndHeadline(t *testing.T) {
 		{"no group has a ratio", []string{"standard", "partner"}, nil, map[string]float64{}, "standard"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			row := GroupPricingFor([]Pricing{{ModelName: "m", ModelRatio: 1, EnableGroup: tc.groups}}, tc.groupRatio, tc.own, time.Now())[0]
+			row := GroupPricingFor([]Pricing{{ModelName: "m", ModelRatio: 1, EnableGroup: tc.groups}}, tc.groupRatio, tc.own, "", time.Now())[0]
 			assert.Equal(t, tc.want, row.HeadlineGroup)
 		})
 	}
@@ -118,7 +118,7 @@ func TestGroupPricingExpressionHeadlines(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.row.ModelName = "m"
 			tc.row.EnableGroup = []string{"standard"}
-			rows := GroupPricingFor([]Pricing{tc.row}, map[string]float64{"standard": 2}, []string{"standard"}, night)
+			rows := GroupPricingFor([]Pricing{tc.row}, map[string]float64{"standard": 2}, []string{"standard"}, "", night)
 			require.Len(t, rows, 1)
 			assert.JSONEq(t, tc.want, groupPricesJSON(t, rows[0]))
 		})

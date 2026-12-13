@@ -96,6 +96,17 @@ func GetPricing(c *gin.Context) {
 		}
 	}
 
+	// The group the viewer's requests are made in unless another is picked: a
+	// visitor's is the one a new account is created in. Named only when it is
+	// listed, so a hidden group's name stays hidden.
+	viewerGroup := userGroup
+	if viewerGroup == "" {
+		viewerGroup = model.NewUserGroup
+	}
+	if _, ok := usableGroup[viewerGroup]; !ok {
+		viewerGroup = ""
+	}
+
 	// Labels only for the listed groups, so a hidden group's name stays hidden.
 	groupLabels := make(map[string]map[string]string)
 	for group, labels := range operation_setting.GetPricingGroupLabels() {
@@ -110,6 +121,7 @@ func GetPricing(c *gin.Context) {
 		"vendors":            model.GetVendors(),
 		"usable_group":       usableGroup,
 		"own_groups":         ownGroups,
+		"viewer_group":       viewerGroup,
 		"group_labels":       groupLabels,
 		"supported_endpoint": model.GetSupportedEndpointMap(),
 		"auto_groups":        service.GetUserAutoGroup(userGroup),
@@ -121,7 +133,7 @@ func GetPricing(c *gin.Context) {
 	} else {
 		// Everyone else gets each listed group's prices, computed for this
 		// viewer: never the ratios, price levels or expressions behind them.
-		response["data"] = model.GroupPricingFor(pricing, groupRatio, ownGroups, time.Now())
+		response["data"] = model.GroupPricingFor(pricing, groupRatio, ownGroups, viewerGroup, time.Now())
 	}
 	if retiredModels := pricingRetiredModels(retirements); len(retiredModels) > 0 {
 		response["retired_models"] = retiredModels

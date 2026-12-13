@@ -69,7 +69,9 @@ func TestPricingVisibleGroups(t *testing.T) {
 // The pricing page lists more groups than the viewer may use when every group
 // is shown, so the response also names the viewer's own groups for the card
 // headline, and a hidden group is listed only to viewers who may use it. Group
-// labels follow the listed groups, so a hidden group's label stays hidden too.
+// labels follow the listed groups, so a hidden group's label stays hidden too,
+// and the viewer's group is named only when it is listed: the group a new
+// account is created in is not listed to visitors here.
 func TestPricingGroupsForViewer(t *testing.T) {
 	db := setupModelListControllerTestDB(t)
 	originalGroups := setting.UserUsableGroups2JSONString()
@@ -99,6 +101,7 @@ func TestPricingGroupsForViewer(t *testing.T) {
 		name       string
 		userGroup  string
 		wantOwn    []string
+		wantViewer string
 		wantListed []string
 		wantModels []string
 		wantLabels []string
@@ -114,6 +117,7 @@ func TestPricingGroupsForViewer(t *testing.T) {
 			name:       "signed-in user of another group",
 			userGroup:  "partner",
 			wantOwn:    []string{"partner", "standard"},
+			wantViewer: "partner",
 			wantListed: []string{"partner", "standard"},
 			wantModels: []string{"partner-model", "standard-model"},
 			wantLabels: []string{"partner", "standard"},
@@ -122,6 +126,7 @@ func TestPricingGroupsForViewer(t *testing.T) {
 			name:       "signed-in user of a hidden group",
 			userGroup:  "internal",
 			wantOwn:    []string{"internal", "standard"},
+			wantViewer: "internal",
 			wantListed: []string{"internal", "partner", "standard"},
 			wantModels: []string{"internal-model", "partner-model", "standard-model"},
 			wantLabels: []string{"internal", "partner", "standard"},
@@ -143,10 +148,12 @@ func TestPricingGroupsForViewer(t *testing.T) {
 				Data        []model.Pricing              `json:"data"`
 				UsableGroup map[string]string            `json:"usable_group"`
 				OwnGroups   []string                     `json:"own_groups"`
+				ViewerGroup string                       `json:"viewer_group"`
 				GroupLabels map[string]map[string]string `json:"group_labels"`
 			}
 			require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
 			assert.Equal(t, tt.wantOwn, response.OwnGroups)
+			assert.Equal(t, tt.wantViewer, response.ViewerGroup)
 			assert.ElementsMatch(t, tt.wantListed, slices.Collect(maps.Keys(response.UsableGroup)))
 			assert.ElementsMatch(t, tt.wantLabels, slices.Collect(maps.Keys(response.GroupLabels)))
 			assert.Equal(t, map[string]string{"en": "Partner", "fr": "Partenaire"}, response.GroupLabels["partner"])
@@ -155,6 +162,97 @@ func TestPricingGroupsForViewer(t *testing.T) {
 				models = append(models, item.ModelName)
 			}
 			assert.ElementsMatch(t, tt.wantModels, models)
+		})
+	}
+}
+
+// With no group chosen, a model card heads with the price of the viewer's own
+// user group when the model is enabled in it, even when another group the
+// viewer may use is cheaper: a signed-in viewer's group, or for a visitor the
+// group a new account is created in. A model not enabled in that group keeps
+// the lowest ratio among the viewer's usable groups it has, then among all of
+// its groups. The response names that group as viewer_group.
+func TestPricingHeadsWithViewerGroup(t *testing.T) {
+	db := setupModelListControllerTestDB(t)
+	originalGroups := setting.UserUsableGroups2JSONString()
+	originalRatios := ratio_setting.GroupRatio2JSONString()
+	originalGroupRatios := ratio_setting.GroupGroupRatio2JSONString()
+	originalGeneral := *operation_setting.GetGeneralSetting()
+	t.Cleanup(func() {
+		require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(originalGroups))
+		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(originalRatios))
+		require.NoError(t, ratio_setting.UpdateGroupGroupRatioByJSONString(originalGroupRatios))
+		*operation_setting.GetGeneralSetting() = originalGeneral
+		model.InvalidatePricingCache()
+	})
+	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Default","partner":"Partner"}`))
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":2,"partner":1,"internal":0.5,"standard":3}`))
+	// A partner user pays less in default than in its own group.
+	require.NoError(t, ratio_setting.UpdateGroupGroupRatioByJSONString(`{"partner":{"default":0.5}}`))
+	require.NoError(t, config.UpdateConfigFromMap(config.GlobalConfig.Get("general_setting"), map[string]string{
+		"pricing_show_all_groups": "true",
+	}))
+	require.NoError(t, db.Create(&[]model.Ability{
+		{Model: "both-groups-model", Group: "default", ChannelId: 1, Enabled: true},
+		{Model: "both-groups-model", Group: "partner", ChannelId: 1, Enabled: true},
+		{Model: "partner-model", Group: "partner", ChannelId: 1, Enabled: true},
+		{Model: "other-groups-model", Group: "standard", ChannelId: 1, Enabled: true},
+		{Model: "other-groups-model", Group: "internal", ChannelId: 1, Enabled: true},
+	}).Error)
+	model.InvalidatePricingCache()
+
+	// The group a new account is created in.
+	account := model.User{Username: "new-account"}
+	require.NoError(t, db.Create(&account).Error)
+	require.NoError(t, db.First(&account, account.Id).Error)
+	require.Equal(t, "default", account.Group)
+
+	tests := []struct {
+		name          string
+		userGroup     string
+		wantViewer    string
+		wantHeadlines map[string]string
+	}{
+		{
+			name:       "visitor",
+			wantViewer: account.Group,
+			wantHeadlines: map[string]string{
+				"both-groups-model":  "default",
+				"partner-model":      "partner",
+				"other-groups-model": "internal",
+			},
+		},
+		{
+			name:       "signed-in user of partner",
+			userGroup:  "partner",
+			wantViewer: "partner",
+			wantHeadlines: map[string]string{
+				"both-groups-model":  "partner",
+				"partner-model":      "partner",
+				"other-groups-model": "internal",
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			role := 0
+			if tt.userGroup != "" {
+				role = common.RoleCommonUser
+			}
+			var response struct {
+				ViewerGroup string `json:"viewer_group"`
+				Data        []struct {
+					ModelName     string `json:"model_name"`
+					HeadlineGroup string `json:"headline_group"`
+				} `json:"data"`
+			}
+			require.NoError(t, common.Unmarshal(servePricingAs(t, tt.userGroup, role), &response))
+			assert.Equal(t, tt.wantViewer, response.ViewerGroup)
+			headlines := make(map[string]string, len(response.Data))
+			for _, row := range response.Data {
+				headlines[row.ModelName] = row.HeadlineGroup
+			}
+			assert.Equal(t, tt.wantHeadlines, headlines)
 		})
 	}
 }

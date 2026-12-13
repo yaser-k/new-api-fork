@@ -74,6 +74,11 @@ func resolveUserSortOptions(sortOptions []UserSortOptions) UserSortOptions {
 	return sortOptions[0]
 }
 
+// NewUserGroup is the group a new account is created in: the default of the
+// users.group column on User.Group, which no code path overrides. Keep the two
+// in step.
+const NewUserGroup = "default"
+
 // User if you add sensitive fields, don't forget to clean them in setupLogin function.
 // Otherwise, the sensitive information will be saved on local storage in plain text!
 type User struct {
