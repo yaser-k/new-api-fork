@@ -27,6 +27,7 @@ import {
 } from '@tanstack/react-router'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import i18next from 'i18next'
 import { toast } from 'sonner'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
@@ -148,6 +149,31 @@ it('a refused first OAuth sign-in shows the refusal and returns to the sign-in p
     'Registration requires a phone number. Register with a phone number first, then link GitHub in account settings'
   )
 })
+
+it.each(['fa', 'zhTW'])(
+  'with the %s interface, the OAuth sign-in callback sends that language for the mail it may cause',
+  async (language) => {
+    await i18next.changeLanguage(language)
+    try {
+      mockApi({}, phoneRefusal('GitHub'))
+      await renderAt('/oauth/github?code=oauth-code&state=oauth-state')
+
+      expect(await screen.findByText('Sign-in page')).toBeInTheDocument()
+      expect(api.get).toHaveBeenCalledWith(
+        '/api/oauth/github',
+        expect.objectContaining({
+          params: expect.objectContaining({
+            code: 'oauth-code',
+            state: 'oauth-state',
+            language,
+          }),
+        })
+      )
+    } finally {
+      await i18next.changeLanguage('en')
+    }
+  }
+)
 
 it('a refused first WeChat sign-in from the code dialog shows the refusal', async () => {
   const user = userEvent.setup()

@@ -129,7 +129,7 @@ it('with an invitation token, the form shows the invited email locked, asks no c
   expect(get).toHaveBeenCalledWith('/api/invitation/check', {
     params: { token },
   })
-  expect(screen.queryByPlaceholderText('Verification code')).toBeNull()
+  expect(screen.queryByPlaceholderText('Email verification code')).toBeNull()
   expect(screen.queryByRole('button', { name: 'Send code' })).toBeNull()
 
   await fillAccount(user)
@@ -151,18 +151,18 @@ it('without an invitation token, the sign-up form asks for the email code as bef
   const { get, post } = mockApi()
   await renderSignUp('/sign-up')
 
+  expect(await screen.findByLabelText('Email')).not.toHaveAttribute('readonly')
   expect(
-    await screen.findByLabelText('Email (required for verification)')
-  ).not.toHaveAttribute('readonly')
-  expect(screen.getByPlaceholderText('Verification code')).toBeInTheDocument()
+    screen.getByPlaceholderText('Email verification code')
+  ).toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'Send code' })).toBeInTheDocument()
 
   await fillAccount(user)
+  await user.type(screen.getByLabelText('Email'), 'person@example.com')
   await user.type(
-    screen.getByLabelText('Email (required for verification)'),
-    'person@example.com'
+    screen.getByPlaceholderText('Email verification code'),
+    '123456'
   )
-  await user.type(screen.getByPlaceholderText('Verification code'), '123456')
   await user.click(screen.getByRole('button', { name: 'Create account' }))
 
   await waitFor(() => expect(post).toHaveBeenCalledTimes(1))
@@ -202,7 +202,7 @@ it('with the phone number required, the invited sign-up asks for it and posts it
   )
   await fillAccount(user)
   await user.click(screen.getByRole('button', { name: 'Create account' }))
-  const phone = screen.getByLabelText('Phone number')
+  const phone = screen.getByLabelText('Mobile number')
   await waitFor(() => expect(phone).toHaveAttribute('aria-invalid', 'true'))
   expect(post).not.toHaveBeenCalled()
 
