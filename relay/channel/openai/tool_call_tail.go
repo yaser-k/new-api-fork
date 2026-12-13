@@ -44,6 +44,23 @@ func stripToolCallTextTail(text string, tails []string) (stripped string, ok boo
 	return trimmed, true
 }
 
+// replaceJSONText sets the JSON string at path in body to text, when the
+// value found there is the string old. Otherwise the text cannot be
+// rewritten: ok is false and body is returned as it came. The check catches
+// a body whose path leads to a value other than the one decoded, such as the
+// first of two duplicate keys.
+func replaceJSONText(body []byte, path, old, text string) (edited []byte, ok bool) {
+	current := ojson.GetBytes(body, path)
+	if current.Type != ojson.String || current.String() != old {
+		return body, false
+	}
+	edited, err := ojson.SetBytes(body, path, text)
+	if err != nil {
+		return body, false
+	}
+	return edited, true
+}
+
 // toolCallTailRun describes text made of whole copies of one literal, with
 // only white space between and after them, then possibly the start of
 // another copy.
@@ -127,7 +144,7 @@ func (f *toolCallTailFilter) Frames(data string) []string {
 				continue
 			}
 			delete(f.held, choice.Index)
-			if _, whole := f.heldRun(held); toolCall && whole {
+			if _, whole := heldToolCallTailRun(f.tails, held); toolCall && whole {
 				continue
 			}
 			release := toolCallTailRelease{Index: choice.Index}
@@ -137,7 +154,7 @@ func (f *toolCallTailFilter) Frames(data string) []string {
 		}
 
 		combined := held + text
-		hold, whole := f.heldRun(combined)
+		hold, whole := heldToolCallTailRun(f.tails, combined)
 		emit := combined[:len(combined)-len(hold)]
 		if closes {
 			if !toolCall || !whole {
@@ -202,14 +219,14 @@ func (f *toolCallTailFilter) releaseFrame(model string, releases []toolCallTailR
 	return frame
 }
 
-// heldRun returns the end of text to hold back: its longest end that is a run
-// of one literal within the bounds. whole reports that the run ends with a
-// whole copy, possibly followed by white space. A run past the bounds is not
-// held, and neither is any part of it.
-func (f *toolCallTailFilter) heldRun(text string) (held string, whole bool) {
+// heldToolCallTailRun returns the end of text to hold back: its longest end
+// that is a run of one of the literals within the bounds. whole reports that
+// the run ends with a whole copy, possibly followed by white space. A run
+// past the bounds is not held, and neither is any part of it.
+func heldToolCallTailRun(tails []string, text string) (held string, whole bool) {
 	for pos := range len(text) {
 		over := false
-		for _, tail := range f.tails {
+		for _, tail := range tails {
 			if text[pos] != tail[0] {
 				continue
 			}
