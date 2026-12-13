@@ -320,40 +320,7 @@ func recordClaudeServerToolUse(info *relaycommon.RelayInfo, serverToolUse *dto.C
 }
 
 func HandleStreamFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo) {
-	// A stream that ended before message_start and before any output reached
-	// no billable upstream work, so its usage stays zero and nothing is billed.
-	outputProduced := claudeInfo.ResponseText.Len() > 0 || claudeInfo.ToolUseCount > 0
-	upstreamEventReceived := claudeInfo.MessageStarted || outputProduced
-	// Claude input_tokens excludes cache reads and writes, so a fully cached
-	// prompt reports zero input; prompt figures the upstream reported, cache
-	// included, are billed as reported, and the prompt is uncounted only when
-	// the total with cache is zero as well. Zero output is uncounted only when
-	// text or tool_use blocks were streamed, so a refusal before any output
-	// keeps its zeros.
-	missingInputUsage := buildOpenAIStyleUsageFromClaudeUsage(claudeInfo.Usage).PromptTokens == 0
-	missingOutputUsage := claudeInfo.Usage.CompletionTokens == 0 && outputProduced
-	if upstreamEventReceived && (missingInputUsage || missingOutputUsage || !claudeInfo.Done) {
-		if common.DebugEnabled {
-			common.SysLog(common.LogText("claude response usage is not complete, maybe upstream error"))
-		}
-		// 只补缺失字段，不整份覆盖——保留 message_start 已拿到的 cache 字段
-		fallback := service.ResponseText2Usage(c, claudeInfo.ResponseText.String(), info.UpstreamModelName, info.GetEstimatePromptTokens())
-		// Each tool_use block costs about 40 output tokens beyond its name and JSON
-		// input (measured on Claude Haiku 4.5 and Sonnet 5 agent turns).
-		fallback.CompletionTokens += claudeInfo.ToolUseCount * 40
-		if missingOutputUsage ||
-			(!claudeInfo.Done && fallback.CompletionTokens > claudeInfo.Usage.CompletionTokens) {
-			claudeInfo.Usage.CompletionTokens = fallback.CompletionTokens
-		}
-		if missingInputUsage {
-			claudeInfo.Usage.PromptTokens = fallback.PromptTokens
-		}
-		claudeInfo.Usage.TotalTokens = claudeInfo.Usage.PromptTokens + claudeInfo.Usage.CompletionTokens
-	}
-	if claudeInfo.Usage != nil {
-		claudeInfo.Usage.UsageSemantic = "anthropic"
-	}
-	relayconvert.FinalizeClaudeStreamBillingUsage(claudeInfo)
+	completeClaudeStreamUsage(c, info, claudeInfo)
 
 	if helper.UpstreamStreamInterrupted(c, info) {
 		helper.SendStreamInterrupted(c, info)
@@ -388,6 +355,64 @@ func HandleStreamFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, clau
 	}
 }
 
+// HandleStartedStreamError settles a stream that fails after events have
+// reached the client. A retry would splice a second message into the same
+// response, so the failure ends this stream without one: with output
+// delivered, the client gets the error event here and the output is billed;
+// with none, the error goes back to the relay, which sends it and refunds.
+func HandleStartedStreamError(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo, started bool, streamErr *types.NewAPIError) (*dto.Usage, *types.NewAPIError) {
+	if !started {
+		return nil, streamErr
+	}
+	if claudeInfo.ResponseText.Len() == 0 {
+		types.ErrOptionWithSkipRetry()(streamErr)
+		return nil, streamErr
+	}
+	common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, info.StreamStatus)
+	helper.StreamErrorData(c, info.RelayFormat, streamErr)
+	completeClaudeStreamUsage(c, info, claudeInfo)
+	return claudeInfo.Usage, nil
+}
+
+// completeClaudeStreamUsage fills the usage a stream left unreported from the
+// streamed content and finalizes its billing usage.
+func completeClaudeStreamUsage(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo) {
+	// A stream that ended before message_start and before any output reached
+	// no billable upstream work, so its usage stays zero and nothing is billed.
+	outputProduced := claudeInfo.ResponseText.Len() > 0 || claudeInfo.ToolUseCount > 0
+	upstreamEventReceived := claudeInfo.MessageStarted || outputProduced
+	// Claude input_tokens excludes cache reads and writes, so a fully cached
+	// prompt reports zero input; prompt figures the upstream reported, cache
+	// included, are billed as reported, and the prompt is uncounted only when
+	// the total with cache is zero as well. Zero output is uncounted only when
+	// text or tool_use blocks were streamed, so a refusal before any output
+	// keeps its zeros.
+	missingInputUsage := buildOpenAIStyleUsageFromClaudeUsage(claudeInfo.Usage).PromptTokens == 0
+	missingOutputUsage := claudeInfo.Usage.CompletionTokens == 0 && outputProduced
+	if upstreamEventReceived && (missingInputUsage || missingOutputUsage || !claudeInfo.Done) {
+		if common.DebugEnabled {
+			common.SysLog(common.LogText("claude response usage is not complete, maybe upstream error"))
+		}
+		// 只补缺失字段，不整份覆盖——保留 message_start 已拿到的 cache 字段
+		fallback := service.ResponseText2Usage(c, claudeInfo.ResponseText.String(), info.UpstreamModelName, info.GetEstimatePromptTokens())
+		// Each tool_use block costs about 40 output tokens beyond its name and JSON
+		// input (measured on Claude Haiku 4.5 and Sonnet 5 agent turns).
+		fallback.CompletionTokens += claudeInfo.ToolUseCount * 40
+		if missingOutputUsage ||
+			(!claudeInfo.Done && fallback.CompletionTokens > claudeInfo.Usage.CompletionTokens) {
+			claudeInfo.Usage.CompletionTokens = fallback.CompletionTokens
+		}
+		if missingInputUsage {
+			claudeInfo.Usage.PromptTokens = fallback.PromptTokens
+		}
+		claudeInfo.Usage.TotalTokens = claudeInfo.Usage.PromptTokens + claudeInfo.Usage.CompletionTokens
+	}
+	if claudeInfo.Usage != nil {
+		claudeInfo.Usage.UsageSemantic = "anthropic"
+	}
+	relayconvert.FinalizeClaudeStreamBillingUsage(claudeInfo)
+}
+
 func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (*dto.Usage, *types.NewAPIError) {
 	claudeInfo := &ClaudeResponseInfo{
 		ResponseId:   helper.GetResponseID(c),
@@ -397,15 +422,18 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 		Usage:        &dto.Usage{},
 	}
 	var err *types.NewAPIError
+	started := false
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 		err = HandleStreamResponseData(c, info, claudeInfo, data)
 		if err != nil {
 			sr.Stop(err)
+			return
 		}
+		started = true
 	})
 	info.StreamStatus.RequireTerminal()
 	if err != nil {
-		return nil, err
+		return HandleStartedStreamError(c, info, claudeInfo, started, err)
 	}
 
 	HandleStreamFinalResponse(c, info, claudeInfo)
