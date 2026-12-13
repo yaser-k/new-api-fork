@@ -38,10 +38,10 @@ export function ModelBillingModeBadge(props: ModelBillingModeBadgeProps) {
   const isCaption = props.appearance === 'caption'
   let variant: StatusVariant = 'purple'
 
-  if (isDynamicPricingModel(props.model)) {
-    variant = 'warning'
-  } else if (labelKey === 'Token-based') {
+  if (labelKey === 'Token-based') {
     variant = 'info'
+  } else if (labelKey !== 'Per Request' && isDynamicPricingModel(props.model)) {
+    variant = 'warning'
   }
 
   return (
