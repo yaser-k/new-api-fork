@@ -145,3 +145,17 @@ type TaskValidatedBillingProvider interface {
 type TaskValidatedUsageFactsProvider interface {
 	ExtractUsageFactsValidated(c *gin.Context, info *relaycommon.RelayInfo) (map[string]any, error)
 }
+
+// TaskSubmitIdempotency is implemented by task adaptors that say whether a
+// submission whose request reached the upstream may be sent again on another
+// channel.
+type TaskSubmitIdempotency interface {
+	IdempotentSubmit() bool
+}
+
+// TaskSubmitRetryStatuses is implemented by task adaptors whose upstream
+// answers some server error statuses without doing billable work, so that a
+// submission that is not idempotent is still retried after such an answer.
+type TaskSubmitRetryStatuses interface {
+	RetriesSubmitStatus(status int) bool
+}
