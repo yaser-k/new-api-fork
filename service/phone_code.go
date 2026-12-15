@@ -123,12 +123,13 @@ func SendPhoneCode(ctx context.Context, purpose string, slot string, phone strin
 		common.SysError(common.LogText("phone code for %s not sent: no send address or secret is set", purpose))
 		return nil, model.ErrPhoneCodeSendFailed
 	}
-	if err := model.ReservePhoneCode(ctx, phone, client.Address); err != nil {
+	reservation, err := model.ReservePhoneCode(ctx, phone, client.Address)
+	if err != nil {
 		return nil, err
 	}
 	code, err := model.NewPhoneCode()
 	if err != nil {
-		model.ReleasePhoneCode(ctx, phone, false)
+		model.ReleasePhoneCode(ctx, reservation, false)
 		common.SysError(common.LogText("phone code for %s not made: %s", purpose, err.Error()))
 		return nil, model.ErrPhoneCodeUnavailable
 	}
@@ -141,13 +142,13 @@ func SendPhoneCode(ctx context.Context, purpose string, slot string, phone strin
 		Language:      PhoneCodeLanguage(client.Language, client.HeaderLanguage),
 	}
 	if err := postPhoneCode(ctx, address, secret, message); err != nil {
-		model.ReleasePhoneCode(ctx, phone, false)
+		model.ReleasePhoneCode(ctx, reservation, false)
 		common.SysError(common.LogText("phone code for %s not sent (request %s): %s", purpose, message.RequestID, err.Error()))
 		return nil, model.ErrPhoneCodeSendFailed
 	}
 	if err := model.StorePhoneCode(ctx, slot, phone, code); err != nil {
 		// The code went out but cannot be checked, so another may be sent at once.
-		model.ReleasePhoneCode(ctx, phone, true)
+		model.ReleasePhoneCode(ctx, reservation, true)
 		return nil, err
 	}
 	return &PhoneCodeSent{

@@ -165,13 +165,20 @@ func ReadPhoneCode(raw string) (code string, ok bool) {
 	return digits.String(), true
 }
 
+// PhoneCodeReservation is a send ReservePhoneCode counted. It keeps the keys
+// the send was counted under, the day of its own clock reading included, for
+// ReleasePhoneCode.
+type PhoneCodeReservation struct {
+	keys phoneCodeReservation
+}
+
 // ReservePhoneCode counts a send to phone from address, or refuses it: with a
 // *PhoneCodeWaitError while the last code for the number is younger than the
 // resend wait, with the limit's message when a limit is reached, or with
 // ErrPhoneCodeUnavailable when the store fails. Of requests at once for one
 // number exactly one passes. An IPv6 client counts by its /64 network, which a
 // single client can hold whole.
-func ReservePhoneCode(ctx context.Context, phone string, address string) error {
+func ReservePhoneCode(ctx context.Context, phone string, address string) (*PhoneCodeReservation, error) {
 	reservation := phoneCodeReservation{
 		wait:          phoneCodeRedisPrefix + "wait:" + phone,
 		number:        phoneCodeRedisPrefix + "number:" + phone,
@@ -188,19 +195,19 @@ func ReservePhoneCode(ctx context.Context, phone string, address string) error {
 	refusal, remaining, err := currentPhoneCodeStore().reserve(ctx, reservation)
 	if err != nil {
 		common.SysError(common.LogText("phone code store failed: %s", err.Error()))
-		return ErrPhoneCodeUnavailable
+		return nil, ErrPhoneCodeUnavailable
 	}
 	switch refusal {
 	case phoneCodeWait:
-		return &PhoneCodeWaitError{Seconds: max(1, int64((remaining+time.Second-1)/time.Second))}
+		return nil, &PhoneCodeWaitError{Seconds: max(1, int64((remaining+time.Second-1)/time.Second))}
 	case phoneCodeOverNumber:
-		return ErrPhoneCodeNumberLimit
+		return nil, ErrPhoneCodeNumberLimit
 	case phoneCodeOverAddress:
-		return ErrPhoneCodeAddressLimit
+		return nil, ErrPhoneCodeAddressLimit
 	case phoneCodeOverDay:
-		return ErrPhoneCodeDailyLimit
+		return nil, ErrPhoneCodeDailyLimit
 	}
-	return nil
+	return &PhoneCodeReservation{keys: reservation}, nil
 }
 
 // NewPhoneCode makes the digits of a code from a cryptographic source.
@@ -233,15 +240,12 @@ func StorePhoneCode(ctx context.Context, slot string, phone string, code string)
 // for the number may send at once. A code that did not reach the sender gives
 // its count for the number back as well; the counts for the client address and
 // the site keep every attempt.
-func ReleasePhoneCode(ctx context.Context, phone string, sent bool) {
-	store := currentPhoneCodeStore()
-	if err := store.release(ctx, phoneCodeRedisPrefix+"wait:"+phone); err != nil {
-		common.SysError(common.LogText("phone code store failed: %s", err.Error()))
+func ReleasePhoneCode(ctx context.Context, reservation *PhoneCodeReservation, sent bool) {
+	var counters []string
+	if !sent {
+		counters = []string{reservation.keys.number}
 	}
-	if sent {
-		return
-	}
-	if err := store.uncount(ctx, phoneCodeRedisPrefix+"number:"+phone); err != nil {
+	if err := currentPhoneCodeStore().release(ctx, reservation.keys.wait, counters...); err != nil {
 		common.SysError(common.LogText("phone code store failed: %s", err.Error()))
 	}
 }
@@ -338,9 +342,10 @@ type phoneCodeStore interface {
 	// reserve checks the wait and the limits and, when none refuses, starts the
 	// wait and counts the send, in one atomic step.
 	reserve(ctx context.Context, r phoneCodeReservation) (phoneCodeRefusal, time.Duration, error)
-	release(ctx context.Context, waitKey string) error
-	// uncount takes one send back from a counter.
-	uncount(ctx context.Context, counterKey string) error
+	// release drops a wait and takes one send back from each of counters, in
+	// one atomic step. A counter at zero or gone is left as it is: no count
+	// goes below zero, no key is made and no counter's remaining life changes.
+	release(ctx context.Context, wait string, counters ...string) error
 	put(ctx context.Context, key string, hash string, life time.Duration) error
 	// takeTry counts a try on a live code and returns its hash and the tries.
 	takeTry(ctx context.Context, key string, maxTries int) (hash string, tries int, live bool, err error)
@@ -382,9 +387,12 @@ end
 return {0, 0}
 `)
 
-var redisPhoneCodeUncount = redis.NewScript(`
-if tonumber(redis.call('GET', KEYS[1]) or '0') > 0 then
-  redis.call('DECR', KEYS[1])
+var redisPhoneCodeRelease = redis.NewScript(`
+redis.call('DEL', KEYS[1])
+for i = 2, #KEYS do
+  if tonumber(redis.call('GET', KEYS[i]) or '0') > 0 then
+    redis.call('DECR', KEYS[i])
+  end
 end
 return 1
 `)
@@ -437,12 +445,8 @@ func (store redisPhoneCodeStore) reserve(ctx context.Context, r phoneCodeReserva
 	return phoneCodeRefusal(values[0]), time.Duration(max(values[1], 0)) * time.Millisecond, nil
 }
 
-func (store redisPhoneCodeStore) release(ctx context.Context, waitKey string) error {
-	return store.client.Del(ctx, waitKey).Err()
-}
-
-func (store redisPhoneCodeStore) uncount(ctx context.Context, counterKey string) error {
-	return redisPhoneCodeUncount.Run(ctx, store.client, []string{counterKey}).Err()
+func (store redisPhoneCodeStore) release(ctx context.Context, wait string, counters ...string) error {
+	return redisPhoneCodeRelease.Run(ctx, store.client, append([]string{wait}, counters...)).Err()
 }
 
 func (store redisPhoneCodeStore) put(ctx context.Context, key string, hash string, life time.Duration) error {
@@ -548,18 +552,15 @@ func (store *memoryPhoneCodeStore) reserve(_ context.Context, r phoneCodeReserva
 	return phoneCodeReserved, 0, nil
 }
 
-func (store *memoryPhoneCodeStore) release(_ context.Context, waitKey string) error {
+func (store *memoryPhoneCodeStore) release(_ context.Context, wait string, counters ...string) error {
 	store.mutex.Lock()
 	defer store.mutex.Unlock()
-	delete(store.entries, waitKey)
-	return nil
-}
-
-func (store *memoryPhoneCodeStore) uncount(_ context.Context, counterKey string) error {
-	store.mutex.Lock()
-	defer store.mutex.Unlock()
-	if entry := store.live(counterKey, phoneCodeClock()); entry != nil && entry.count > 0 {
-		entry.count--
+	delete(store.entries, wait)
+	now := phoneCodeClock()
+	for _, key := range counters {
+		if entry := store.live(key, now); entry != nil && entry.count > 0 {
+			entry.count--
+		}
 	}
 	return nil
 }
