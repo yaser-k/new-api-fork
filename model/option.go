@@ -62,6 +62,8 @@ func InitOptionMap() {
 	common.OptionMap[setting.TaskPluginMarketplaceSourcesKey] = setting.TaskPluginMarketplaceSources2JsonString()
 	common.OptionMap[setting.TaskPluginDisabledFactoryKeysKey] = "[]"
 	jsplugin.DefaultRegistry.SetDisabledFactoryKeys(nil)
+	common.OptionMap[setting.TaskPluginModelsKey] = "{}"
+	jsplugin.DefaultRegistry.SetAddedModels(nil)
 	common.OptionMap["DataExportEnabled"] = strconv.FormatBool(common.DataExportEnabled)
 	common.OptionMap["ChannelDisableThreshold"] = strconv.FormatFloat(common.ChannelDisableThreshold, 'f', -1, 64)
 	common.OptionMap["EmailDomainRestrictionEnabled"] = strconv.FormatBool(common.EmailDomainRestrictionEnabled)
@@ -539,6 +541,15 @@ func updateOptionMap(key string, value string) (err error) {
 	}
 	if key == setting.TaskPluginDisabledFactoryKeysKey {
 		jsplugin.DefaultRegistry.SetDisabledFactoryKeys(setting.ParseTaskPluginDisabledFactoryKeys(value))
+	}
+	if key == setting.TaskPluginModelsKey {
+		// The option API refuses a value that does not parse; a stored one
+		// that no longer does adds no model.
+		models, parseErr := setting.ParseTaskPluginModels(value)
+		if parseErr != nil {
+			models = nil
+		}
+		jsplugin.DefaultRegistry.SetAddedModels(models)
 	}
 	switch key {
 	case "EmailDomainWhitelist":
