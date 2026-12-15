@@ -46,6 +46,8 @@ export const userSchema = z.object({
   phone: z.string().nullable().optional(),
   /** The number as the format options write it nationally, for showing */
   phone_display: z.string().optional(),
+  /** When a code sent to the number came back; absent while not proved */
+  phone_verified_at: z.number().optional(),
   quota: z.number(),
   used_quota: z.number(),
   request_count: z.number(),
