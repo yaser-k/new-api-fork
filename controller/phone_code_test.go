@@ -51,6 +51,8 @@ type phoneCodeSender struct {
 	received []phoneCodeDelivery
 	status   int
 	delay    time.Duration
+	// asked, when set, runs on each request before the sender answers.
+	asked func()
 }
 
 type phoneCodeDelivery struct {
@@ -72,8 +74,11 @@ func newPhoneCodeSender(t *testing.T) *phoneCodeSender {
 		_ = common.Unmarshal(body, &delivery.fields)
 		sender.mu.Lock()
 		sender.received = append(sender.received, delivery)
-		status, delay := sender.status, sender.delay
+		status, delay, asked := sender.status, sender.delay, sender.asked
 		sender.mu.Unlock()
+		if asked != nil {
+			asked()
+		}
 		if delay > 0 {
 			select {
 			case <-time.After(delay):
@@ -443,6 +448,62 @@ func TestPhoneCodeLimitsAndFailedSendsRefuseWithTheirMessages(t *testing.T) {
 			assert.Len(t, sender.deliveries(), count+4, "a refused request sends nothing")
 		})
 	}
+}
+
+// A send that did not reach the sender is not counted against the client's
+// address or the day: once the sender answers again, a client that tried
+// through the failure is not refused by those limits.
+func TestPhoneCodeFailedSendsDoNotUseTheAddressOrDailyLimit(t *testing.T) {
+	const limit = 2
+	cases := []struct {
+		name, option string
+		address      func(network int64, index int) string
+	}{
+		// The address limit counts an IPv6 client by its /64, while the route's
+		// own limit of requests counts each address.
+		{"client address", "PhoneVerificationAddressHourlyLimit", func(network int64, index int) string {
+			return fmt.Sprintf("2001:db8:%x:1::%x", network, index+1)
+		}},
+		{"day", "PhoneVerificationDailyLimit", func(int64, int) string { return newPhoneCodeAddress() }},
+	}
+	for _, store := range phoneCodeStores {
+		for _, tc := range cases {
+			t.Run(store+"/"+tc.name, func(t *testing.T) {
+				fixture := setupPhoneTest(t)
+				sender := newPhoneCodeSender(t)
+				usePhoneCodes(t, store, sender)
+				setPhoneOptions(t, map[string]string{tc.option: strconv.Itoa(limit)})
+				network := phoneCodeAddressCounter.Add(1)
+
+				sender.answer(http.StatusInternalServerError, 0)
+				for index := range limit {
+					assertPhoneCodeRefusal(t, requestPhoneCode(t, fixture.engine, "07911 210001", tc.address(network, index)), phoneCodeSendFailedMessage, "sender failing", index)
+				}
+				sender.answer(http.StatusOK, 0)
+				result := requestPhoneCode(t, fixture.engine, "07911 210001", tc.address(network, limit))
+
+				assert.True(t, result.Success, "refused with %q", result.Message)
+				assert.Len(t, sender.deliveries(), limit+1)
+			})
+		}
+	}
+}
+
+// A store that fails while a failed send gives its counts back changes
+// nothing in the answer: the client is told the code could not be sent.
+func TestPhoneCodeStoreFailureDuringTheGiveBackKeepsTheAnswer(t *testing.T) {
+	fixture := setupPhoneTest(t)
+	sender := newPhoneCodeSender(t)
+	clock := usePhoneCodes(t, "redis", sender)
+	sender.answer(http.StatusInternalServerError, 0)
+	sender.mu.Lock()
+	sender.asked = func() { clock.redis.SetError("store unavailable") }
+	sender.mu.Unlock()
+
+	result := requestPhoneCode(t, fixture.engine, "07911 210002", newPhoneCodeAddress())
+	clock.redis.SetError("")
+
+	assertPhoneCodeRefusal(t, result, phoneCodeSendFailedMessage)
 }
 
 func TestPhoneCodeSenderTimeoutRefusesTheRequest(t *testing.T) {

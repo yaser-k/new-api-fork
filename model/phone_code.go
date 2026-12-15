@@ -27,8 +27,10 @@ import (
 // a keyed hash, with its wrong tries; it is single use. Before a code is sent,
 // one atomic step checks the wait before a new code for the number and the
 // limits per number, per client address and for the whole site, and counts the
-// send; the code is kept once the sender accepted it. The codes and counters live in Redis when Redis is enabled, so all
-// instances share them, and in this process otherwise.
+// send; the code is kept once the sender accepted it, and a send that did not
+// reach the sender gives every count back. The codes and counters live in
+// Redis when Redis is enabled, so all instances share them, and in this
+// process otherwise.
 
 // The purposes a code is sent for. A code is kept in a slot: the purpose for
 // a sign-up, and the purpose with the phone stage's flow for a sign-in, so a
@@ -236,14 +238,17 @@ func StorePhoneCode(ctx context.Context, slot string, phone string, code string)
 	return nil
 }
 
-// ReleasePhoneCode drops the wait a reservation started, so the next request
-// for the number may send at once. A code that did not reach the sender gives
-// its count for the number back as well; the counts for the client address and
-// the site keep every attempt.
+// ReleasePhoneCode drops the wait reservation started, so the next request for
+// the number may send at once. A code that did not reach the sender (sent
+// false) also gives back every count the reservation took, in one step of the
+// store: the number's, the client address's and the day's, under the keys it
+// counted them, so after midnight the day it was counted on. A code the sender
+// accepted (sent true) keeps its counts, also when it cannot be kept. A store
+// failure is logged and changes nothing for the caller.
 func ReleasePhoneCode(ctx context.Context, reservation *PhoneCodeReservation, sent bool) {
 	var counters []string
 	if !sent {
-		counters = []string{reservation.keys.number}
+		counters = []string{reservation.keys.number, reservation.keys.address, reservation.keys.day}
 	}
 	if err := currentPhoneCodeStore().release(ctx, reservation.keys.wait, counters...); err != nil {
 		common.SysError(common.LogText("phone code store failed: %s", err.Error()))

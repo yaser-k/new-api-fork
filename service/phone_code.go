@@ -114,9 +114,11 @@ func PhoneCodeLanguage(candidates ...string) string {
 
 // SendPhoneCode makes a code for phone, posts it for purpose under the wait
 // and the limits (model.ReservePhoneCode), and keeps it in slot once the
-// sender accepted it. A failed send keeps no code (the previous one in slot
-// stays), writes one log line without the number or the code, and answers
-// model.ErrPhoneCodeSendFailed.
+// sender accepted it. A code that is not made or not accepted keeps no code
+// (the previous one in slot stays) and gives back the wait and every count its
+// reservation took (model.ReleasePhoneCode); a failed send writes one log line
+// without the number or the code, and answers model.ErrPhoneCodeSendFailed. A
+// code the sender accepted keeps its counts, also when it cannot be kept.
 func SendPhoneCode(ctx context.Context, purpose string, slot string, phone string, client PhoneCodeClient) (*PhoneCodeSent, error) {
 	address, secret := common.PhoneVerificationSendURL, common.PhoneVerificationSendSecret
 	if address == "" || secret == "" {
@@ -147,7 +149,8 @@ func SendPhoneCode(ctx context.Context, purpose string, slot string, phone strin
 		return nil, model.ErrPhoneCodeSendFailed
 	}
 	if err := model.StorePhoneCode(ctx, slot, phone, code); err != nil {
-		// The code went out but cannot be checked, so another may be sent at once.
+		// The code went out but cannot be checked, so another may be sent at
+		// once; the send keeps its counts.
 		model.ReleasePhoneCode(ctx, reservation, true)
 		return nil, err
 	}
