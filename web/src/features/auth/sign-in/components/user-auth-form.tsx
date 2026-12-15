@@ -106,7 +106,19 @@ export function UserAuthForm({
 
   const hasUserAgreement = Boolean(status?.user_agreement_enabled)
   const hasPrivacyPolicy = Boolean(status?.privacy_policy_enabled)
-  const requiresLegalConsent = hasUserAgreement || hasPrivacyPolicy
+  // A first sign-in through WeChat or an OAuth provider other than Telegram
+  // creates the account, so only those ask for consent here. Password, passkey
+  // and Telegram sign-in reach existing accounts only.
+  const signInCanCreateAccount = Boolean(
+    status?.wechat_login ||
+    status?.github_oauth ||
+    status?.discord_oauth ||
+    status?.oidc_enabled ||
+    status?.linuxdo_oauth ||
+    (status?.custom_oauth_providers?.length ?? 0) > 0
+  )
+  const requiresLegalConsent =
+    (hasUserAgreement || hasPrivacyPolicy) && signInCanCreateAccount
   const passkeyButtonDisabled =
     isPasskeyLoading ||
     !passkeySupported ||
@@ -419,12 +431,14 @@ export function UserAuthForm({
           </>
         )}
 
-        <LegalConsent
-          status={status}
-          checked={agreedToLegal}
-          onCheckedChange={setAgreedToLegal}
-          className='mt-1'
-        />
+        {requiresLegalConsent && (
+          <LegalConsent
+            status={status}
+            checked={agreedToLegal}
+            onCheckedChange={setAgreedToLegal}
+            className='mt-1'
+          />
+        )}
 
         {!hasAlternativeLogin && alternativeLoginMethods}
       </form>
