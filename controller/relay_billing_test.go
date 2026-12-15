@@ -52,7 +52,7 @@ func TestRelayReleasesPreConsumedQuotaOnFailureAndPanic(t *testing.T) {
 	}{
 		{name: "success settles", upstreamStatus: http.StatusOK, wantStatus: http.StatusOK, wantBody: `"OK"`, wantCharged: 1000},
 		{name: "failure refunds", upstreamStatus: http.StatusBadRequest, wantStatus: http.StatusBadRequest, wantBody: "upstream rejected", wantRefunds: 1},
-		{name: "panic refunds and reaches the recovery middleware", upstreamStatus: http.StatusOK, panicOnWrite: true, wantStatus: http.StatusInternalServerError, wantBody: "Panic detected, error: client writer failed", wantRefunds: 1},
+		{name: "panic refunds and reaches the recovery middleware", upstreamStatus: http.StatusOK, panicOnWrite: true, wantStatus: http.StatusInternalServerError, wantBody: "Internal server error. Please submit an issue here: https://github.com/Calcium-Ion/new-api", wantRefunds: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			user, token := setupResponsesWSRequestTest(t)
