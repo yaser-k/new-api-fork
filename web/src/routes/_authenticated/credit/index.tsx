@@ -25,7 +25,7 @@ const walletSearchSchema = z.object({
   show_history: z.boolean().optional(),
 })
 
-export const Route = createFileRoute('/_authenticated/wallet/')({
+export const Route = createFileRoute('/_authenticated/credit/')({
   component: RouteComponent,
   validateSearch: walletSearchSchema,
 })
