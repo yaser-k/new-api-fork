@@ -262,11 +262,19 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 
 	applyUsagePostProcessing(info, usage, common.StringToByteSlice(usageFrame))
 
-	for _, name := range streamFunctionCallNames {
-		info.CountBillableToolCall(dto.BuildInCallFunctionCall, name)
+	interrupted := helper.UpstreamStreamInterrupted(c, info)
+	// A channel whose interrupted_answer is "error" bills nothing, tool calls
+	// included, for an answer the upstream cut after it began. A stream
+	// without a single event stays with the no-output switch.
+	notCharged := interrupted && info.ChannelOtherSettings.FailsInterruptedAnswers() && !info.StreamStatus.EndedWithoutEvent()
+
+	if !notCharged {
+		for _, name := range streamFunctionCallNames {
+			info.CountBillableToolCall(dto.BuildInCallFunctionCall, name)
+		}
 	}
 
-	if helper.UpstreamStreamInterrupted(c, info) {
+	if interrupted {
 		// Deliver the frame a Claude-format client still waits for. Keeping
 		// MoreFramesPending set stops the converter from ending the message.
 		if info.RelayFormat == types.RelayFormatClaude && pendingFrame != "" {
@@ -275,6 +283,12 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 			}
 		}
 		helper.SendStreamInterrupted(c, info)
+		if notCharged {
+			// The log row's stream status carries the reason next to the
+			// interruption.
+			info.StreamStatus.RecordError(interruptedAnswerNotCharged)
+			return &dto.Usage{}, nil
+		}
 		return usage, nil
 	}
 
@@ -282,6 +296,10 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 
 	return usage, nil
 }
+
+// interruptedAnswerNotCharged says in the log row why a stream the upstream
+// cut was billed nothing.
+const interruptedAnswerNotCharged = "not charged: the channel's interrupted_answer setting does not bill an answer the upstream cut short"
 
 // observeStreamChoices collects billable function call names and records the
 // finish reason facts used by health sampling from one parsed chunk.
