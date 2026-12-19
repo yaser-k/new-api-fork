@@ -58,6 +58,31 @@ type cutStreamGateway struct {
 // the response without the closing events.
 func newCutStreamGateway(t *testing.T, channelType int, events []string) *cutStreamGateway {
 	t.Helper()
+	upstream := func(w http.ResponseWriter, r *http.Request) {
+		if channelType == constant.ChannelTypeAws {
+			assert.True(t, strings.HasSuffix(r.URL.Path, "/invoke-with-response-stream"), r.URL.Path)
+			w.Header().Set("Content-Type", "application/vnd.amazon.eventstream")
+			w.Header().Set("X-Amzn-Bedrock-Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			for _, event := range events {
+				require.NoError(t, writeBedrockChunk(w, event))
+			}
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		for _, event := range events {
+			_, _ = fmt.Fprintf(w, "data: %s\n\n", event)
+		}
+	}
+	return newRelayGateway(t, channelType, upstream, dto.ChannelOtherSettings{})
+}
+
+// newRelayGateway serves /v1/messages and /v1/chat/completions through a
+// single channel of channelType, with other settings, whose upstream is
+// handler. A Bedrock channel reaches handler through the relay's own client.
+func newRelayGateway(t *testing.T, channelType int, handler http.HandlerFunc, other dto.ChannelOtherSettings) *cutStreamGateway {
+	t.Helper()
 	require.NoError(t, i18n.Init())
 	user, token := setupResponsesWSRequestTest(t)
 	previousTimeout := constant.StreamingTimeout
@@ -89,40 +114,27 @@ func newCutStreamGateway(t *testing.T, channelType int, events []string) *cutStr
 	gateway := &cutStreamGateway{user: user, token: token}
 
 	channel := &model.Channel{Name: "cut-stream-upstream", Status: common.ChannelStatusEnabled, Type: channelType, Group: "default", Models: cutStreamModel}
-	var upstream *httptest.Server
-	switch channelType {
-	case constant.ChannelTypeAnthropic:
-		upstream = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			gateway.attempts.Add(1)
-			w.Header().Set("Content-Type", "text/event-stream")
-			w.WriteHeader(http.StatusOK)
-			for _, event := range events {
-				_, _ = fmt.Fprintf(w, "data: %s\n\n", event)
-			}
-		}))
-		channel.Key = "sk-ant-cut"
-		channel.BaseURL = &upstream.URL
-		mapping := fmt.Sprintf(`{%q:"claude-test"}`, cutStreamModel)
-		channel.ModelMapping = &mapping
-	case constant.ChannelTypeAws:
-		upstream = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			gateway.attempts.Add(1)
-			assert.True(t, strings.HasSuffix(r.URL.Path, "/invoke-with-response-stream"), r.URL.Path)
-			w.Header().Set("Content-Type", "application/vnd.amazon.eventstream")
-			w.Header().Set("X-Amzn-Bedrock-Content-Type", "application/json")
-			w.WriteHeader(http.StatusOK)
-			for _, event := range events {
-				require.NoError(t, writeBedrockChunk(w, event))
-			}
-		}))
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gateway.attempts.Add(1)
+		handler(w, r)
+	}))
+	t.Cleanup(upstream.Close)
+	upstreamModel := map[int]string{
+		constant.ChannelTypeAnthropic: "claude-test",
+		constant.ChannelTypeAws:       "claude-3-haiku-20240307",
+		constant.ChannelTypeOpenAI:    "gpt-test",
+	}[channelType]
+	require.NotEmpty(t, upstreamModel, "no upstream for channel type %d", channelType)
+	mapping := fmt.Sprintf(`{%q:%q}`, cutStreamModel, upstreamModel)
+	channel.ModelMapping = &mapping
+	if channelType == constant.ChannelTypeAws {
 		routeBedrockTo(t, upstream)
 		channel.Key = "access-key|secret-key|us-east-1"
-		mapping := fmt.Sprintf(`{%q:"claude-3-haiku-20240307"}`, cutStreamModel)
-		channel.ModelMapping = &mapping
-	default:
-		t.Fatalf("no upstream for channel type %d", channelType)
+	} else {
+		channel.Key = "sk-upstream-test"
+		channel.BaseURL = &upstream.URL
 	}
-	t.Cleanup(upstream.Close)
+	channel.SetOtherSettings(other)
 	channel.SetSetting(dto.ChannelSettings{NoChargeEmptyFailure: true})
 	require.NoError(t, model.DB.Create(channel).Error)
 	require.NoError(t, model.DB.Create(&model.Ability{ChannelId: channel.Id, Model: cutStreamModel, Group: "default", Enabled: true}).Error)
@@ -298,5 +310,77 @@ func TestCutStreamBeforeAnyEventBillsNothing(t *testing.T) {
 				gateway.assertCharged(t, 0)
 			})
 		}
+	}
+}
+
+func sseUpstream(status int, events ...string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(status)
+		for _, event := range events {
+			_, _ = fmt.Fprintf(w, "data: %s\n\n", event)
+		}
+	}
+}
+
+func jsonUpstream(status int, body string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body)
+	}
+}
+
+// The base keeps network details out of what a client reads and of what is
+// stored. The channel options that rewrite an answer on its way out must not
+// reopen that: response_drop_fields on a Claude answer forwarded as it came,
+// and tool_call_text_tail_strip on an OpenAI stream.
+func TestUpstreamNetworkErrorsStayPublicThroughAnswerFilters(t *testing.T) {
+	const private = "dial tcp backend.test:8080: i/o timeout"
+	const public = "Network connection failed or server not responding"
+	claudeError := `{"type":"error","error":{"type":"overloaded_error","message":"` + private + `"}}`
+	openAIError := `{"error":{"message":"` + private + `","type":"server_error","code":"upstream_error"}}`
+	openAIText := `{"id":"chatcmpl-tail","object":"chat.completion.chunk","created":1,"model":"gpt-test","choices":[{"index":0,"delta":{"content":"partial answer<|end|>"},"finish_reason":null}]}`
+	dropFields := dto.ChannelOtherSettings{ResponseDropFields: []string{"message.usage.service_tier"}}
+	tailStrip := dto.ChannelOtherSettings{ToolCallTextTailStrip: map[string][]string{"gpt-test": {"<|end|>"}}}
+	claudeStream := fmt.Sprintf(`{"model":%q,"max_tokens":32,"stream":true,"messages":[{"role":"user","content":"hello"}]}`, cutStreamModel)
+	claudeAnswer := fmt.Sprintf(`{"model":%q,"max_tokens":32,"messages":[{"role":"user","content":"hello"}]}`, cutStreamModel)
+	chatStream := fmt.Sprintf(`{"model":%q,"stream":true,"messages":[{"role":"user","content":"hello"}]}`, cutStreamModel)
+	chatAnswer := fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":"hello"}]}`, cutStreamModel)
+
+	for _, tc := range []struct {
+		name     string
+		kind     int
+		other    dto.ChannelOtherSettings
+		path     string
+		body     string
+		upstream http.HandlerFunc
+	}{
+		{"drop fields/stream error after output", constant.ChannelTypeAnthropic, dropFields, "/v1/messages", claudeStream,
+			sseUpstream(http.StatusOK, append(append([]string{}, cutStreamClaudeEvents...), claudeError)...)},
+		{"drop fields/stream error before output", constant.ChannelTypeAnthropic, dropFields, "/v1/messages", claudeStream,
+			sseUpstream(http.StatusOK, cutStreamClaudeEvents[0], claudeError)},
+		{"drop fields/answer error", constant.ChannelTypeAnthropic, dropFields, "/v1/messages", claudeAnswer,
+			jsonUpstream(529, claudeError)},
+		{"tail strip/stream error after output", constant.ChannelTypeOpenAI, tailStrip, "/v1/chat/completions", chatStream,
+			sseUpstream(http.StatusOK, openAIText, openAIError)},
+		{"tail strip/stream error before output", constant.ChannelTypeOpenAI, tailStrip, "/v1/chat/completions", chatStream,
+			sseUpstream(http.StatusOK, openAIError)},
+		{"tail strip/answer error", constant.ChannelTypeOpenAI, tailStrip, "/v1/chat/completions", chatAnswer,
+			jsonUpstream(http.StatusBadGateway, openAIError)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gateway := newRelayGateway(t, tc.kind, tc.upstream, tc.other)
+			_, body := gateway.post(t, tc.path, tc.body)
+
+			assert.Contains(t, body, public)
+			assert.NotContains(t, body, "backend.test")
+			assert.NotContains(t, body, "8080")
+			var logs []model.Log
+			require.NoError(t, model.LOG_DB.Where("token_id = ?", gateway.token.Id).Find(&logs).Error)
+			for _, log := range logs {
+				assert.NotContains(t, log.Content+log.Other, "backend.test", "stored log type %d", log.Type)
+			}
+		})
 	}
 }
