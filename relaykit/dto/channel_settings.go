@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/MoeForge/moego/regexp"
+	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/QuantumNous/new-api/relaykit/types"
 )
 
@@ -157,6 +158,36 @@ type ChannelOtherSettings struct {
 	// off, keyed by route (see pluginkit.RelayRouteKey). Only entries that
 	// differ from the route's default are kept.
 	PluginRoutes map[string]bool `json:"plugin_routes,omitempty"`
+	// InterruptedAnswer set to "error" treats an answer the upstream did not
+	// finish as a failure rather than billing it: a stream the upstream cuts
+	// after it began is billed nothing, and a buffered answer without a
+	// finish reason or usage fails so that another channel can answer. Unset,
+	// such answers are billed on the estimate.
+	InterruptedAnswer InterruptedAnswerPolicy `json:"interrupted_answer,omitempty"`
+}
+
+// InterruptedAnswerError is the interrupted_answer value that turns the
+// setting on.
+const InterruptedAnswerError InterruptedAnswerPolicy = "error"
+
+// InterruptedAnswerPolicy is the interrupted_answer channel setting. A value
+// that is not a JSON string reads as unset, so that it leaves the setting off
+// without failing the rest of the channel's settings.
+type InterruptedAnswerPolicy string
+
+func (p *InterruptedAnswerPolicy) UnmarshalJSON(data []byte) error {
+	var value string
+	if kitutil.Unmarshal(data, &value) != nil {
+		value = ""
+	}
+	*p = InterruptedAnswerPolicy(value)
+	return nil
+}
+
+// FailsInterruptedAnswers reports whether interrupted_answer is "error". Any
+// other value, or none, keeps billing unfinished answers on the estimate.
+func (s *ChannelOtherSettings) FailsInterruptedAnswers() bool {
+	return s != nil && s.InterruptedAnswer == InterruptedAnswerError
 }
 
 func (s *ChannelOtherSettings) IsOpenRouterEnterprise() bool {
