@@ -108,8 +108,11 @@ afterEach(() => {
 describe('sign-in consent with a legal document set', () => {
   it.each([
     ['password sign-in only', {}],
-    ['Telegram sign-in', { telegram_oauth: true }],
     ['passkey sign-in', { passkey_login: true }],
+    [
+      'GitHub and WeChat sign-in while registration is closed',
+      { github_oauth: true, wechat_login: true, register_enabled: false },
+    ],
   ])(
     'with %s, the form holds no consent tick and sends the password sign-in without the consent toast',
     async (_, ways) => {
@@ -128,8 +131,12 @@ describe('sign-in consent with a legal document set', () => {
     }
   )
 
-  it('with Telegram sign-in, the Telegram button is enabled without a tick', async () => {
-    mockNetwork({ ...legalDocuments, telegram_oauth: true })
+  it('with Telegram sign-in while registration is closed, the Telegram button is enabled without a tick', async () => {
+    mockNetwork({
+      ...legalDocuments,
+      telegram_oauth: true,
+      register_enabled: false,
+    })
     await renderSignIn()
 
     expect(
@@ -173,6 +180,7 @@ describe('sign-in consent with a legal document set', () => {
       },
     ],
     ['WeChat', { wechat_login: true }],
+    ['Telegram', { telegram_oauth: true }],
   ])(
     'with %s sign-in, its button stays disabled and the password sign-in is refused until the tick',
     async (provider, ways) => {
