@@ -40,6 +40,7 @@ import { Badge } from '@/components/ui/badge'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useStatus } from '@/hooks/use-status'
 
+import { pricingGroupLabel } from '../lib/group-labels'
 import {
   buildRateLimits,
   buildSupportedParameters,
@@ -667,7 +668,7 @@ function ParamRangeCell(props: { param: SupportedParameter }) {
 // ---------------------------------------------------------------------------
 
 function RateLimitsSection(props: { model: PricingModel }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const limits = useMemo(() => buildRateLimits(props.model), [props.model])
 
   if (limits.length === 0) return null
@@ -687,7 +688,12 @@ function RateLimitsSection(props: { model: PricingModel }) {
             header: t('Group'),
             className: 'h-9',
             cellClassName: 'py-2 font-mono',
-            cell: (limit) => limit.group,
+            cell: (limit) =>
+              pricingGroupLabel(
+                limit.group,
+                props.model.group_labels,
+                i18n.language
+              ) ?? limit.group,
           },
           {
             id: 'rpm',
