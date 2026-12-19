@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { queryOptions, type QueryClient } from '@tanstack/react-query'
 
 import { applyInterfaceLanguageSettings } from '@/i18n/interface-language-policy'
+import { applyTextOverrides } from '@/i18n/text-overrides'
 import { getStatus } from '@/lib/api'
 import { DEFAULT_SYSTEM_NAME, DEFAULT_LOGO } from '@/lib/constants'
 import {
@@ -147,6 +148,7 @@ async function fetchStatus(): Promise<StatusData | null> {
     }
     writeCachedStatus(status)
     try {
+      applyTextOverrides(status)
       applyInterfaceLanguageSettings(status)
     } catch (err) {
       if (import.meta.env.DEV) {
