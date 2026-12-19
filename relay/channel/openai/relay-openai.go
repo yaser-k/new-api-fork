@@ -169,7 +169,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 			common.SysLog(common.LogText("error handling stream format: %s", err.Error()))
 			sr.Error(err)
 		}
-	})
+	}, helper.WithFirstResponsePredicate(hasOpenAIStreamOutput))
 
 	info.StreamStatus.RequireTerminal()
 
@@ -202,8 +202,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		}
 	}
 
-	// Without any upstream data frame nothing was generated, so the usage stays zero.
-	if !containStreamUsage && lastStreamData != "" {
+	if !containStreamUsage {
 		usage = service.ResponseText2Usage(c, responseTextBuilder.String(), info.UpstreamModelName, info.GetEstimatePromptTokens())
 		usage.CompletionTokens += toolCount * 7
 	}

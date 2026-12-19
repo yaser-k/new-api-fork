@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -88,10 +89,12 @@ func (writer *streamKeepAliveWriter) ping() error {
 // StartStreamKeepAlive 按 interval 发送心跳，覆盖请求准备和重试；业务写入开始后交给流处理器。
 // 内层请求复用外层的保活，内层清理不会提前结束它。
 func StartStreamKeepAlive(c *gin.Context, interval time.Duration) func() {
-	if previous, ok := c.Writer.(*streamKeepAliveWriter); ok {
+	if previous := keepAliveWriter(c); previous != nil {
 		select {
 		case <-previous.done:
-			c.Writer = previous.ResponseWriter
+			if c.Writer == gin.ResponseWriter(previous) {
+				c.Writer = previous.ResponseWriter
+			}
 		default:
 			return func() {}
 		}
@@ -111,6 +114,22 @@ func StartStreamKeepAlive(c *gin.Context, interval time.Duration) func() {
 	c.Writer = writer
 	go writer.keepAlive(ctx, interval)
 	return writer.stop
+}
+
+// keepAliveWriter 返回 c.Writer 链上的请求保活，包括被其他 writer（如请求插件的回复检查）包裹的情况。
+func keepAliveWriter(c *gin.Context) *streamKeepAliveWriter {
+	var writer http.ResponseWriter = c.Writer
+	for writer != nil {
+		if keepAlive, ok := writer.(*streamKeepAliveWriter); ok {
+			return keepAlive
+		}
+		unwrapper, ok := writer.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return nil
+		}
+		writer = unwrapper.Unwrap()
+	}
+	return nil
 }
 
 func (writer *streamKeepAliveWriter) keepAlive(ctx context.Context, interval time.Duration) {
@@ -210,22 +229,20 @@ func ClaudeData(c *gin.Context, resp dto.ClaudeResponse) error {
 	return nil
 }
 
-func ClaudeChunkData(c *gin.Context, resp dto.ClaudeResponse, data string) {
-	if requestContextDone(c) {
-		return
-	}
-
-	c.Render(-1, common.CustomEvent{Data: fmt.Sprintf("event: %s\n", resp.Type)})
-	c.Render(-1, common.CustomEvent{Data: fmt.Sprintf("data: %s\n", data)})
-	_ = FlushWriter(c)
+func ClaudeChunkData(c *gin.Context, resp dto.ClaudeResponse, data string) error {
+	return writeStreamEvent(c, resp.Type, data)
 }
 
 func ResponseChunkData(c *gin.Context, resp dto.ResponsesStreamResponse, data string) error {
+	return writeStreamEvent(c, resp.Type, data)
+}
+
+func writeStreamEvent(c *gin.Context, eventType, data string) error {
 	if requestContextDone(c) {
 		return fmt.Errorf("request context done: %w", c.Request.Context().Err())
 	}
 
-	event := common.CustomEvent{Data: fmt.Sprintf("event: %s\n", resp.Type)}
+	event := common.CustomEvent{Data: fmt.Sprintf("event: %s\n", eventType)}
 	if err := event.Render(c.Writer); err != nil {
 		return err
 	}
@@ -282,7 +299,10 @@ func Done(c *gin.Context) {
 // UpstreamStreamInterrupted reports whether the upstream ended an OpenAI- or
 // Claude-format client's stream without [DONE] or a completed response, for
 // example on a streaming timeout or a connection closed mid-answer. A stream
-// the client abandoned is not an upstream interruption.
+// the client abandoned is not an upstream interruption, and neither is one
+// without a single event on a channel that does not charge such failures:
+// WaiveEmptyStreamFailure fails that attempt so another channel can answer,
+// which a frame written here would prevent.
 func UpstreamStreamInterrupted(c *gin.Context, info *relaycommon.RelayInfo) bool {
 	if info.RelayFormat != types.RelayFormatOpenAI && info.RelayFormat != types.RelayFormatClaude {
 		return false
@@ -295,30 +315,54 @@ func UpstreamStreamInterrupted(c *gin.Context, info *relaycommon.RelayInfo) bool
 	case relaycommon.StreamEndReasonDone, relaycommon.StreamEndReasonClientGone, relaycommon.StreamEndReasonPingFail:
 		return false
 	}
+	if info.ChannelSetting.NoChargeEmptyFailure && status.EndedWithoutEvent() {
+		return false
+	}
 	return status.ResponseOutcome() != string(relaycommon.ResponseOutcomeCompleted)
 }
 
 // SendStreamInterrupted records an upstream interruption in the stream status
-// and ends the client's stream with one error event in its format, instead of
-// the [DONE] or message_stop of a finished answer.
+// and ends the client's stream through StreamErrorData with one error event
+// in its format, instead of the usage chunk, [DONE] or message_stop of a
+// finished answer.
 func SendStreamInterrupted(c *gin.Context, info *relaycommon.RelayInfo) {
 	message := fmt.Sprintf("upstream stream ended before the response completed (%s)", info.StreamStatus.EndReason)
 	info.StreamStatus.RecordError(message)
 	logger.LogWarn(c, common.LogText("upstream stream ended before the response completed (%s)", info.StreamStatus.EndReason))
+	apiError := types.WithOpenAIError(types.OpenAIError{
+		Message: message,
+		Type:    string(types.ErrorTypeUpstreamError),
+		Code:    "stream_interrupted",
+	}, http.StatusBadGateway)
 	if info.RelayFormat == types.RelayFormatClaude {
-		_ = ClaudeData(c, dto.ClaudeResponse{
-			Type:  "error",
-			Error: types.ClaudeError{Type: "api_error", Message: message},
-		})
+		apiError = types.WithClaudeError(types.ClaudeError{Type: "api_error", Message: message}, http.StatusBadGateway)
+	}
+	common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, info.StreamStatus)
+	StreamErrorData(c, info.RelayFormat, apiError)
+}
+
+// StreamErrorData ends a stream whose response has already started with an
+// error event in the client's protocol, and records the failure on the
+// response stream status.
+func StreamErrorData(c *gin.Context, format types.RelayFormat, apiError *types.NewAPIError) {
+	status, _ := common.GetContextKeyType[*relaycommon.StreamStatus](c, constant.ContextKeyResponseStreamStatus)
+	// An adaptor can return an error for a refund after it has already sent
+	// response.failed. Appending a Chat error and [DONE] corrupts that stream.
+	if format == types.RelayFormatOpenAIResponses && status.ResponseFailed() {
 		return
 	}
-	_ = ObjectData(c, map[string]any{
-		"error": map[string]any{
-			"message": message,
-			"type":    "upstream_error",
-			"code":    "stream_interrupted",
-		},
-	})
+	if status == nil {
+		status = relaycommon.NewStreamStatus()
+		common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, status)
+	}
+	status.MarkFailed(string(apiError.GetErrorCode()), string(apiError.GetErrorType()), apiError.StatusCode)
+	upstreamURLs := common.UpstreamAddresses(c)
+	if format == types.RelayFormatClaude {
+		_ = ClaudeData(c, dto.ClaudeResponse{Type: "error", Error: apiError.ToClaudeError(upstreamURLs...)})
+		return
+	}
+	_ = ObjectData(c, gin.H{"error": apiError.ToOpenAIError(upstreamURLs...)})
+	Done(c)
 }
 
 func WssString(c *gin.Context, ws *websocket.Conn, str string) error {
