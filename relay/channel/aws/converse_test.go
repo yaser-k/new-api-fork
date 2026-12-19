@@ -578,8 +578,9 @@ func TestDoAwsClientRequestRefusesUnconvertedBodyForConverseModels(t *testing.T)
 }
 
 // A ConverseStream that closes or breaks before messageStop was cut short: the
-// client gets one error event instead of a usage chunk and [DONE], and what
-// was delivered is still billed.
+// client gets one error event instead of a usage chunk, followed by [DONE] as
+// StreamErrorData ends every OpenAI-format stream that fails, and what was
+// delivered is still billed.
 func TestConverseStreamReportsUpstreamInterruption(t *testing.T) {
 	originalRelayTimeout := common.RelayTimeout
 	common.RelayTimeout = 0
@@ -627,8 +628,8 @@ func TestConverseStreamReportsUpstreamInterruption(t *testing.T) {
 			require.NotNil(t, usage)
 			assert.Positive(t, usage.CompletionTokens)
 			assert.Contains(t, recorder.Body.String(), "partial")
-			assert.Contains(t, recorder.Body.String(), `"code":"stream_interrupted"`)
-			assert.NotContains(t, recorder.Body.String(), "[DONE]")
+			assert.Equal(t, 1, strings.Count(recorder.Body.String(), `data: {"error"`), "one error frame, not two")
+			assert.True(t, strings.HasSuffix(recorder.Body.String(), "\"code\":\"stream_interrupted\"}}\n\ndata: [DONE]\n\n"), "the error frame is the last before [DONE]")
 			assert.Equal(t, test.reason, info.StreamStatus.EndReason)
 			assert.True(t, info.StreamStatus.HasErrors())
 		})
