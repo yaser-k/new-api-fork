@@ -123,33 +123,100 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	seenStreamToolCalls := make(map[string]struct{})
 	var streamFunctionCallNames []string
 
+	// OpenAI format forwards every frame the moment it is read. The one
+	// exception is a usage-only chunk (usage present, choices empty) when the
+	// client's own stream_options did not ask for usage: the gateway requested
+	// that chunk itself (ForceStreamOption), so it is billed but not delivered.
+	// Frames that carry choices are always delivered, including a terminal
+	// finish_reason/tool_calls frame with piggybacked usage. Claude/Gemini
+	// conversions keep the lag-by-one path because HandleFinalResponse needs
+	// the unsent terminal frame for their closing events.
+	directForward := info.RelayFormat == types.RelayFormatOpenAI
+	// pendingFrame is the frame the Claude/Gemini conversions hand on one
+	// behind. It is lastStreamData unless the channel's tool call text tail
+	// filter changed or added frames; billing reads lastStreamData.
+	var pendingFrame string
+	tailFilter := newToolCallTailFilter(info.ChannelOtherSettings.ToolCallTextTails(info.UpstreamModelName))
+
+	if info.RelayFormat == types.RelayFormatClaude {
+		// Frames are converted one behind, so every frame converted in the
+		// loop has a successor; HandleFinalResponse clears this for the last.
+		info.EnsureClaudeConvertInfo().MoreFramesPending = true
+	}
+
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
-		if lastStreamData != "" {
-			if err := HandleStreamFormat(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
-				common.SysLog(common.LogText("error handling stream format: %s", err.Error()))
-				sr.Error(err)
+		// An upstream error frame is handed on; it keeps connection details
+		// out as the release's error responses do.
+		if strings.Contains(data, `"error"`) {
+			data = common.PublicErrorFieldsJSON(data)
+		}
+		frames := []string{data}
+		if tailFilter != nil {
+			frames = tailFilter.Frames(data)
+		}
+		if !directForward {
+			for _, frame := range frames {
+				if pendingFrame != "" {
+					if err := HandleStreamFormat(c, info, pendingFrame, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
+						common.SysLog(common.LogText("error handling stream format: %s", err.Error()))
+						sr.Error(err)
+					}
+				}
+				pendingFrame = frame
 			}
 		}
-		if len(data) > 0 {
-			if lastStreamData != "" {
-				secondLastStreamData = lastStreamData
-			}
+		if lastStreamData != "" {
+			secondLastStreamData = lastStreamData
+		}
 
-			lastStreamData = data
-			observeStreamChoices(info, data, seenStreamToolCalls, &streamFunctionCallNames)
-			if err := processTokenData(info, data, &responseTextBuilder, &toolCount); err != nil {
-				logger.LogError(c, common.LogText("error processing stream token data: %s", err.Error()))
+		lastStreamData = data
+		observeStreamChoices(info, data, seenStreamToolCalls, &streamFunctionCallNames)
+		if err := processTokenData(info, data, &responseTextBuilder, &toolCount); err != nil {
+			logger.LogError(c, common.LogText("error processing stream token data: %s", err.Error()))
+			sr.Error(err)
+		}
+		if !directForward {
+			return
+		}
+		for _, frame := range frames {
+			if !info.ShouldIncludeUsage {
+				var chunk dto.ChatCompletionsStreamResponse
+				if err := common.UnmarshalJsonStr(frame, &chunk); err == nil && chunk.Usage != nil && len(chunk.Choices) == 0 {
+					continue
+				}
+			}
+			if err := HandleStreamFormat(c, info, frame, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
+				common.SysLog(common.LogText("error handling stream format: %s", err.Error()))
 				sr.Error(err)
+				return
 			}
 		}
 	}, helper.WithFirstResponsePredicate(hasOpenAIStreamOutput))
 
+	// Text still held when the upstream ended, failed or was cut goes out
+	// before the closing frames.
+	if tailFilter != nil {
+		for _, frame := range tailFilter.Release("") {
+			if directForward {
+				if err := HandleStreamFormat(c, info, frame, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
+					common.SysLog(common.LogText("error handling stream format: %s", err.Error()))
+				}
+				continue
+			}
+			if pendingFrame != "" {
+				if err := HandleStreamFormat(c, info, pendingFrame, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
+					common.SysLog(common.LogText("error handling stream format: %s", err.Error()))
+				}
+			}
+			pendingFrame = frame
+		}
+	}
+
 	info.StreamStatus.RequireTerminal()
 
 	// 处理最后的响应
-	shouldSendLastResp := true
 	if err := handleLastResponse(lastStreamData, &responseId, &createAt, &systemFingerprint, &model, &usage,
-		&containStreamUsage, info, &shouldSendLastResp); err != nil {
+		&containStreamUsage); err != nil {
 		logger.LogError(c, common.LogText("error handling last response: %s, lastStreamData: [%s]", err.Error(), lastStreamData))
 	}
 
@@ -176,10 +243,16 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		}
 	}
 
-	if info.RelayFormat == types.RelayFormatOpenAI {
-		if shouldSendLastResp {
-			_ = sendStreamData(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent)
-		}
+	// An upstream that closes the body after only role or usage frames generated
+	// nothing: no text, reasoning or tool call delta, no finish_reason and no
+	// completion tokens. Fail the attempt so the controller can retry it instead
+	// of billing the prompt. A stream that delivered output and then hit EOF
+	// without [DONE] is still a success, and a stream without any data frame is
+	// left to the channel's no-output switch.
+	if lastStreamData != "" && info.StreamStatus.EndReason == relaycommon.StreamEndReasonEOF &&
+		info.StreamStatus.ResponseOutcome() == string(relaycommon.ResponseOutcomeUnknown) &&
+		responseTextBuilder.Len() == 0 && toolCount == 0 && usage.CompletionTokens == 0 {
+		return nil, types.NewOpenAIError(fmt.Errorf("upstream stream ended without generating any output"), types.ErrorCodeEmptyResponse, http.StatusInternalServerError)
 	}
 
 	if !containStreamUsage {
@@ -193,7 +266,19 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		info.CountBillableToolCall(dto.BuildInCallFunctionCall, name)
 	}
 
-	HandleFinalResponse(c, info, lastStreamData, responseId, createAt, model, systemFingerprint, usage, containStreamUsage)
+	if helper.UpstreamStreamInterrupted(c, info) {
+		// Deliver the frame a Claude-format client still waits for. Keeping
+		// MoreFramesPending set stops the converter from ending the message.
+		if info.RelayFormat == types.RelayFormatClaude && pendingFrame != "" {
+			if err := HandleStreamFormat(c, info, pendingFrame, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
+				common.SysLog(common.LogText("error handling stream format: %s", err.Error()))
+			}
+		}
+		helper.SendStreamInterrupted(c, info)
+		return usage, nil
+	}
+
+	HandleFinalResponse(c, info, pendingFrame, responseId, createAt, model, systemFingerprint, usage, containStreamUsage)
 
 	return usage, nil
 }
@@ -324,6 +409,26 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 	}
 
 	applyUsagePostProcessing(info, &simpleResponse.Usage, responseBody)
+
+	// After usage, which counts the upstream's text, and before any conversion.
+	if tails := info.ChannelOtherSettings.ToolCallTextTails(info.UpstreamModelName); len(tails) > 0 {
+		for i := range simpleResponse.Choices {
+			message := &simpleResponse.Choices[i].Message
+			text, isText := message.Content.(string)
+			if !isText || len(message.ParseToolCalls()) == 0 {
+				continue
+			}
+			stripped, ok := stripToolCallTextTail(text, tails)
+			if !ok {
+				continue
+			}
+			message.SetStringContent(stripped)
+			responseBody, err = ojson.SetBytes(responseBody, fmt.Sprintf("choices.%d.message.content", i), stripped)
+			if err != nil {
+				return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
+			}
+		}
+	}
 
 	switch info.RelayFormat {
 	case types.RelayFormatOpenAI:
