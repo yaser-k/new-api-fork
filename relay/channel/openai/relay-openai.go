@@ -145,6 +145,11 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	}
 
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
+		// An upstream error frame is handed on; it keeps connection details
+		// out as the release's error responses do.
+		if strings.Contains(data, `"error"`) {
+			data = common.PublicErrorFieldsJSON(data)
+		}
 		frames := []string{data}
 		if tailFilter != nil {
 			frames = tailFilter.Frames(data)
