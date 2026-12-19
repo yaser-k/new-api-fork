@@ -3,6 +3,7 @@ package openai
 import (
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -105,6 +106,13 @@ func runInterruptedStream(t *testing.T, format types.RelayFormat, rawSettings st
 	return run
 }
 
+func runInterruptedBuffered(t *testing.T, rawSettings string, body string) interruptedRun {
+	t.Helper()
+	run := newInterruptedRun(t, types.RelayFormatOpenAI, rawSettings, false)
+	run.usage, run.apiErr = OpenaiHandler(run.c, run.info, fakeUpstream(t, "application/json", body))
+	return run
+}
+
 // interruptionFrames counts the frames that name the cut: the OpenAI-format
 // stream_interrupted error, or the Claude-format error event.
 func interruptionFrames(body string) int {
@@ -199,6 +207,69 @@ func TestInterruptedAnswerErrorBillsAFinishedStreamOnItsUsage(t *testing.T) {
 	assert.NotContains(t, run.logRow(), interruptedAnswerNotCharged)
 }
 
+// bufferedAnswer is a buffered upstream answer of one choice per finish
+// reason given ("" writes null), with usage only when one is given.
+func bufferedAnswer(usage string, finishReasons ...string) string {
+	choices := make([]string, 0, len(finishReasons))
+	for i, reason := range finishReasons {
+		finish := "null"
+		if reason != "" {
+			finish = `"` + reason + `"`
+		}
+		choices = append(choices, `{"index":`+strconv.Itoa(i)+`,"message":{"role":"assistant","content":"partial answer"},"logprobs":null,"finish_reason":`+finish+`}`)
+	}
+	answer := `{"id":"chatcmpl-b","object":"chat.completion","created":1,"model":"model-a","choices":[` + strings.Join(choices, ",") + `]`
+	if usage != "" {
+		answer += `,"usage":` + usage
+	}
+	return answer + `}`
+}
+
+func TestInterruptedAnswerErrorFailsABufferedAnswerThatNeverFinished(t *testing.T) {
+	for name, body := range map[string]string{
+		"one choice":          bufferedAnswer("", ""),
+		"every choice":        bufferedAnswer("", "", ""),
+		"usage of zero count": bufferedAnswer(`{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}`, ""),
+	} {
+		t.Run(name, func(t *testing.T) {
+			run := runInterruptedBuffered(t, interruptedOn, body)
+			require.NotNil(t, run.apiErr)
+			assert.Nil(t, run.usage)
+			assert.Equal(t, http.StatusBadGateway, run.apiErr.StatusCode)
+			assert.Equal(t, types.ErrorCodeBadResponse, run.apiErr.GetErrorCode())
+			assert.Equal(t, string(types.ErrorTypeUpstreamError), run.apiErr.ToOpenAIError().Type)
+			assert.Equal(t, "upstream", service.RelayErrorSource(run.apiErr))
+			assert.Equal(t, "retry", service.DecideRelayRetry(run.c, run.apiErr, 1).Action, "another channel can answer")
+			assert.False(t, run.c.Writer.Written(), "nothing reaches the client")
+			assert.Empty(t, run.recorder.Body.String())
+		})
+	}
+}
+
+func TestInterruptedAnswerErrorBillsAFinishedBufferedAnswerOnTheEstimate(t *testing.T) {
+	for name, body := range map[string]string{
+		"stop":                       bufferedAnswer("", "stop"),
+		"one of two choices stopped": bufferedAnswer("", "", "stop"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			run := runInterruptedBuffered(t, interruptedOn, body)
+			require.Nil(t, run.apiErr)
+			assert.Contains(t, run.recorder.Body.String(), "partial answer")
+			require.NotNil(t, run.usage)
+			assert.Equal(t, interruptedPrompt, run.usage.PromptTokens)
+			assert.Positive(t, run.usage.CompletionTokens)
+		})
+	}
+
+	t.Run("no finish reason but the upstream's usage", func(t *testing.T) {
+		run := runInterruptedBuffered(t, interruptedOn, bufferedAnswer(`{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}`, ""))
+		require.Nil(t, run.apiErr)
+		require.NotNil(t, run.usage)
+		assert.Equal(t, 10, run.usage.PromptTokens)
+		assert.Equal(t, 5, run.usage.CompletionTokens)
+	})
+}
+
 func TestInterruptedAnswerOfAnotherShapeIsOff(t *testing.T) {
 	for _, value := range []string{`true`, `1`, `{"mode":"error"}`, `["error"]`, `null`, `"Error"`, `"charge"`} {
 		t.Run(value, func(t *testing.T) {
@@ -212,6 +283,11 @@ func TestInterruptedAnswerOfAnotherShapeIsOff(t *testing.T) {
 			require.NotNil(t, cut.usage)
 			assert.Equal(t, interruptedPrompt, cut.usage.PromptTokens, "a cut stream is billed on the estimate")
 			assert.Positive(t, cut.usage.CompletionTokens)
+
+			unfinished := runInterruptedBuffered(t, raw, bufferedAnswer("", ""))
+			require.Nil(t, unfinished.apiErr, "an unfinished buffered answer is billed")
+			require.NotNil(t, unfinished.usage)
+			assert.Equal(t, interruptedPrompt, unfinished.usage.PromptTokens)
 		})
 	}
 }

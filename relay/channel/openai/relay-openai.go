@@ -301,6 +301,20 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 // cut was billed nothing.
 const interruptedAnswerNotCharged = "not charged: the channel's interrupted_answer setting does not bill an answer the upstream cut short"
 
+// unfinishedWithoutUsage reports whether a buffered answer has choices, none
+// of them with a finish reason, and no token count.
+func unfinishedWithoutUsage(response *dto.OpenAITextResponse) bool {
+	if len(response.Choices) == 0 || response.Usage.PromptTokens != 0 || response.Usage.CompletionTokens != 0 || response.Usage.TotalTokens != 0 {
+		return false
+	}
+	for _, choice := range response.Choices {
+		if choice.FinishReason != "" {
+			return false
+		}
+	}
+	return true
+}
+
 // observeStreamChoices collects billable function call names and records the
 // finish reason facts used by health sampling from one parsed chunk.
 func observeStreamChoices(info *relaycommon.RelayInfo, data string, seen map[string]struct{}, names *[]string) {
@@ -385,6 +399,18 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 
 	if oaiError := simpleResponse.GetOpenAIError(); oaiError != nil && oaiError.Type != "" {
 		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
+	}
+
+	// On a channel whose interrupted_answer is "error", an answer the
+	// upstream stopped before any choice finished, without counting it, fails
+	// before anything is written, so the reservation is refunded and another
+	// channel can answer.
+	if info.ChannelOtherSettings.FailsInterruptedAnswers() && unfinishedWithoutUsage(&simpleResponse) {
+		return nil, types.WithOpenAIError(types.OpenAIError{
+			Message: "the upstream ended the answer without a finish reason or usage",
+			Type:    string(types.ErrorTypeUpstreamError),
+			Code:    string(types.ErrorCodeBadResponse),
+		}, http.StatusBadGateway)
 	}
 
 	info.ObserveResponseModel(simpleResponse.Model)
