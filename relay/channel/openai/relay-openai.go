@@ -122,6 +122,10 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	var secondLastStreamData string // 保留倒数第二个stream data；部分兼容网关把完整usage放在倒数第二个事件
 	seenStreamToolCalls := make(map[string]struct{})
 	var streamFunctionCallNames []string
+	// sawOutput records an output frame whatever the client's format: the
+	// text collector above reads chat completions requests only, so it stays
+	// empty for a Claude- or Gemini-format client.
+	var sawOutput bool
 
 	// OpenAI format forwards every frame the moment it is read. The one
 	// exception is a usage-only chunk (usage present, choices empty) when the
@@ -151,6 +155,9 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		}
 
 		lastStreamData = data
+		if !sawOutput {
+			sawOutput = hasOpenAIStreamOutput(data)
+		}
 		observeStreamChoices(info, data, seenStreamToolCalls, &streamFunctionCallNames)
 		if err := processTokenData(info, data, &responseTextBuilder, &toolCount); err != nil {
 			logger.LogError(c, common.LogText("error processing stream token data: %s", err.Error()))
@@ -210,7 +217,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	// left to the channel's no-output switch.
 	if lastStreamData != "" && info.StreamStatus.EndReason == relaycommon.StreamEndReasonEOF &&
 		info.StreamStatus.ResponseOutcome() == string(relaycommon.ResponseOutcomeUnknown) &&
-		responseTextBuilder.Len() == 0 && toolCount == 0 && usage.CompletionTokens == 0 {
+		!sawOutput && responseTextBuilder.Len() == 0 && toolCount == 0 && usage.CompletionTokens == 0 {
 		return nil, types.NewOpenAIError(fmt.Errorf("upstream stream ended without generating any output"), types.ErrorCodeEmptyResponse, http.StatusInternalServerError)
 	}
 
