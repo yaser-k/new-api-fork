@@ -633,6 +633,7 @@ func TestClaudeStreamHandlerUpstreamInterruption(t *testing.T) {
 		"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n" +
 		"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":5}}\n\n" +
 		"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+	upstreamError := "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n"
 
 	tests := []struct {
 		name         string
@@ -654,6 +655,20 @@ func TestClaudeStreamHandlerUpstreamInterruption(t *testing.T) {
 			body:         started,
 			wantContains: []string{"partial answer", "event: error\n", `"type":"api_error"`},
 			wantMissing:  []string{"message_stop"},
+		},
+		{
+			name:         "openai client: an upstream error after output is the only error frame",
+			format:       types.RelayFormatOpenAI,
+			body:         started + upstreamError,
+			wantContains: []string{"partial answer", `"overloaded_error"`, "data: [DONE]"},
+			wantMissing:  []string{"stream_interrupted", `"prompt_tokens"`},
+		},
+		{
+			name:         "claude client: an upstream error after output is the only error event",
+			format:       types.RelayFormatClaude,
+			body:         started + upstreamError,
+			wantContains: []string{"partial answer", "event: error\n", `"type":"overloaded_error"`},
+			wantMissing:  []string{"stream_interrupted", "api_error"},
 		},
 		{
 			name:         "openai client: message_stop without [DONE] is complete",
@@ -692,6 +707,42 @@ func TestClaudeStreamHandlerUpstreamInterruption(t *testing.T) {
 			if strings.Contains(got, `"code":"stream_interrupted"`) {
 				assert.True(t, strings.HasSuffix(got, "\"code\":\"stream_interrupted\"}}\n\ndata: [DONE]\n\n"), "the error frame is the last before [DONE]")
 			}
+		})
+	}
+}
+
+// A stream the upstream ends without a single event gets the interruption
+// frame only on a channel that charges such failures. With
+// no_charge_empty_failure on, WaiveEmptyStreamFailure fails the attempt so
+// another channel can answer, which any byte written here would prevent.
+func TestClaudeStreamHandlerLeavesNoEventStreamToTheWaiver(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+
+	for _, noCharge := range []bool{true, false} {
+		t.Run(fmt.Sprintf("no_charge_empty_failure=%v", noCharge), func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			info := &relaycommon.RelayInfo{
+				RelayFormat: types.RelayFormatClaude,
+				DisablePing: true,
+				ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude-test"},
+			}
+			info.ChannelSetting.NoChargeEmptyFailure = noCharge
+
+			_, apiErr := ClaudeStreamHandler(c, &http.Response{Body: io.NopCloser(strings.NewReader(""))}, info)
+			require.Nil(t, apiErr)
+			require.True(t, info.StreamStatus.EndedWithoutEvent())
+
+			if noCharge {
+				assert.Empty(t, recorder.Body.String())
+				assert.False(t, info.StreamStatus.WroteAfterNoEvent(c.Writer.Size()), "the attempt can still move to another channel")
+				return
+			}
+			assert.Contains(t, recorder.Body.String(), "event: error\n")
+			assert.Contains(t, recorder.Body.String(), "upstream stream ended before the response completed")
 		})
 	}
 }
