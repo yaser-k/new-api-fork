@@ -341,11 +341,8 @@ func SendPhoneVerification(c *gin.Context) {
 		if openInvitation(c, request.InviteToken) == nil {
 			return
 		}
-	} else if !common.RegisterEnabled {
-		common.ApiErrorT(c, "New user registration has been disabled by administrator")
-		return
-	} else if !common.PasswordRegisterEnabled {
-		common.ApiErrorT(c, "Password registration has been disabled by administrator, please use third-party account verification")
+	} else if _, err := passwordRegistrationPolicy(); err != nil {
+		common.ApiError(c, err)
 		return
 	}
 	phone, err := model.CurrentPhoneNumberFormat().Normalize(request.Phone)
