@@ -40,24 +40,27 @@ func TestInterfaceSettingExposedInStatus(t *testing.T) {
 		return payload.Data
 	}
 
-	t.Run("unset, the three fields are empty", func(t *testing.T) {
+	t.Run("unset, the four fields are empty or zero", func(t *testing.T) {
 		data := status(t)
 		assert.Equal(t, map[string]any{}, data["interface_text_overrides"])
 		assert.Equal(t, map[string]any{}, data["payment_currency_names"])
 		assert.Equal(t, false, data["plan_price_by_topup_price"])
+		assert.Equal(t, float64(0), data["payment_tax_percent"])
 	})
 
-	t.Run("set through their option keys, the three fields are answered", func(t *testing.T) {
+	t.Run("set through their option keys, the four fields are answered", func(t *testing.T) {
 		require.NoError(t, config.UpdateConfigFromMap(setting, map[string]string{
 			"text_overrides":            `{"xx":{"Balance":"B2"}}`,
 			"payment_currency_names":    `{"xx":"Coin"}`,
 			"plan_price_by_topup_price": "true",
+			"payment_tax_percent":       "10",
 		}))
 
 		data := status(t)
 		assert.Equal(t, map[string]any{"xx": map[string]any{"Balance": "B2"}}, data["interface_text_overrides"])
 		assert.Equal(t, map[string]any{"xx": "Coin"}, data["payment_currency_names"])
 		assert.Equal(t, true, data["plan_price_by_topup_price"])
+		assert.Equal(t, float64(10), data["payment_tax_percent"])
 	})
 }
 
