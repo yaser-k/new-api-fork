@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { getRouteApi, Link } from '@tanstack/react-router'
+import { Link, useSearch } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 
 import { InvitationSignUp } from '@/features/invitations/components/invitation-sign-up'
@@ -26,12 +26,11 @@ import { AuthLayout } from '../auth-layout'
 import { TermsFooter } from '../components/terms-footer'
 import { SignUpForm } from './components/sign-up-form'
 
-const route = getRouteApi('/(auth)/sign-up')
-
 export function SignUp() {
   const { t } = useTranslation()
   const { status } = useStatus()
-  const { invite } = route.useSearch()
+  // Not strict: the page also renders outside the sign-up route match.
+  const { invite } = useSearch({ strict: false })
 
   return (
     <AuthLayout>
