@@ -270,7 +270,8 @@ func TestOaiStreamHandlerDirectForwardDoesNotWaitForNextFrame(t *testing.T) {
 
 // A stream the upstream ends without [DONE] or a finish_reason was cut short:
 // the client gets everything received, then one error event in its own format
-// instead of a usage chunk and [DONE] or a message_stop. Billing is unchanged.
+// instead of a usage chunk or a message_stop, written by StreamErrorData, which
+// ends an OpenAI-format stream with [DONE] after it. Billing is unchanged.
 func TestOaiStreamHandlerUpstreamInterruption(t *testing.T) {
 	tests := []struct {
 		name         string
@@ -280,11 +281,11 @@ func TestOaiStreamHandlerUpstreamInterruption(t *testing.T) {
 		wantMissing  []string
 	}{
 		{
-			name:         "openai client: cut mid-answer ends with an error, not [DONE]",
+			name:         "openai client: cut mid-answer ends with one error frame, not a usage chunk",
 			format:       types.RelayFormatOpenAI,
 			frames:       []string{frameRole, frameContent1},
 			wantContains: []string{"data: " + frameContent1, `"code":"stream_interrupted"`, `"type":"upstream_error"`},
-			wantMissing:  []string{"[DONE]", `"prompt_tokens"`},
+			wantMissing:  []string{`"prompt_tokens"`},
 		},
 		{
 			name:         "openai client: finish_reason without [DONE] is complete",
@@ -329,6 +330,11 @@ func TestOaiStreamHandlerUpstreamInterruption(t *testing.T) {
 			}
 			for _, missing := range tt.wantMissing {
 				assert.NotContains(t, got, missing)
+			}
+			errorFrames := strings.Count(got, "data: {\"error\"") + strings.Count(got, "data: {\"type\":\"error\"")
+			assert.LessOrEqual(t, errorFrames, 1, "one error frame, not two")
+			if strings.Contains(got, `"code":"stream_interrupted"`) {
+				assert.True(t, strings.HasSuffix(got, "\"code\":\"stream_interrupted\"}}\n\ndata: [DONE]\n\n"), "the error frame is the last before [DONE]")
 			}
 			interrupted := strings.Contains(got, "stream_interrupted") || strings.Contains(got, "event: error")
 			assert.Equal(t, interrupted, info.StreamStatus.HasErrors(), "an interruption is recorded for the request log")
