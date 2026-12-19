@@ -349,6 +349,11 @@ func Register(c *gin.Context) {
 		return cleanUser.Insert(inviterId)
 	})
 	if err != nil {
+		// No account was made, so the claimed email code stays usable for
+		// another try, as with another phone number after losing a race.
+		if requireEmail {
+			common.RestoreCodeWithKey(verifiedEmail, user.VerificationCode, common.EmailVerificationPurpose)
+		}
 		if errors.Is(err, model.ErrEmailAlreadyTaken) {
 			common.ApiErrorT(c, "Email address is already in use")
 			return
