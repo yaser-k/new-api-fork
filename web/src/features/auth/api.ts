@@ -18,7 +18,10 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import axios from 'axios'
 
-import { currentInterfaceLanguage } from '@/i18n/languages'
+import {
+  convertDetectedLanguage,
+  currentInterfaceLanguage,
+} from '@/i18n/languages'
 import { api, refreshAuthentication, type RefreshOutcome } from '@/lib/api'
 import { AuthOperationError } from '@/lib/secure-verification'
 import {
@@ -150,13 +153,23 @@ export async function logout(): Promise<ApiResponse> {
 // Password Management
 // ----------------------------------------------------------------------------
 
+// A request that sends an account mail states the interface language as
+// `language` when the browser's own first language is another one. When it is
+// the same, the request's Accept-Language already states it.
+function accountMailLanguage(): { language?: string } {
+  const language = currentInterfaceLanguage()
+  const browser = convertDetectedLanguage(globalThis.navigator?.language ?? '')
+  if (browser === language || browser.split('-')[0] === language) return {}
+  return { language }
+}
+
 // Send password reset email
 export async function sendPasswordResetEmail(
   email: string,
   turnstile?: string
 ): Promise<ApiResponse> {
   const res = await api.get('/api/reset_password', {
-    params: { email, turnstile, language: currentInterfaceLanguage() },
+    params: { email, turnstile, ...accountMailLanguage() },
   })
   return res.data
 }
@@ -264,7 +277,7 @@ export async function sendEmailVerification(
   turnstile?: string
 ): Promise<ApiResponse> {
   const res = await api.get('/api/verification', {
-    params: { email, turnstile, language: currentInterfaceLanguage() },
+    params: { email, turnstile, ...accountMailLanguage() },
   })
   return res.data
 }

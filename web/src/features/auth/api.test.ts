@@ -229,4 +229,35 @@ describe('the interface language of a signed-out page', () => {
       )
     }
   )
+
+  test('with the browser language as the interface, the mail requests leave it to Accept-Language', async () => {
+    await i18next.changeLanguage('fa')
+    const browser = vi
+      .spyOn(globalThis.navigator, 'language', 'get')
+      .mockReturnValue('fa-IR')
+    const get = vi
+      .spyOn(api, 'get')
+      .mockResolvedValue({ data: { success: true } })
+    const post = vi
+      .spyOn(api, 'post')
+      .mockResolvedValue({ data: { success: true } })
+
+    await sendEmailVerification('visitor@example.com', 'turnstile-token')
+    await sendPasswordResetEmail('visitor@example.com', 'turnstile-token')
+    await register({ username: 'visitor', password: 'visitor-password' })
+    browser.mockRestore()
+
+    expect(get).toHaveBeenNthCalledWith(1, '/api/verification', {
+      params: { email: 'visitor@example.com', turnstile: 'turnstile-token' },
+    })
+    expect(get).toHaveBeenNthCalledWith(2, '/api/reset_password', {
+      params: { email: 'visitor@example.com', turnstile: 'turnstile-token' },
+    })
+    // The new account still keeps the interface language.
+    expect(post).toHaveBeenCalledExactlyOnceWith(
+      '/api/user/register',
+      { username: 'visitor', password: 'visitor-password', language: 'fa' },
+      expect.anything()
+    )
+  })
 })
