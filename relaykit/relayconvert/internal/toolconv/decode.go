@@ -3,6 +3,7 @@ package toolconv
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 
@@ -14,10 +15,10 @@ import (
 
 const maxClaudeWebSearchUses = 1000
 
-func ExtractRequest(format types.RelayFormat, request any) (any, Set, error) {
-	switch format {
+func ExtractRequest(from, to types.RelayFormat, request any) (any, Set, error) {
+	switch from {
 	case types.RelayFormatOpenAI:
-		return extractOpenAIChatRequest(request)
+		return extractOpenAIChatRequest(request, to == types.RelayFormatOpenAIResponses)
 	case types.RelayFormatOpenAIResponses:
 		return extractOpenAIResponsesRequest(request)
 	case types.RelayFormatClaude:
@@ -25,11 +26,11 @@ func ExtractRequest(format types.RelayFormat, request any) (any, Set, error) {
 	case types.RelayFormatGemini:
 		return extractGeminiRequest(request)
 	default:
-		return request, Set{Source: format}, nil
+		return request, Set{Source: from}, nil
 	}
 }
 
-func extractOpenAIChatRequest(request any) (any, Set, error) {
+func extractOpenAIChatRequest(request any, allowFlatCustom bool) (any, Set, error) {
 	source, ok := request.(*dto.GeneralOpenAIRequest)
 	if !ok {
 		value, valueOK := request.(dto.GeneralOpenAIRequest)
@@ -72,10 +73,66 @@ func extractOpenAIChatRequest(request any) (any, Set, error) {
 			})
 			continue
 		}
-		if len(tool.Custom) == 0 {
-			return nil, Set{}, fmt.Errorf("tools[%d] has unsupported type %q without a native payload", index, tool.Type)
+		payload := tool.Custom
+		if len(payload) == 0 {
+			if !allowFlatCustom || tool.Type != dto.CustomType {
+				return nil, Set{}, fmt.Errorf("tools[%d] has unsupported type %q without a native payload", index, tool.Type)
+			}
+			// Some Chat clients send a Responses-style tool. MarshalJSON keeps
+			// its top-level name, description and format in the original JSON.
+			var err error
+			payload, err = kitutil.Marshal(tool)
+			if err != nil {
+				return nil, Set{}, fmt.Errorf("tools[%d]: %w", index, err)
+			}
 		}
-		definition, err := decodeOpenAIResponsesDefinition(tool.Custom)
+		if tool.Type == dto.CustomType {
+			var custom map[string]any
+			if err := kitutil.Unmarshal(payload, &custom); err != nil {
+				return nil, Set{}, fmt.Errorf("tools[%d].custom: %w", index, err)
+			}
+			innerType := strings.TrimSpace(kitutil.Interface2String(custom["type"]))
+			if innerType == "" || innerType == dto.CustomType {
+				name, _ := custom["name"].(string)
+				name = strings.TrimSpace(name)
+				if name == "" {
+					return nil, Set{}, fmt.Errorf("tools[%d] custom tool requires a name", index)
+				}
+				responsesTool := make(map[string]any, len(custom)+2)
+				for key, value := range custom {
+					if key == "type" || key == "name" {
+						continue
+					}
+					if key == "format" {
+						if formatMap, ok := value.(map[string]any); ok && strings.TrimSpace(kitutil.Interface2String(formatMap["type"])) == "grammar" {
+							if grammarMap, ok := formatMap["grammar"].(map[string]any); ok {
+								flattened := make(map[string]any, len(grammarMap)+1)
+								maps.Copy(flattened, grammarMap)
+								flattened["type"] = "grammar"
+								responsesTool[key] = flattened
+								continue
+							}
+						}
+					}
+					responsesTool[key] = value
+				}
+				responsesTool["type"] = dto.CustomType
+				responsesTool["name"] = name
+				rawTool, err := kitutil.Marshal(responsesTool)
+				if err != nil {
+					return nil, Set{}, fmt.Errorf("tools[%d].custom: %w", index, err)
+				}
+				set.Definitions = append(set.Definitions, Definition{
+					Kind:       KindNative,
+					Execution:  ExecutionClient,
+					NativeType: dto.CustomType,
+					Name:       name,
+					Raw:        rawTool,
+				})
+				continue
+			}
+		}
+		definition, err := decodeOpenAIResponsesDefinition(payload)
 		if err != nil {
 			return nil, Set{}, fmt.Errorf("tools[%d]: %w", index, err)
 		}
@@ -99,7 +156,7 @@ func extractOpenAIChatRequest(request any) (any, Set, error) {
 		})
 	}
 
-	if choice, err := decodeOpenAIChatChoice(source.ToolChoice); err != nil {
+	if choice, err := decodeOpenAIChatChoice(source.ToolChoice, allowFlatCustom); err != nil {
 		return nil, Set{}, err
 	} else if choice != nil {
 		set.Choice = choice
@@ -405,7 +462,7 @@ func decodeOpenAIResponsesDefinition(raw json.RawMessage) (Definition, error) {
 			Function: &Function{
 				Name:        strings.TrimSpace(kitutil.Interface2String(tool["name"])),
 				Description: kitutil.Interface2String(tool["description"]),
-				Parameters:  tool["parameters"],
+				Parameters:  kitutil.ObjectMember(raw, "parameters"),
 				Strict:      boolPointer(tool, "strict"),
 			},
 		}, nil
@@ -512,7 +569,7 @@ func decodeClaudeDefinition(raw json.RawMessage) (Definition, error) {
 			Function: &Function{
 				Name:        strings.TrimSpace(kitutil.Interface2String(tool["name"])),
 				Description: kitutil.Interface2String(tool["description"]),
-				Parameters:  tool["input_schema"],
+				Parameters:  kitutil.ObjectMember(raw, "input_schema"),
 				Strict:      boolPointer(tool, "strict"),
 			},
 		}, nil
@@ -532,21 +589,27 @@ func decodeGeminiDefinitions(raw json.RawMessage) ([]Definition, error) {
 		return nil, err
 	}
 	definitions := make([]Definition, 0)
-	if functions, ok := tool["functionDeclarations"].([]any); ok {
-		for _, value := range functions {
-			function, ok := value.(map[string]any)
-			if !ok {
+	if _, ok := tool["functionDeclarations"].([]any); ok {
+		var declarations struct {
+			FunctionDeclarations []json.RawMessage `json:"functionDeclarations"`
+		}
+		if err := kitutil.Unmarshal(raw, &declarations); err != nil {
+			return nil, err
+		}
+		for _, declaration := range declarations.FunctionDeclarations {
+			var function map[string]any
+			if err := kitutil.Unmarshal(declaration, &function); err != nil || function == nil {
 				continue
 			}
-			parameters := function["parameters"]
+			parametersKey := "parameters"
 			parametersJSONSchema, hasParametersJSONSchema := function["parametersJsonSchema"]
-			if parameters != nil && hasParametersJSONSchema && parametersJSONSchema != nil {
+			if function["parameters"] != nil && hasParametersJSONSchema && parametersJSONSchema != nil {
 				return nil, fmt.Errorf("function %q declares both parameters and parametersJsonSchema", strings.TrimSpace(kitutil.Interface2String(function["name"])))
 			}
-			if parameters == nil && hasParametersJSONSchema {
-				parameters = parametersJSONSchema
+			if function["parameters"] == nil && hasParametersJSONSchema {
+				parametersKey = "parametersJsonSchema"
 			}
-			functionRaw, err := rawJSON(map[string]any{"functionDeclarations": []any{value}})
+			functionRaw, err := rawJSON(map[string]any{"functionDeclarations": []json.RawMessage{declaration}})
 			if err != nil {
 				return nil, err
 			}
@@ -558,7 +621,7 @@ func decodeGeminiDefinitions(raw json.RawMessage) ([]Definition, error) {
 				Function: &Function{
 					Name:          strings.TrimSpace(kitutil.Interface2String(function["name"])),
 					Description:   kitutil.Interface2String(function["description"]),
-					Parameters:    parameters,
+					Parameters:    kitutil.ObjectMember(declaration, parametersKey),
 					OpenAPISchema: function["parameters"] != nil,
 				},
 			})
@@ -692,7 +755,7 @@ func decodeOpenAIChatLocation(raw json.RawMessage) (*ApproximateLocation, error)
 	return locationFromMap(location), nil
 }
 
-func decodeOpenAIChatChoice(value any) (*Choice, error) {
+func decodeOpenAIChatChoice(value any, allowFlatCustom bool) (*Choice, error) {
 	if value == nil {
 		return nil, nil
 	}
@@ -707,7 +770,21 @@ func decodeOpenAIChatChoice(value any) (*Choice, error) {
 	if err := kitutil.Unmarshal(raw, &choice); err != nil {
 		return nil, fmt.Errorf("invalid Chat tool_choice: %w", err)
 	}
-	if strings.TrimSpace(kitutil.Interface2String(choice["type"])) != "function" {
+	choiceType := strings.TrimSpace(kitutil.Interface2String(choice["type"]))
+	if choiceType == dto.CustomType {
+		payload, nested := choice["custom"]
+		if !nested && allowFlatCustom {
+			payload = choice
+		}
+		custom, _ := payload.(map[string]any)
+		name, _ := custom["name"].(string)
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return nil, fmt.Errorf("Chat custom tool_choice requires a name")
+		}
+		return &Choice{Mode: ChoiceNamed, Kind: KindNative, Name: name, NativeType: dto.CustomType}, nil
+	}
+	if choiceType != "function" {
 		return &Choice{Mode: ChoiceOpaque, Raw: cloneRaw(raw)}, nil
 	}
 	function, _ := choice["function"].(map[string]any)

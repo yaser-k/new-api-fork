@@ -40,8 +40,12 @@ import {
 import { CHANNEL_TYPE_ADVANCED_CUSTOM } from '../../lib/advanced-custom'
 import {
   CHANNEL_FORM_DEFAULT_VALUES,
+  transformChannelToFormDefaults,
+  transformFormDataToCreatePayload,
+  transformFormDataToUpdatePayload,
   type ChannelFormValues,
 } from '../../lib/channel-form'
+import { channelSchema } from '../../types'
 import { ChannelQuickOptions } from '../channel-quick-options'
 import type { PassthroughKind } from '../dialogs/passthrough-warning-dialog'
 
@@ -220,6 +224,43 @@ describe('header passthrough quick option', () => {
 })
 
 describe('body passthrough quick option', () => {
+  test.each([
+    { channelType: 1, enabled: true },
+    { channelType: CHANNEL_TYPE_ADVANCED_CUSTOM, enabled: true },
+    { channelType: CHANNEL_TYPE_ADVANCED_CUSTOM, enabled: false },
+    { channelType: CHANNEL_TYPE_ADVANCED_CUSTOM, enabled: undefined },
+  ])(
+    'channel type $channelType preserves body passthrough $enabled through create, update and reload',
+    ({ channelType, enabled }) => {
+      const channel = channelSchema.parse({
+        id: 42,
+        name: 'Body passthrough channel',
+        type: channelType,
+        key: '',
+        status: 1,
+        created_time: 0,
+        test_time: 0,
+        response_time: 0,
+        balance_updated_time: 0,
+        setting: JSON.stringify({ pass_through_body_enabled: enabled }),
+      })
+      const values = transformChannelToFormDefaults(channel)
+      const payloads = [
+        transformFormDataToCreatePayload(values).channel,
+        transformFormDataToUpdatePayload(values, channel.id),
+      ]
+      for (const payload of payloads) {
+        expect(
+          JSON.parse(payload.setting ?? '{}').pass_through_body_enabled
+        ).toBe(enabled === true)
+        expect(
+          transformChannelToFormDefaults({ ...channel, ...payload })
+            .pass_through_body_enabled
+        ).toBe(enabled === true)
+      }
+    }
+  )
+
   test('enabling asks for confirmation and disabling does not', async () => {
     const user = userEvent.setup()
     const confirm = vi.fn(() => Promise.resolve(true))
@@ -261,6 +302,102 @@ describe('body passthrough quick option', () => {
   })
 })
 
+describe("don't charge failures without output quick option", () => {
+  const NO_CHARGE_SWITCH = { name: "Don't charge failures without output" }
+
+  test('enabling warns first, waives the charge only after the user confirms and shows the switch in the warning color', async () => {
+    const user = userEvent.setup()
+    const saved: ChannelFormValues[] = []
+    render(
+      <QuickOptionsHarness
+        confirm={() => Promise.resolve(true)}
+        onSave={(values) => saved.push(values)}
+      />
+    )
+    const toggle = screen.getByRole('switch', NO_CHARGE_SWITCH)
+    await user.click(toggle)
+    const dialog = await screen.findByRole('alertdialog')
+    expect(dialog).toHaveTextContent("Don't charge failures without output?")
+    expect(dialog).toHaveTextContent(
+      'The upstream may still bill; you cover the loss yourself'
+    )
+    expect(toggle).not.toBeChecked()
+    await user.click(
+      screen.getByRole('button', { name: 'OK, I understand the risk of loss' })
+    )
+    await waitFor(() => expect(toggle).toBeChecked())
+    expect(toggle).toHaveClass('data-checked:bg-warning')
+    expect(screen.getByRole('switch', BODY_SWITCH)).not.toHaveClass(
+      'data-checked:bg-warning'
+    )
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(saved).toHaveLength(1))
+    expect(saved[0].no_charge_empty_failure).toBe(true)
+  })
+
+  test('cancelling the warning keeps charging these failures', async () => {
+    const user = userEvent.setup()
+    render(<QuickOptionsHarness confirm={() => Promise.resolve(true)} />)
+    const toggle = screen.getByRole('switch', NO_CHARGE_SWITCH)
+    await user.click(toggle)
+    await screen.findByRole('alertdialog')
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() =>
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    )
+    expect(toggle).not.toBeChecked()
+  })
+
+  test('turning the waiver off takes effect without a warning', async () => {
+    const user = userEvent.setup()
+    render(
+      <QuickOptionsHarness
+        confirm={() => Promise.resolve(true)}
+        values={{ no_charge_empty_failure: true }}
+      />
+    )
+    const toggle = screen.getByRole('switch', NO_CHARGE_SWITCH)
+    expect(toggle).toBeChecked()
+    await user.click(toggle)
+    expect(toggle).not.toBeChecked()
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+  })
+
+  test.each([true, false])(
+    'waiver %s survives create, update and reload, and is omitted from settings when off',
+    (enabled) => {
+      const channel = channelSchema.parse({
+        id: 43,
+        name: 'Empty failure channel',
+        type: 14,
+        key: '',
+        status: 1,
+        created_time: 0,
+        test_time: 0,
+        response_time: 0,
+        balance_updated_time: 0,
+        setting: JSON.stringify(
+          enabled ? { no_charge_empty_failure: true } : {}
+        ),
+      })
+      const values = transformChannelToFormDefaults(channel)
+      expect(values.no_charge_empty_failure).toBe(enabled)
+      const payloads = [
+        transformFormDataToCreatePayload(values).channel,
+        transformFormDataToUpdatePayload(values, channel.id),
+      ]
+      for (const payload of payloads) {
+        const setting = JSON.parse(payload.setting ?? '{}')
+        expect(setting.no_charge_empty_failure).toBe(enabled ? true : undefined)
+        expect(
+          transformChannelToFormDefaults({ ...channel, ...payload })
+            .no_charge_empty_failure
+        ).toBe(enabled)
+      }
+    }
+  )
+})
+
 test('task plugin channels hide both passthrough switches', () => {
   render(
     <QuickOptionsHarness
@@ -270,6 +407,11 @@ test('task plugin channels hide both passthrough switches', () => {
   )
   expect(screen.queryByRole('switch', BODY_SWITCH)).not.toBeInTheDocument()
   expect(screen.queryByRole('switch', HEADERS_SWITCH)).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('switch', {
+      name: "Don't charge failures without output",
+    })
+  ).not.toBeInTheDocument()
   expect(
     screen.getByRole('switch', { name: 'Auto-disable channel' })
   ).toBeInTheDocument()
