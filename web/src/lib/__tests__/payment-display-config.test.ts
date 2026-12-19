@@ -23,6 +23,7 @@ import { mapStatusDataToConfig } from '../status-query'
 
 const FSI = '\u2068'
 const PDI = '\u2069'
+const RLM = '\u200F'
 
 describe('payment display settings from /api/status', () => {
   test('a status without them is the unset setting', () => {
@@ -90,9 +91,22 @@ describe('withPaymentCurrencyName', () => {
     expect(withPaymentCurrencyName('6,250', '')).toBe('6,250')
   })
 
-  test('isolates a name in a right-to-left script from the digits before it', () => {
-    expect(withPaymentCurrencyName('6,250', 'ש"ח')).toBe(
+  test('isolates a name in a right-to-left script from the digits around it', () => {
+    expect(withPaymentCurrencyName('6,250', 'ש"ח')).toContain(
       `6,250 ${FSI}ש"ח${PDI}`
     )
+  })
+
+  // A translation may wrap the amount in a first-strong isolate. Digits and
+  // a nested isolate are not strong, so without a strong character of its own
+  // the amount would run left to right there, the name before the number.
+  test('an amount with a right-to-left name opens with a right-to-left mark', () => {
+    expect(withPaymentCurrencyName('6,250', 'ש"ח')).toBe(
+      `${RLM}6,250 ${FSI}ש"ח${PDI}`
+    )
+  })
+
+  test('an amount with a left-to-right name carries no mark', () => {
+    expect(withPaymentCurrencyName('6,250', 'Coin')).not.toContain(RLM)
   })
 })

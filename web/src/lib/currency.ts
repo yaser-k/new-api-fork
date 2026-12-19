@@ -214,9 +214,17 @@ export function stripCurrencyIsolates(text: string): string {
 /**
  * An amount to pay followed by the name of the currency it is paid in, or the
  * amount alone on a site that names none.
+ *
+ * A name in a right-to-left script is isolated, so the amount holds no strong
+ * character of its own: a translation that wraps the amount in a first-strong
+ * isolate would run it left to right, the name before the number. A RIGHT-TO-
+ * LEFT MARK in front makes such a wrapper read right to left, and changes
+ * nothing where the amount already stands in right-to-left text.
  */
 export function withPaymentCurrencyName(amount: string, name: string): string {
-  return name ? `${amount} ${isolateCurrencySymbol(name)}` : amount
+  if (!name) return amount
+  const mark = STRONG_RTL_CHAR.test(name) ? '\u200F' : ''
+  return `${mark}${amount} ${isolateCurrencySymbol(name)}`
 }
 
 function getConfig(): CurrencyConfig {
