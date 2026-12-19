@@ -53,6 +53,11 @@ type InterfaceSetting struct {
 	// US dollar), rounded to a whole number and followed by the payment
 	// currency name. False shows the plan price in US dollars.
 	PlanPriceByTopupPrice bool `json:"plan_price_by_topup_price"`
+	// PaymentTaxPercent is for display only. Above zero, every amount to pay
+	// is shown with the tax on it (the amount times the percent, rounded to a
+	// whole number) and their total. The app itself charges no tax: the
+	// payment gateway behind it adds the tax to what the customer pays.
+	PaymentTaxPercent float64 `json:"payment_tax_percent"`
 }
 
 var interfaceSetting = InterfaceSetting{
@@ -64,6 +69,7 @@ var interfaceSetting = InterfaceSetting{
 	TextOverrides:         map[string]map[string]string{},
 	PaymentCurrencyNames:  map[string]string{},
 	PlanPriceByTopupPrice: false,
+	PaymentTaxPercent:     0,
 }
 
 func init() {

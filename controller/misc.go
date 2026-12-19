@@ -88,6 +88,7 @@ func GetStatus(c *gin.Context) {
 		"interface_text_overrides":      operation_setting.GetInterfaceSetting().TextOverrides,
 		"payment_currency_names":        operation_setting.GetInterfaceSetting().PaymentCurrencyNames,
 		"plan_price_by_topup_price":     operation_setting.GetInterfaceSetting().PlanPriceByTopupPrice,
+		"payment_tax_percent":           operation_setting.GetInterfaceSetting().PaymentTaxPercent,
 		"enable_batch_update":           common.BatchUpdateEnabled,
 		"enable_drawing":                common.DrawingEnabled,
 		"enable_task":                   common.TaskEnabled,
