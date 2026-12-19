@@ -359,6 +359,13 @@ func (s *Stream) Finish(c *gin.Context, info *relaycommon.RelayInfo, streamErr *
 		helper.SendStreamInterrupted(c, info)
 		return s.Usage, nil
 	}
+	// A stream without a single event on a channel that does not charge such
+	// failures is left to WaiveEmptyStreamFailure, which fails the attempt so
+	// another channel can answer; closing frames written here would end the
+	// client's stream first.
+	if info.ChannelSetting.NoChargeEmptyFailure && info.StreamStatus.EndedWithoutEvent() {
+		return s.Usage, nil
+	}
 	switch info.RelayFormat {
 	case types.RelayFormatOpenAI:
 		if info.ShouldIncludeUsage {
