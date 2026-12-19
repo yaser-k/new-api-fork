@@ -99,7 +99,8 @@ func fetchCodexChannelWhamData(
 		return
 	}
 
-	client, err := service.GetHttpClientWithProxy(ch.GetSetting().Proxy)
+	setting := ch.GetSetting()
+	client, err := service.GetHttpClientWithProxySettings(setting.Proxy, setting)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -119,7 +120,7 @@ func fetchCodexChannelWhamData(
 		refreshCtx, refreshCancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
 		defer refreshCancel()
 
-		res, refreshErr := service.RefreshCodexOAuthTokenWithProxy(refreshCtx, oauthKey.RefreshToken, ch.GetSetting().Proxy)
+		res, refreshErr := service.RefreshCodexOAuthTokenWithProxy(refreshCtx, oauthKey.RefreshToken, setting.Proxy)
 		if refreshErr == nil {
 			oauthKey.AccessToken = res.AccessToken
 			oauthKey.RefreshToken = res.RefreshToken
@@ -131,7 +132,9 @@ func fetchCodexChannelWhamData(
 
 			encoded, encErr := common.Marshal(oauthKey)
 			if encErr == nil {
-				_ = model.DB.Model(&model.Channel{}).Where("id = ?", ch.Id).Update("key", string(encoded)).Error
+				if model.DB.Model(&model.Channel{}).Where("id = ?", ch.Id).Update("key", string(encoded)).Error == nil {
+					model.BumpSyncTopic(model.SyncTopicChannels)
+				}
 				model.InitChannelCache()
 			}
 
@@ -146,12 +149,15 @@ func fetchCodexChannelWhamData(
 		}
 	}
 
+	ok := statusCode >= 200 && statusCode < 300
+	if !ok {
+		body = []byte(common.PublicErrorFieldsJSON(string(body)))
+	}
 	var payload any
 	if common.Unmarshal(body, &payload) != nil {
 		payload = string(body)
 	}
 
-	ok := statusCode >= 200 && statusCode < 300
 	resp := gin.H{
 		"success":         ok,
 		"message":         "",
