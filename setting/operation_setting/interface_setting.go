@@ -1,11 +1,27 @@
 package operation_setting
 
-import "github.com/QuantumNous/new-api/setting/config"
+import (
+	"fmt"
+	"unicode/utf8"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting/config"
+)
+
+const (
+	// InterfaceTextOverridesOption is the option key of TextOverrides.
+	InterfaceTextOverridesOption = "interface_setting.text_overrides"
+	// maxTextOverridesPerLanguage bounds the texts one language may replace.
+	maxTextOverridesPerLanguage = 500
+	// maxTextOverrideLength bounds one replacement text, in characters.
+	maxTextOverrideLength = 500
+)
 
 // InterfaceSetting holds an operator's choices for the web interface's
-// languages. Every field is optional: left empty, the interface behaves as it
-// does without this setting (every shipped language, the browser's language
-// first, the general custom currency symbol).
+// languages and texts. Every field is optional: left empty, the interface
+// behaves as it does without this setting (every shipped language, the
+// browser's language first, the general custom currency symbol, the shipped
+// texts, payment amounts without a currency name, plan prices in US dollars).
 type InterfaceSetting struct {
 	// Languages lists the interface language codes the language menu offers,
 	// in the order it offers them (for example ["en", "fr"]). Empty offers
@@ -23,6 +39,20 @@ type InterfaceSetting struct {
 	// actions at the right, while the navigation links and the page keep the
 	// language's direction. False mirrors the bars with the page.
 	KeepHeaderLTR bool `json:"keep_header_ltr"`
+	// TextOverrides maps an interface language code to the interface texts an
+	// operator replaces in that language: source text (the key of the
+	// interface's locale files) to the text shown instead. A text without an
+	// entry keeps its shipped translation.
+	TextOverrides map[string]map[string]string `json:"text_overrides"`
+	// PaymentCurrencyNames maps an interface language code to the name of the
+	// currency customers pay in, shown beside every amount to pay. A language
+	// without an entry shows the amounts alone.
+	PaymentCurrencyNames map[string]string `json:"payment_currency_names"`
+	// PlanPriceByTopupPrice shows a subscription plan's price as the plan price
+	// multiplied by the top-up price (the Price option, payment currency per
+	// US dollar), rounded to a whole number and followed by the payment
+	// currency name. False shows the plan price in US dollars.
+	PlanPriceByTopupPrice bool `json:"plan_price_by_topup_price"`
 }
 
 var interfaceSetting = InterfaceSetting{
@@ -30,6 +60,10 @@ var interfaceSetting = InterfaceSetting{
 	DefaultLanguage: "",
 	CurrencySymbols: map[string]string{},
 	KeepHeaderLTR:   false,
+
+	TextOverrides:         map[string]map[string]string{},
+	PaymentCurrencyNames:  map[string]string{},
+	PlanPriceByTopupPrice: false,
 }
 
 func init() {
@@ -39,4 +73,26 @@ func init() {
 // GetInterfaceSetting returns the interface language setting.
 func GetInterfaceSetting() *InterfaceSetting {
 	return &interfaceSetting
+}
+
+// ValidateInterfaceTextOverrides checks a text_overrides option value before
+// it is saved: a JSON object of language code to (source text to replacement),
+// within the per-language and per-text limits. The whole setting is answered
+// by /api/status, so the limits keep that answer small.
+func ValidateInterfaceTextOverrides(value string) error {
+	var overrides map[string]map[string]string
+	if err := common.UnmarshalJsonStr(value, &overrides); err != nil {
+		return fmt.Errorf("interface text overrides must be a JSON object of language code to an object of source text to replacement text: %w", err)
+	}
+	for language, texts := range overrides {
+		if len(texts) > maxTextOverridesPerLanguage {
+			return fmt.Errorf("interface text overrides for language %q have %d entries; the limit is %d", language, len(texts), maxTextOverridesPerLanguage)
+		}
+		for source, text := range texts {
+			if utf8.RuneCountInString(text) > maxTextOverrideLength {
+				return fmt.Errorf("the interface text override of %q in language %q is longer than %d characters", source, language, maxTextOverrideLength)
+			}
+		}
+	}
+	return nil
 }
