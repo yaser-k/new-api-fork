@@ -34,7 +34,9 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import { usePaymentCurrencyName } from '@/hooks/use-payment-currency-name'
 import { toIntlLocale } from '@/i18n/languages'
+import { withPaymentCurrencyName } from '@/lib/currency'
 import { formatFixed, formatNumber } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { useSystemConfigStore } from '@/stores/system-config-store'
@@ -118,6 +120,9 @@ export function RechargeFormCard({
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const [localAmount, setLocalAmount] = useState(topupAmount.toString())
+  const paymentCurrencyName = usePaymentCurrencyName()
+  const payable = (amount: number) =>
+    withPaymentCurrencyName(formatCurrency(amount, locale), paymentCurrencyName)
   // A site that counts balance in quota tops up quota, in whole US dollars of
   // it: an amount between two steps would be charged in full and credited
   // rounded down.
@@ -129,8 +134,7 @@ export function RechargeFormCard({
       ? { quotaPerUnit: siteCurrency.quotaPerUnit }
       : undefined
   const amountOffStep =
-    quotaAmounts !== undefined &&
-    topupAmount % quotaAmounts.quotaPerUnit !== 0
+    quotaAmounts !== undefined && topupAmount % quotaAmounts.quotaPerUnit !== 0
 
   useEffect(() => {
     // Empty string must survive, otherwise the field can never be cleared
@@ -294,8 +298,8 @@ export function RechargeFormCard({
                                 t={t}
                                 i18nKey='Pay {{amount}} <savings>• Save {{saved}}</savings>'
                                 values={{
-                                  amount: formatCurrency(actualPrice, locale),
-                                  saved: formatCurrency(savedAmount, locale),
+                                  amount: payable(actualPrice),
+                                  saved: payable(savedAmount),
                                 }}
                                 components={{
                                   savings: <span className='text-green-600' />,
@@ -303,7 +307,7 @@ export function RechargeFormCard({
                               />
                             ) : (
                               t('Pay {{amount}}', {
-                                amount: formatCurrency(actualPrice, locale),
+                                amount: payable(actualPrice),
                               })
                             )}
                           </div>
@@ -346,7 +350,7 @@ export function RechargeFormCard({
                       <Skeleton className='h-5 w-16' />
                     ) : (
                       <span className='text-sm font-semibold'>
-                        {formatCurrency(paymentAmount, locale)}
+                        {payable(paymentAmount)}
                         <PaymentUsdFigure
                           amount={paymentAmount}
                           priceRatio={priceRatio}

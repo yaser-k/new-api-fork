@@ -211,6 +211,14 @@ export function stripCurrencyIsolates(text: string): string {
   return text.replaceAll(/[\u2068\u2069]/g, '')
 }
 
+/**
+ * An amount to pay followed by the name of the currency it is paid in, or the
+ * amount alone on a site that names none.
+ */
+export function withPaymentCurrencyName(amount: string, name: string): string {
+  return name ? `${amount} ${isolateCurrencySymbol(name)}` : amount
+}
+
 function getConfig(): CurrencyConfig {
   const { config } = useSystemConfigStore.getState()
   const currency = config?.currency ?? DEFAULT_CURRENCY_CONFIG

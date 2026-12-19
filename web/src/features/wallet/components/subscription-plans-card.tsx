@@ -51,11 +51,16 @@ import {
   updateBillingPreference,
 } from '@/features/subscriptions/api'
 import { SubscriptionPurchaseDialog } from '@/features/subscriptions/components/dialogs/subscription-purchase-dialog'
-import { formatDuration, formatResetPeriod } from '@/features/subscriptions/lib'
+import {
+  formatDuration,
+  formatPlanPrice,
+  formatResetPeriod,
+} from '@/features/subscriptions/lib'
 import type {
   PlanRecord,
   UserSubscriptionRecord,
 } from '@/features/subscriptions/types'
+import { usePaymentCurrencyName } from '@/hooks/use-payment-currency-name'
 import { toIntlLocale } from '@/i18n/languages'
 import {
   appendPercentSign,
@@ -66,6 +71,7 @@ import {
 import { handleServerError } from '@/lib/handle-server-error'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
+import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import type { PaymentMethod, TopupInfo } from '../types'
 
@@ -108,6 +114,8 @@ export function SubscriptionPlansCard({
 }: SubscriptionPlansCardProps) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const payment = useSystemConfigStore((state) => state.config.payment)
+  const paymentCurrencyName = usePaymentCurrencyName()
 
   const [plans, setPlans] = useState<PlanRecord[]>([])
   const [activeSubscriptions, setActiveSubscriptions] = useState<
@@ -547,9 +555,10 @@ export function SubscriptionPlansCard({
               const plan = p?.plan
               if (!plan) return null
               const totalAmount = Number(plan.total_amount || 0)
-              const price = formatFixed(
+              const price = formatPlanPrice(
                 Number(plan.price_amount || 0),
-                2,
+                payment,
+                paymentCurrencyName,
                 locale
               )
               const isPopular = index === 0 && plans.length > 1
@@ -605,7 +614,7 @@ export function SubscriptionPlansCard({
 
                     <div className='py-2'>
                       <span className='text-primary text-2xl font-bold'>
-                        ${price}
+                        {price}
                       </span>
                     </div>
 

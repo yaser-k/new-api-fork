@@ -1,0 +1,85 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { describe, expect, test } from 'vitest'
+
+import { withPaymentCurrencyName } from '../currency'
+import { mapStatusDataToConfig } from '../status-query'
+
+const FSI = '\u2068'
+const PDI = '\u2069'
+
+describe('payment display settings from /api/status', () => {
+  test('a status without them is the unset setting', () => {
+    expect(mapStatusDataToConfig({}).payment).toEqual({
+      currencyNames: {},
+      planPriceByTopupPrice: false,
+      topupPrice: 1,
+    })
+  })
+
+  test('keeps the names of shipped languages, trimmed, and the plan price switch', () => {
+    const config = mapStatusDataToConfig({
+      payment_currency_names: {
+        en: ' Coin ',
+        fr: 'Pièce',
+        xx: 'X',
+        ja: '',
+        vi: 7,
+      },
+      plan_price_by_topup_price: true,
+      price: 1250,
+    })
+
+    expect(config.payment).toEqual({
+      currencyNames: { en: 'Coin', fr: 'Pièce' },
+      planPriceByTopupPrice: true,
+      topupPrice: 1250,
+    })
+  })
+
+  test('a malformed setting is the unset setting', () => {
+    const config = mapStatusDataToConfig({
+      payment_currency_names: ['Coin'],
+      plan_price_by_topup_price: 'true',
+      price: 'free',
+    })
+
+    expect(config.payment).toEqual({
+      currencyNames: {},
+      planPriceByTopupPrice: false,
+      topupPrice: 1,
+    })
+  })
+})
+
+describe('withPaymentCurrencyName', () => {
+  test('follows the amount with the name', () => {
+    expect(withPaymentCurrencyName('6,250', 'Coin')).toBe('6,250 Coin')
+  })
+
+  test('without a name the amount stands alone', () => {
+    expect(withPaymentCurrencyName('6,250', '')).toBe('6,250')
+  })
+
+  test('isolates a name in a right-to-left script from the digits before it', () => {
+    expect(withPaymentCurrencyName('6,250', 'ש"ח')).toBe(
+      `6,250 ${FSI}ש"ח${PDI}`
+    )
+  })
+})
