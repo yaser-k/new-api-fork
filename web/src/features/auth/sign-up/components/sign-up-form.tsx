@@ -31,6 +31,7 @@ import {
   PasswordStrength,
 } from '@/components/password-strength'
 import { Turnstile } from '@/components/turnstile'
+import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
   Form,
@@ -74,16 +75,15 @@ export function SignUpForm({
   const [wechatCode, setWeChatCode] = useState('')
   const [isWeChatDialogOpen, setIsWeChatDialogOpen] = useState(false)
   const [isWeChatSubmitting, setIsWeChatSubmitting] = useState(false)
-  const [turnstileWidgetKey, setTurnstileWidgetKey] = useState(0)
   const legalConsentErrorMessage = t('Please agree to the legal terms first')
 
   const { status } = useStatus()
   const {
     isTurnstileEnabled,
-    turnstileSiteKey,
-    turnstileToken,
-    setTurnstileToken,
-    validateTurnstile,
+    turnstileReady,
+    turnstileWidgetKey,
+    turnstileProps,
+    consumeTurnstileToken,
   } = useTurnstile()
   const { redirectToLogin, handleLoginResult } = useAuthRedirect()
   const {
@@ -91,10 +91,7 @@ export function SignUpForm({
     secondsLeft,
     isActive,
     sendCode,
-  } = useEmailVerification({
-    turnstileToken,
-    validateTurnstile,
-  })
+  } = useEmailVerification(consumeTurnstileToken)
 
   const form = useForm<z.infer<typeof registerFormSchema>>({
     resolver: zodResolver(registerFormSchema),
@@ -112,8 +109,19 @@ export function SignUpForm({
   })
 
   const emailValue = form.watch('email')
-  // The mailed invitation link already proved the invited address.
-  const emailVerificationRequired = !invitation && !!status?.email_verification
+  // An invitation opens the sign-up whatever the registration switches say,
+  // and its mailed link already proved the invited address.
+  const registrationEnabled =
+    !!invitation ||
+    (status?.register_enabled ?? status?.data?.register_enabled ?? true)
+  const passwordRegisterEnabled =
+    !!invitation ||
+    (status?.password_register_enabled ??
+      status?.data?.password_register_enabled ??
+      true)
+  const emailVerificationRequired =
+    !invitation &&
+    (status?.email_verification ?? status?.data?.email_verification ?? false)
   const hasUserAgreement = Boolean(status?.user_agreement_enabled)
   const hasPrivacyPolicy = Boolean(status?.privacy_policy_enabled)
   const requiresLegalConsent = hasUserAgreement || hasPrivacyPolicy
@@ -122,7 +130,6 @@ export function SignUpForm({
     status?.data?.oauth_register_enabled ??
     true
   const hasWeChatLogin = Boolean(status?.wechat_login)
-  const turnstileReady = !isTurnstileEnabled || Boolean(turnstileToken)
 
   const wechatQrCodeUrl = useMemo(() => {
     return (
@@ -154,6 +161,14 @@ export function SignUpForm({
   }, [])
 
   async function onSubmit(data: z.infer<typeof registerFormSchema>) {
+    if (
+      !registrationEnabled ||
+      !passwordRegisterEnabled ||
+      isSendingCode ||
+      isLoading
+    ) {
+      return
+    }
     if (requiresLegalConsent && !agreedToLegal) {
       toast.error(legalConsentErrorMessage)
       return
@@ -171,7 +186,8 @@ export function SignUpForm({
       }
     }
 
-    if (!validateTurnstile()) return
+    const turnstileToken = consumeTurnstileToken()
+    if (turnstileToken === null) return
 
     setIsLoading(true)
     try {
@@ -197,13 +213,6 @@ export function SignUpForm({
       )
     } finally {
       setIsLoading(false)
-    }
-  }
-
-  async function handleSendVerificationCode() {
-    if (await sendCode(emailValue || '')) {
-      setTurnstileToken('')
-      setTurnstileWidgetKey((current) => current + 1)
     }
   }
 
@@ -250,6 +259,16 @@ export function SignUpForm({
     }
   }
 
+  if (!registrationEnabled) {
+    return (
+      <Alert>
+        <AlertDescription>
+          {t('New user registration has been disabled by administrator')}
+        </AlertDescription>
+      </Alert>
+    )
+  }
+
   let verificationCodeAction: ReactNode = t('Send code')
   if (isActive) {
     verificationCodeAction = t('Resend ({{seconds}}s)', {
@@ -259,13 +278,10 @@ export function SignUpForm({
     verificationCodeAction = <Loader2 className='h-4 w-4 animate-spin' />
   }
 
-  return (
-    <Form {...form}>
-      <form
-        onSubmit={form.handleSubmit(onSubmit)}
-        className={cn('grid gap-4', className)}
-        {...props}
-      >
+  let passwordFields: ReactNode
+  if (passwordRegisterEnabled) {
+    passwordFields = (
+      <>
         {invitation && (
           <div className='grid gap-2'>
             <Label htmlFor='invitation-email'>{t('Email')}</Label>
@@ -385,7 +401,7 @@ export function SignUpForm({
                   !emailValue ||
                   !turnstileReady
                 }
-                onClick={handleSendVerificationCode}
+                onClick={() => void sendCode(emailValue || '')}
               >
                 {verificationCodeAction}
               </Button>
@@ -396,14 +412,31 @@ export function SignUpForm({
         {/* Turnstile */}
         {isTurnstileEnabled && (
           <div className='mt-2'>
-            <Turnstile
-              key={turnstileWidgetKey}
-              siteKey={turnstileSiteKey}
-              onVerify={setTurnstileToken}
-            />
+            <Turnstile key={turnstileWidgetKey} {...turnstileProps} />
           </div>
         )}
+      </>
+    )
+  } else {
+    passwordFields = (
+      <Alert>
+        <AlertDescription>
+          {t(
+            'Password registration has been disabled by administrator, please use third-party account verification'
+          )}
+        </AlertDescription>
+      </Alert>
+    )
+  }
 
+  return (
+    <Form {...form}>
+      <form
+        onSubmit={form.handleSubmit(onSubmit)}
+        className={cn('grid gap-4', className)}
+        {...props}
+      >
+        {passwordFields}
         <LegalConsent
           status={status}
           checked={agreedToLegal}
@@ -412,18 +445,21 @@ export function SignUpForm({
         />
 
         {/* Submit Button */}
-        <Button
-          type='submit'
-          className='mt-2 w-full justify-center gap-2'
-          disabled={
-            isLoading ||
-            (requiresLegalConsent && !agreedToLegal) ||
-            !turnstileReady
-          }
-        >
-          {isLoading ? <Loader2 className='h-4 w-4 animate-spin' /> : null}
-          {t('Create account')}
-        </Button>
+        {passwordRegisterEnabled && (
+          <Button
+            type='submit'
+            className='mt-2 w-full justify-center gap-2'
+            disabled={
+              isLoading ||
+              isSendingCode ||
+              (requiresLegalConsent && !agreedToLegal) ||
+              !turnstileReady
+            }
+          >
+            {isLoading ? <Loader2 className='h-4 w-4 animate-spin' /> : null}
+            {t('Create account')}
+          </Button>
+        )}
 
         {oauthRegisterEnabled && !invitation && (
           <OAuthProviders
