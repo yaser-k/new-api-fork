@@ -45,6 +45,7 @@ import {
   resolveOAuthCallbackMode,
 } from '@/features/auth/lib/oauth-callback-mode'
 import type { LoginResponse } from '@/features/auth/types'
+import { currentInterfaceLanguage } from '@/i18n/languages'
 import { api } from '@/lib/api'
 import { handleServerError } from '@/lib/handle-server-error'
 import { AuthOperationError } from '@/lib/secure-verification'
@@ -214,6 +215,8 @@ function OAuthCallback() {
             state,
             error: search.error,
             error_description: search.error_description,
+            // Mail the sign-in may cause is written in this language.
+            language: currentInterfaceLanguage(),
           },
           skipBusinessError: true,
           skipAuthRefresh: true,
