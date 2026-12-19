@@ -318,7 +318,7 @@ describe('pricing on a site that counts balance in quota', () => {
         { name: '/1K', pressed: true }
       )
     ).toBeVisible()
-    expect(formatQuotaWithCurrency(750_000)).toBe('750k')
+    expect(formatQuotaWithCurrency(750_000)).toBe('750,000')
   })
 
   test('the per 1M tokens view can be chosen and left again', async () => {

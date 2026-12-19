@@ -115,7 +115,9 @@ describe('left-to-right currency symbols', () => {
     useCurrency({ quotaDisplayType: 'TOKENS', quotaPerUnit: 500000 })
     const price = { locale: 'en-US', digitsLarge: 4, abbreviate: false }
 
-    expect(formatCurrencyFromUSD(1234.5, { locale: 'en-US' })).toBe('617250k')
+    expect(formatCurrencyFromUSD(1234.5, { locale: 'en-US' })).toBe(
+      '617,250,000'
+    )
     // $3 per 1M tokens is $0.003 per 1K tokens: 1,500 quota.
     expect(formatBillingCurrencyFromUSD(0.003, price)).toBe('1,500 units')
     expect(
@@ -123,6 +125,25 @@ describe('left-to-right currency symbols', () => {
     ).toBe('1,500')
     expect(formatBillingCurrencyFromUSD(0.000075, price)).toBe('37.5 units')
     expect(getCurrencyLabel()).toBe('Tokens')
+  })
+
+  test('TOKENS mode writes a balance as the whole quota count, grouped, in the digits of the locale', () => {
+    useCurrency({ quotaDisplayType: 'TOKENS', quotaPerUnit: 500000 })
+
+    expect(formatCurrencyFromUSD(5, { locale: 'en-US' })).toBe('2,500,000')
+    expect(
+      formatCurrencyFromUSD(5, { locale: 'en-US', abbreviate: false })
+    ).toBe('2,500,000')
+    expect(formatCurrencyFromUSD(5, { locale: 'fa' })).toBe('۲٬۵۰۰٬۰۰۰')
+    expect(formatCurrencyFromUSD(0.0000015, { locale: 'en-US' })).toBe('0.75')
+  })
+
+  test('TOKENS mode still shortens a balance where a compact figure is asked for', () => {
+    useCurrency({ quotaDisplayType: 'TOKENS', quotaPerUnit: 500000 })
+
+    expect(formatCurrencyFromUSD(5, { locale: 'en-US', compact: true })).toBe(
+      '2.5M'
+    )
   })
 
   test('TOKENS mode names the quota unit by the interface text "units"', () => {
