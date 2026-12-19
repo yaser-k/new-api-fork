@@ -85,19 +85,28 @@ export function getDiscountLabel(discount: number, t: TFunction): string {
 }
 
 /**
- * Calculate pricing details for a preset amount
+ * Calculate pricing details for a preset amount.
+ *
+ * A preset is an amount in US dollars of balance, shown times the exchange
+ * rate. On a site that counts balance in quota (the Tokens display type) the
+ * preset is a quota count: pass `quota.quotaPerUnit`, the quota of one US
+ * dollar, and the preset is priced by its US dollar value and shown as the
+ * count itself.
  */
 export function calculatePresetPricing(
   presetValue: number,
   priceRatio: number,
   discount: number,
-  usdExchangeRate: number = 1
+  usdExchangeRate: number = 1,
+  quota?: { quotaPerUnit: number }
 ) {
-  const originalPrice = presetValue * priceRatio
+  const originalPrice = quota
+    ? (presetValue / quota.quotaPerUnit) * priceRatio
+    : presetValue * priceRatio
   const actualPrice = originalPrice * discount
   const savedAmount = originalPrice - actualPrice
   const hasDiscount = discount < 1.0
-  const displayValue = presetValue * usdExchangeRate
+  const displayValue = quota ? presetValue : presetValue * usdExchangeRate
 
   return {
     displayValue,
