@@ -158,6 +158,29 @@ it('routes a primary-authenticated challenge into shared verification without ap
   expect(post).not.toHaveBeenCalled()
 })
 
+it('routes a primary sign-in answered with the phone stage into shared verification', async () => {
+  const post = vi.spyOn(api, 'post')
+  const { router } = renderLoginVerification(false, {
+    require_verification: true,
+    flow_token: 'phone-challenge',
+    expires_at: Math.floor(Date.now() / 1000) + 300,
+    methods: [{ method: 'phone', available: true }],
+    phone: { last_digits: '42', code_length: 6, resend_after: 60 },
+  })
+  const user = userEvent.setup()
+  await user.click(
+    await screen.findByRole('button', {
+      name: 'Primary authentication succeeded',
+    })
+  )
+  expect(
+    await screen.findByLabelText('Code sent to your phone number')
+  ).toBeVisible()
+  expect(router.state.location.pathname).toBe('/otp')
+  expect(useAuthStore.getState().auth.user).toBeNull()
+  expect(post).not.toHaveBeenCalled()
+})
+
 it('accepts a completed Passkey login without opening another verification dialog', async () => {
   const post = vi.spyOn(api, 'post')
   const { router } = renderLoginVerification(false, {

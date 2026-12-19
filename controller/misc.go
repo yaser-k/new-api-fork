@@ -142,6 +142,17 @@ func GetStatus(c *gin.Context) {
 	if common.RegisterPhoneHint != "" {
 		data["register_phone_hint"] = common.RegisterPhoneHint
 	}
+	if common.RegisterPhonePlaceholder != "" {
+		data["register_phone_placeholder"] = common.RegisterPhonePlaceholder
+	}
+	// With the switch off the answer is as before. The send address and the
+	// secret never appear here.
+	if common.PhoneVerificationEnabled {
+		data["phone_verification"] = true
+		data["register_phone_verification"] = common.RegisterPhoneRequiredEnabled
+		data["phone_code_length"] = common.PhoneVerificationCodeLength
+		data["phone_code_resend_seconds"] = common.PhoneVerificationResendSeconds
+	}
 	if cs.ApiInfoEnabled {
 		data["api_info"] = console_setting.GetApiInfo()
 	}
@@ -245,6 +256,9 @@ func WaitForAccountEmails(ctx context.Context) error {
 // Keep both the account lookup and provider latency out of the HTTP response.
 // Never pass a pooled Gin context or the original request to the worker.
 func dispatchAccountEmail(c *gin.Context, email string, deliver func(email, lang, requestID string)) {
+	// The mail is written in the interface language the page sends, before
+	// the browser's; a reset mail still prefers the account's saved language.
+	i18n.StatePageLang(c, c.Query("language"))
 	lang, requestID := i18n.StatedLang(c), c.GetString(common.RequestIdKey)
 	if !accountEmailSlots.TryAcquire(1) {
 		common.ApiErrorStatus(c, http.StatusServiceUnavailable, common.NewMessage("Please try again later."))
@@ -315,6 +329,77 @@ func deliverRegistrationEmail(email, lang, requestID string) {
 		// A later delivery may already have replaced this code.
 		common.ConsumeCodeWithKey(email, code, common.EmailVerificationPurpose)
 		common.SysError(common.LogText("Registration email delivery failed (request %s, error %T)", requestID, err))
+	}
+}
+
+// SendPhoneVerification sends the registration code to a number, under the
+// same registration switches as the sign-up it is for: the public switches,
+// or an invitation that is still open. A number another account holds is
+// refused with its own message, before a text is sent; the email code, by
+// contrast, gives an address in use the same answer as a free one.
+func SendPhoneVerification(c *gin.Context) {
+	if !common.PhoneVerificationEnabled || !common.RegisterPhoneRequiredEnabled {
+		common.ApiError(c, model.ErrPhoneVerificationDisabled)
+		return
+	}
+	var request struct {
+		Phone       string `json:"phone"`
+		InviteToken string `json:"invite_token"`
+		Language    string `json:"language"`
+	}
+	if err := common.DecodeJson(c.Request.Body, &request); err != nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if request.InviteToken != "" {
+		if openInvitation(c, request.InviteToken) == nil {
+			return
+		}
+	} else if _, err := passwordRegistrationPolicy(); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	phone, err := model.CurrentPhoneNumberFormat().Normalize(request.Phone)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if err := model.EnsurePhoneNumberAvailable(phone, 0); err != nil {
+		if errors.Is(err, model.ErrPhoneNumberTaken) {
+			common.ApiError(c, err)
+			return
+		}
+		common.SysLog(common.LogText("phone number availability check failed: %v", err))
+		common.ApiErrorT(c, "Database error, please contact the administrator")
+		return
+	}
+	sent, err := service.SendPhoneCode(c.Request.Context(), model.PhoneCodePurposeRegister, model.PhoneCodePurposeRegister, phone, phoneCodeClient(c, request.Language))
+	if err != nil {
+		writePhoneCodeError(c, err)
+		return
+	}
+	common.ApiSuccess(c, sent)
+}
+
+// phoneCodeClient is the requester of a phone code: its address and the
+// interface language it states, with the browser's language as a fallback.
+func phoneCodeClient(c *gin.Context, language string) service.PhoneCodeClient {
+	header, _, _ := strings.Cut(c.GetHeader("Accept-Language"), ",")
+	header, _, _ = strings.Cut(header, ";")
+	return service.PhoneCodeClient{Address: c.ClientIP(), Language: language, HeaderLanguage: strings.TrimSpace(header)}
+}
+
+// writePhoneCodeError answers a refused phone code with its message.
+func writePhoneCodeError(c *gin.Context, err error) {
+	var wait *model.PhoneCodeWaitError
+	var message *common.Message
+	switch {
+	case errors.As(err, &wait):
+		common.ApiError(c, wait.Message())
+	case errors.As(err, &message):
+		common.ApiError(c, err)
+	default:
+		writeSecurityOperationError(c, err)
 	}
 }
 
