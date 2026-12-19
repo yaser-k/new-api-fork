@@ -430,3 +430,32 @@ func TestOpenaiHandlerToolCallTextTailStrip(t *testing.T) {
 		assert.Equal(t, "lookup", message.Content[1].Name)
 	})
 }
+
+// An upstream error frame ends the answer: text still held goes out before
+// it in a frame of its own, and the error frame reaches the client once, as
+// it came apart from the public text that replaces connection details.
+func TestOaiStreamHandlerToolCallTextTailReleaseBeforeAnErrorFrame(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	settings := decodeTailSettings(t, tailSettings)
+	errorFrame := `{"error":{"message":"dial tcp backend.test:8080: i/o timeout","type":"server_error","code":"upstream_error"}}`
+	got := runTailStream(t, types.RelayFormatOpenAI, "model-a", settings, false,
+		tailRoleChunk, tailTextChunk(t, "Let me look.\n\n"+tailASCII), errorFrame)
+
+	var errors, releases int
+	for _, line := range got.lines {
+		if strings.Contains(line, "server_error") {
+			errors++
+			assert.NotContains(t, line, "choices", "the error frame carries no released text")
+			assert.NotContains(t, line, "backend.test")
+			assert.Contains(t, line, "Network connection failed or server not responding")
+		}
+		if strings.Contains(line, `"choices"`) && strings.Contains(line, "function_calls") {
+			releases++
+			assert.NotContains(t, line, `"error"`, "the release carries nothing of the error frame")
+		}
+	}
+	assert.Equal(t, 1, errors, "the upstream error frame is handed on once: %v", got.lines)
+	assert.Equal(t, 1, releases, "the held text is released once: %v", got.lines)
+	text, _, _ := deliveredText(t, got.lines)
+	assert.Equal(t, "Let me look.\n\n"+tailASCII, text, "every byte of text reaches the client")
+}

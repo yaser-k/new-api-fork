@@ -106,8 +106,10 @@ func (f *toolCallTailFilter) Frames(data string) []string {
 		return []string{data}
 	}
 	if len(chunk.Choices) == 0 {
-		// A frame without choices (usage, a terminal frame) closes the answer.
-		return append(f.Release(data), data)
+		// A frame without choices (usage, an error, a terminal frame) closes
+		// the answer. The release is built on the last frame with choices,
+		// so it carries nothing of this one.
+		return append(f.Release(""), data)
 	}
 	f.last = data
 
