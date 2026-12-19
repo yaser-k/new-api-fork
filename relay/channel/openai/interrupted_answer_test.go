@@ -174,7 +174,9 @@ func TestInterruptedAnswerErrorLeavesAStreamWithoutEventsToTheNoOutputSwitch(t *
 	require.Nil(t, run.apiErr)
 	require.True(t, run.info.StreamStatus.EndedWithoutEvent())
 	require.NotNil(t, run.usage)
-	assert.Equal(t, interruptedPrompt, run.usage.PromptTokens)
+	// review/stream-abort-billing already bills such a stream nothing; the
+	// setting adds no reason of its own to the log row.
+	assert.Zero(t, run.usage.TotalTokens)
 	assert.NotContains(t, run.logRow(), interruptedAnswerNotCharged)
 }
 
