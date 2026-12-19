@@ -381,6 +381,26 @@ func TestStreamScannerHandler_SkipsUpstreamCommentBeforeData(t *testing.T) {
 	assert.Equal(t, 0, info.ReceivedResponseCount)
 	require.NotNil(t, info.StreamStatus)
 	assert.Equal(t, relaycommon.StreamEndReasonDone, info.StreamStatus.EndReason)
+	assert.True(t, info.StreamStatus.EndedWithoutEvent(), "a heartbeat is not an event for the no-output rule")
+	assert.Empty(t, info.StreamStatus.NonEventText())
+}
+
+// An upstream heartbeat after the first event is relayed, and a stream of
+// heartbeats alone still ends without an event however many arrive.
+func TestStreamScannerHandler_HeartbeatsAloneEndWithoutEvent(t *testing.T) {
+	body := strings.Repeat(": upstream-private-heartbeat\n\n", 5)
+	c, resp, info := setupStreamTest(t, strings.NewReader(body))
+
+	StreamScannerHandler(c, resp, info, func(data string, sr *StreamResult) {
+		_ = StringData(c, data)
+	})
+
+	assert.False(t, c.Writer.Written())
+	assert.Equal(t, 0, info.ReceivedResponseCount)
+	require.NotNil(t, info.StreamStatus)
+	assert.Equal(t, relaycommon.StreamEndReasonEOF, info.StreamStatus.EndReason)
+	assert.True(t, info.StreamStatus.EndedWithoutEvent())
+	assert.Empty(t, info.StreamStatus.NonEventText())
 }
 
 func TestStreamScannerHandler_PriorPingDoesNotUnlockUpstreamComment(t *testing.T) {
