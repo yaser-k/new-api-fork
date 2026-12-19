@@ -238,18 +238,34 @@ func passwordRegistrationPolicy() (requireEmail bool, err error) {
 }
 
 func Register(c *gin.Context) {
-	requireEmail, err := passwordRegistrationPolicy()
-	if err != nil {
-		common.ApiError(c, err)
-		return
+	var request invitationRegisterRequest
+	decodeErr := common.DecodeJson(c.Request.Body, &request)
+	// An invitation is the permission to register, whatever the registration
+	// switches say. Without one the registration policy applies unchanged.
+	var invitation *model.Invitation
+	if request.InviteToken != "" {
+		if invitation = openInvitation(c, request.InviteToken); invitation == nil {
+			return
+		}
 	}
-	var user model.User
-	if err := common.DecodeJson(c.Request.Body, &user); err != nil {
+	requireEmail := false
+	if invitation == nil {
+		var err error
+		if requireEmail, err = passwordRegistrationPolicy(); err != nil {
+			common.ApiError(c, err)
+			return
+		}
+	}
+	if decodeErr != nil {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	user := request.User
 	user.Username = strings.TrimSpace(user.Username)
 	user.Email = model.NormalizeEmail(user.Email)
+	if invitation != nil {
+		user.Email = invitation.Email
+	}
 	if user.Username == "" {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
@@ -268,6 +284,9 @@ func Register(c *gin.Context) {
 			common.ApiErrorT(c, "Verification code is incorrect or has expired")
 			return
 		}
+	}
+	// The code or the mailed invitation link proved the address.
+	if requireEmail || invitation != nil {
 		if err := model.EnsureEmailAvailable(user.Email, 0); err != nil {
 			if errors.Is(err, model.ErrEmailAlreadyTaken) {
 				common.ApiErrorT(c, "Email address is already in use")
@@ -303,9 +322,18 @@ func Register(c *gin.Context) {
 		InviterId:   inviterId,
 		Role:        common.RoleCommonUser, // 明确设置角色为普通用户
 	}
-	if err := cleanUser.Insert(inviterId); err != nil {
+	if invitation != nil {
+		err = insertInvitedUser(&cleanUser, request.InviteToken, inviterId)
+	} else {
+		err = cleanUser.Insert(inviterId)
+	}
+	if err != nil {
 		if errors.Is(err, model.ErrEmailAlreadyTaken) {
 			common.ApiErrorT(c, "Email address is already in use")
+			return
+		}
+		if errors.Is(err, model.ErrInvitationInvalid) {
+			common.ApiErrorT(c, invitationInvalidMessage)
 			return
 		}
 		common.ApiError(c, err)
