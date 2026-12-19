@@ -93,7 +93,7 @@ export interface CurrencyFormatOptions {
   digitsLarge?: number
   /** Fraction digits to use when |value| < 1 */
   digitsSmall?: number
-  /** Whether to abbreviate thousands with k suffix */
+  /** No longer shortens anything; kept so that callers need no change */
   abbreviate?: boolean
   /** Minimal absolute value to display when rounding would produce zero */
   minimumNonZero?: number
@@ -332,25 +332,21 @@ export function getCurrencyFractionDigits(
   return getFractionDigits(value, merged.digitsLarge, merged.digitsSmall)
 }
 
-function removeTrailingZeros(str: string): string {
-  if (!str.includes('.')) return str
-  return str.replace(/(\.[0-9]*?)0+$/, '$1').replace(/\.$/, '')
-}
-
-function formatNumberWithSuffix(
+/**
+ * A count of quota on a site that shows quota itself: the whole number,
+ * grouped, in the digits of the locale. A balance is what a person bought, so
+ * it is not shortened; a caller with little room asks for a compact figure.
+ */
+function formatQuotaCount(
   value: number,
   digitsLarge: number,
   digitsSmall: number,
-  abbreviate: boolean
+  locale: Intl.LocalesArgument
 ): string {
-  const abs = Math.abs(value)
-  if (abbreviate && abs >= 1000) {
-    const result = value / 1000
-    return `${removeTrailingZeros(result.toFixed(1))}k`
-  }
-
-  const digits = getFractionDigits(value, digitsLarge, digitsSmall)
-  return removeTrailingZeros(value.toFixed(digits))
+  return new Intl.NumberFormat(locale, {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: getFractionDigits(value, digitsLarge, digitsSmall),
+  }).format(value)
 }
 
 function adjustForMinimum(
@@ -380,11 +376,11 @@ function formatCurrencyValue(
         maximumFractionDigits: 1,
       }).format(value)
     }
-    return formatNumberWithSuffix(
+    return formatQuotaCount(
       value,
       options.digitsLarge,
       options.digitsSmall,
-      options.abbreviate
+      options.locale
     )
   }
 
@@ -505,12 +501,7 @@ export function formatCurrencyFromUSD(
         maximumFractionDigits: 1,
       }).format(tokens)
     }
-    return formatNumberWithSuffix(
-      tokens,
-      0,
-      merged.digitsSmall,
-      merged.abbreviate
-    )
+    return formatQuotaCount(tokens, 0, merged.digitsSmall, merged.locale)
   }
 
   const value =
