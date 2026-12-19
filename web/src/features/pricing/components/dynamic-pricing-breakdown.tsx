@@ -62,6 +62,7 @@ import {
   type DynamicPriceLabelKind,
   type DynamicPriceOptions,
 } from '../lib/dynamic-price'
+import { groupPriceRuleGroups, groupPriceTiers } from '../lib/group-prices'
 import { getTaskPricingDisplayTiers } from '../lib/task-matrix-display'
 import {
   taskPriceLabel,
@@ -69,11 +70,16 @@ import {
   taskTierConditions,
   pricingDisplayFallbackKey,
 } from '../lib/task-price-display'
-import type { BillingUsageSchema, BillingUsageUnit } from '../types'
+import type { BillingUsageSchema, BillingUsageUnit, GroupPrice } from '../types'
 
 type DynamicPricingBreakdownProps = {
   modelName?: string
   billingExpr: string | null | undefined
+  /**
+   * A group's prices, read in place of the expression when the server sends
+   * prices per group instead of the expression behind them.
+   */
+  groupPrice?: GroupPrice
   /**
    * Label of the tier that fired for the current request. When provided,
    * the corresponding row is highlighted and tagged as "Matched". Used by
@@ -263,6 +269,7 @@ function nextOccurrenceKey(
 export function DynamicPricingBreakdown({
   modelName,
   billingExpr,
+  groupPrice,
   matchedTierLabel,
   matchedBillingUnit,
   matchedFixedPrice,
@@ -292,6 +299,12 @@ export function DynamicPricingBreakdown({
   }, [currency])
 
   const { tiers, ruleGroups } = useMemo(() => {
+    if (groupPrice) {
+      return {
+        tiers: groupPriceTiers(groupPrice),
+        ruleGroups: groupPriceRuleGroups(groupPrice),
+      }
+    }
     const split = splitBillingExprAndRequestRules(expr)
     const parsedTiers = usageSchema
       ? getTaskPricingDisplayTiers(split.billingExpr, usageSchema)
@@ -316,12 +329,12 @@ export function DynamicPricingBreakdown({
       tiers: parsedTiers,
       ruleGroups: parsedRules || [],
     }
-  }, [expr, usageSchema, requestRules])
+  }, [expr, usageSchema, requestRules, groupPrice])
 
   const hasTiers = tiers.length > 0
   const hasRules = ruleGroups.length > 0
 
-  if (!expr) return null
+  if (!expr && !groupPrice) return null
 
   if (!hasTiers) {
     return (
@@ -341,12 +354,16 @@ export function DynamicPricingBreakdown({
             </div>
           </div>
         )}
-        <div className='text-muted-foreground mb-1 text-[10px] font-medium tracking-wider uppercase'>
-          {t('Raw expression')}
-        </div>
-        <code className='text-muted-foreground block text-xs break-all'>
-          {expr}
-        </code>
+        {expr && (
+          <>
+            <div className='text-muted-foreground mb-1 text-[10px] font-medium tracking-wider uppercase'>
+              {t('Raw expression')}
+            </div>
+            <code className='text-muted-foreground block text-xs break-all'>
+              {expr}
+            </code>
+          </>
+        )}
       </section>
     )
   }
