@@ -150,6 +150,33 @@ func TestUsageAccountingSupportsSignedDirectAndBatchDeltas(t *testing.T) {
 	assert.Equal(t, int64(1150), gotChannel.UsedQuota)
 }
 
+func TestSettledUserQuotaCountsBatchedDeltaOnceAcrossFlush(t *testing.T) {
+	setupUserUpdateTestState(t)
+	resetBatchUpdateTestState(t)
+
+	user := User{
+		Id:       11,
+		Username: "settled-quota-user",
+		Password: "password",
+		Status:   common.UserStatusEnabled,
+		Quota:    1000,
+	}
+	require.NoError(t, DB.Create(&user).Error)
+
+	common.BatchUpdateEnabled = true
+	require.NoError(t, DecreaseUserQuota(user.Id, 300, false))
+	assert.Equal(t, -300, pendingBatchUpdateDelta(BatchUpdateTypeUserQuota, user.Id))
+	settled, err := GetSettledUserQuota(user.Id)
+	require.NoError(t, err)
+	assert.Equal(t, 700, settled, "the settled balance must count the queued delta")
+
+	FlushBatchUpdates()
+	assert.Zero(t, pendingBatchUpdateDelta(BatchUpdateTypeUserQuota, user.Id), "a flushed delta must leave the batch store")
+	settled, err = GetSettledUserQuota(user.Id)
+	require.NoError(t, err)
+	assert.Equal(t, 700, settled, "the settled balance must not count a flushed delta twice")
+}
+
 func TestRevokeUserAccessTokenOnlyClearsLegacyToken(t *testing.T) {
 	setupUserUpdateTestState(t)
 
