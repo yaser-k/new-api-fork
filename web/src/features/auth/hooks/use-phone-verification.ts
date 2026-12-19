@@ -32,8 +32,8 @@ interface UsePhoneVerificationOptions {
   /** The wait the server states when a code is sent, in seconds */
   resendSeconds?: number
   inviteToken?: string
-  turnstileToken?: string
-  validateTurnstile?: () => boolean
+  /** Takes the human check's token for this request; null when it is not ready */
+  consumeTurnstileToken: () => string | null
 }
 
 /**
@@ -53,9 +53,8 @@ export function usePhoneVerification(options: UsePhoneVerificationOptions) {
       toast.error(i18next.t('Please enter your phone number first'))
       return false
     }
-    if (options.validateTurnstile && !options.validateTurnstile()) {
-      return false
-    }
+    const turnstileToken = options.consumeTurnstileToken()
+    if (turnstileToken === null) return false
     setIsSending(true)
     try {
       const res = await sendPhoneVerification(
@@ -64,7 +63,7 @@ export function usePhoneVerification(options: UsePhoneVerificationOptions) {
           invite_token: options.inviteToken,
           language: currentInterfaceLanguage(),
         },
-        options.turnstileToken
+        turnstileToken
       )
       if (res?.success) {
         startCountdown(res.data?.resend_after ?? options.resendSeconds)
