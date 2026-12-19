@@ -26,6 +26,7 @@ import {
   dotColorMap,
   textColorMap,
 } from '@/components/status-badge'
+import { PaymentTaxLines } from '@/components/payment-tax-lines'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader } from '@/components/ui/card'
 import { Progress } from '@/components/ui/progress'
@@ -53,7 +54,7 @@ import {
 import { SubscriptionPurchaseDialog } from '@/features/subscriptions/components/dialogs/subscription-purchase-dialog'
 import {
   formatDuration,
-  formatPlanPrice,
+  getPlanPrice,
   formatResetPeriod,
 } from '@/features/subscriptions/lib'
 import type {
@@ -555,7 +556,7 @@ export function SubscriptionPlansCard({
               const plan = p?.plan
               if (!plan) return null
               const totalAmount = Number(plan.total_amount || 0)
-              const price = formatPlanPrice(
+              const price = getPlanPrice(
                 Number(plan.price_amount || 0),
                 payment,
                 paymentCurrencyName,
@@ -614,8 +615,14 @@ export function SubscriptionPlansCard({
 
                     <div className='py-2'>
                       <span className='text-primary text-2xl font-bold'>
-                        {price}
+                        {price.format(price.amount)}
                       </span>
+                      <PaymentTaxLines
+                        amount={price.amount}
+                        format={price.format}
+                        fractionDigits={price.fractionDigits}
+                        className='mt-1.5'
+                      />
                     </div>
 
                     <div className='flex-1 space-y-1.5 pb-3'>

@@ -79,10 +79,12 @@ function readPaymentDisplay(data: StatusData): PaymentDisplayConfig {
       }
     }
   }
+  const taxPercent = toNumber(data.payment_tax_percent, 0)
   return {
     currencyNames,
     planPriceByTopupPrice: data.plan_price_by_topup_price === true,
     topupPrice: toNumber(data.price, DEFAULT_PAYMENT_DISPLAY_CONFIG.topupPrice),
+    taxPercent: Number.isFinite(taxPercent) && taxPercent > 0 ? taxPercent : 0,
   }
 }
 

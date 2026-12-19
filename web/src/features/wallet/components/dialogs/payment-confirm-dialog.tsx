@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { Loader2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
+import { PaymentTaxLines } from '@/components/payment-tax-lines'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -137,6 +138,14 @@ export function PaymentConfirmDialog({
               </div>
             )}
           </div>
+
+          {!calculating && (
+            <PaymentTaxLines
+              amount={paymentAmount}
+              format={payable}
+              className='text-sm'
+            />
+          )}
 
           {hasDiscount && !calculating && (
             <div className='bg-muted/50 rounded-lg p-3'>

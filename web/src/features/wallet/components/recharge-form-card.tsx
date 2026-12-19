@@ -20,6 +20,7 @@ import { Gift, ExternalLink, Loader2, Receipt, WalletCards } from 'lucide-react'
 import { useState, useEffect } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 
+import { PaymentTaxLines } from '@/components/payment-tax-lines'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader } from '@/components/ui/card'
@@ -359,6 +360,13 @@ export function RechargeFormCard({
                     )}
                   </div>
                 </div>
+                {!calculating && (
+                  <PaymentTaxLines
+                    amount={paymentAmount}
+                    format={payable}
+                    className='bg-muted/30 rounded-md border px-3 py-2'
+                  />
+                )}
                 {amountOffStep && quotaAmounts && (
                   <p
                     id='topup-amount-step'
