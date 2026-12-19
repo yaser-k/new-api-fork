@@ -2,6 +2,9 @@ package operation_setting
 
 import (
 	"fmt"
+	"math"
+	"strconv"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
@@ -11,6 +14,8 @@ import (
 const (
 	// InterfaceTextOverridesOption is the option key of TextOverrides.
 	InterfaceTextOverridesOption = "interface_setting.text_overrides"
+	// InterfacePaymentTaxPercentOption is the option key of PaymentTaxPercent.
+	InterfacePaymentTaxPercentOption = "interface_setting.payment_tax_percent"
 	// maxTextOverridesPerLanguage bounds the texts one language may replace.
 	maxTextOverridesPerLanguage = 500
 	// maxTextOverrideLength bounds one replacement text, in characters.
@@ -99,6 +104,17 @@ func ValidateInterfaceTextOverrides(value string) error {
 				return fmt.Errorf("the interface text override of %q in language %q is longer than %d characters", source, language, maxTextOverrideLength)
 			}
 		}
+	}
+	return nil
+}
+
+// ValidateInterfacePaymentTaxPercent checks a payment_tax_percent option value
+// before it is saved: a number from 0 to 100. The value is answered by
+// /api/status, which cannot carry a number that is not finite.
+func ValidateInterfacePaymentTaxPercent(value string) error {
+	percent, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+	if err != nil || math.IsNaN(percent) || percent < 0 || percent > 100 {
+		return fmt.Errorf("the payment tax percent must be a number from 0 to 100")
 	}
 	return nil
 }

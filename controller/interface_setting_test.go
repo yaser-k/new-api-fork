@@ -120,3 +120,52 @@ func TestTextOverridesLimits(t *testing.T) {
 		assert.Contains(t, payload.Message, "500")
 	})
 }
+
+func TestPaymentTaxPercentRange(t *testing.T) {
+	tests := []struct {
+		value   string
+		wantErr bool
+	}{
+		{value: "0"},
+		{value: "10"},
+		{value: "7.5"},
+		{value: "100"},
+		{value: "-1", wantErr: true},
+		{value: "100.5", wantErr: true},
+		{value: "NaN", wantErr: true},
+		{value: "Inf", wantErr: true},
+		{value: "ten", wantErr: true},
+		{value: "", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run("a percent of "+tt.value, func(t *testing.T) {
+			err := operation_setting.ValidateInterfacePaymentTaxPercent(tt.value)
+			if tt.wantErr {
+				assert.Error(t, err)
+				return
+			}
+			assert.NoError(t, err)
+		})
+	}
+
+	t.Run("saving the option refuses a value that is not a number", func(t *testing.T) {
+		body, err := common.Marshal(map[string]string{
+			"key":   "interface_setting.payment_tax_percent",
+			"value": "NaN",
+		})
+		require.NoError(t, err)
+		response := httptest.NewRecorder()
+		context, _ := gin.CreateTestContext(response)
+		context.Request = httptest.NewRequest(http.MethodPut, "/api/option/", strings.NewReader(string(body)))
+
+		UpdateOption(context)
+
+		var payload struct {
+			Success bool   `json:"success"`
+			Message string `json:"message"`
+		}
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &payload))
+		assert.False(t, payload.Success)
+		assert.Contains(t, payload.Message, "0 to 100")
+	})
+}

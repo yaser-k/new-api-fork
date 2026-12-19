@@ -42,7 +42,12 @@ import { formatNumber } from '@/lib/format'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { DEFAULT_DISCOUNT_RATE } from '../../constants'
-import { formatCurrency, getPaymentIcon } from '../../lib'
+import {
+  formatCurrency,
+  getPaymentIcon,
+  getTopupQuotaStep,
+  isTopupAmountOnStep,
+} from '../../lib'
 import type { PaymentMethod } from '../../types'
 import { PaymentUsdFigure } from '../payment-usd-figure'
 
@@ -81,10 +86,13 @@ export function PaymentConfirmDialog({
   const paymentCurrencyName = usePaymentCurrencyName()
   const payable = (amount: number) =>
     withPaymentCurrencyName(formatCurrency(amount, locale), paymentCurrencyName)
-  // A site that counts balance in quota tops up a count of quota, not money.
-  const toppedUpInQuota = useSystemConfigStore(
-    (state) => state.config.siteCurrency.quotaDisplayType === 'TOKENS'
+  // A site that counts balance in quota tops up a count of quota, not money,
+  // and credits it by the step: an amount off the step must not be sent.
+  const quotaStep = useSystemConfigStore((state) =>
+    getTopupQuotaStep(state.config.siteCurrency)
   )
+  const toppedUpInQuota = quotaStep !== undefined
+  const amountOffStep = !isTopupAmountOnStep(topupAmount, quotaStep)
 
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
@@ -158,6 +166,14 @@ export function PaymentConfirmDialog({
             </div>
           )}
 
+          {amountOffStep && quotaStep !== undefined && (
+            <p role='alert' className='text-destructive text-sm'>
+              {t('Amount must be a multiple of {{step}}', {
+                step: formatNumber(quotaStep, locale),
+              })}
+            </p>
+          )}
+
           <div className='border-t pt-4'>
             <div className='flex items-center justify-between'>
               <span className='text-muted-foreground text-sm'>
@@ -180,7 +196,10 @@ export function PaymentConfirmDialog({
           <AlertDialogCancel disabled={processing}>
             {t('Cancel')}
           </AlertDialogCancel>
-          <AlertDialogAction onClick={onConfirm} disabled={processing}>
+          <AlertDialogAction
+            onClick={onConfirm}
+            disabled={processing || amountOffStep}
+          >
             {processing && <Loader2 className='me-2 h-4 w-4 animate-spin' />}
             {t('Confirm Payment')}
           </AlertDialogAction>

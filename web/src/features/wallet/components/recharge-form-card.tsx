@@ -47,6 +47,8 @@ import {
   getDiscountLabel,
   getPaymentIcon,
   getMinTopupAmount,
+  getTopupQuotaStep,
+  isTopupAmountOnStep,
   calculatePresetPricing,
 } from '../lib'
 import type {
@@ -130,12 +132,10 @@ export function RechargeFormCard({
   const siteCurrency = useSystemConfigStore(
     (state) => state.config.siteCurrency
   )
+  const quotaStep = getTopupQuotaStep(siteCurrency)
   const quotaAmounts =
-    siteCurrency.quotaDisplayType === 'TOKENS' && siteCurrency.quotaPerUnit > 0
-      ? { quotaPerUnit: siteCurrency.quotaPerUnit }
-      : undefined
-  const amountOffStep =
-    quotaAmounts !== undefined && topupAmount % quotaAmounts.quotaPerUnit !== 0
+    quotaStep === undefined ? undefined : { quotaPerUnit: quotaStep }
+  const amountOffStep = !isTopupAmountOnStep(topupAmount, quotaStep)
 
   useEffect(() => {
     // Empty string must survive, otherwise the field can never be cleared
