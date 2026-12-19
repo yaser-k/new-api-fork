@@ -18,9 +18,31 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { TFunction } from 'i18next'
 
-import { formatDisplayDate, formatFixed } from '@/lib/format'
+import { withPaymentCurrencyName } from '@/lib/currency'
+import { formatDisplayDate, formatFixed, formatNumber } from '@/lib/format'
+import type { PaymentDisplayConfig } from '@/stores/system-config-store'
 
 import type { SubscriptionPlan } from '../types'
+
+/**
+ * A plan's price as a buyer reads it: in US dollars, or, on a site that prices
+ * plans by the top-up price, the whole amount to pay followed by the name of
+ * the payment currency (`currencyName`, '' for none).
+ */
+export function formatPlanPrice(
+  priceAmount: number,
+  payment: PaymentDisplayConfig,
+  currencyName: string,
+  locale?: Intl.LocalesArgument
+): string {
+  if (!payment.planPriceByTopupPrice) {
+    return '$' + formatFixed(priceAmount, 2, locale)
+  }
+  return withPaymentCurrencyName(
+    formatNumber(Math.round(priceAmount * payment.topupPrice), locale),
+    currencyName
+  )
+}
 
 /** Pass the interface locale (toIntlLocale) so the number uses its digits. */
 export function formatDuration(

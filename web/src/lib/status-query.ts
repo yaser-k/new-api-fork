@@ -18,7 +18,10 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { queryOptions, type QueryClient } from '@tanstack/react-query'
 
-import { applyInterfaceLanguageSettings } from '@/i18n/interface-language-policy'
+import {
+  applyInterfaceLanguageSettings,
+  toShippedLanguage,
+} from '@/i18n/interface-language-policy'
 import { applyTextOverrides } from '@/i18n/text-overrides'
 import { getStatus } from '@/lib/api'
 import { DEFAULT_SYSTEM_NAME, DEFAULT_LOGO } from '@/lib/constants'
@@ -26,8 +29,10 @@ import {
   useSystemConfigStore,
   type CurrencyConfig,
   type CurrencyDisplayType,
+  type PaymentDisplayConfig,
   type SystemConfig,
   DEFAULT_CURRENCY_CONFIG,
+  DEFAULT_PAYMENT_DISPLAY_CONFIG,
 } from '@/stores/system-config-store'
 
 /**
@@ -57,6 +62,28 @@ function toNumber(value: unknown, fallback: number): number {
     if (!Number.isNaN(parsed)) return parsed
   }
   return fallback
+}
+
+/**
+ * The operator's payment display setting (`interface_setting` on the backend)
+ * and the top-up price. Unset or malformed, amounts to pay show as without it.
+ */
+function readPaymentDisplay(data: StatusData): PaymentDisplayConfig {
+  const currencyNames: Record<string, string> = {}
+  const rawNames = data.payment_currency_names
+  if (rawNames && typeof rawNames === 'object' && !Array.isArray(rawNames)) {
+    for (const [lang, name] of Object.entries(rawNames)) {
+      const code = toShippedLanguage(lang)
+      if (code && typeof name === 'string' && name.trim()) {
+        currencyNames[code] = name.trim()
+      }
+    }
+  }
+  return {
+    currencyNames,
+    planPriceByTopupPrice: data.plan_price_by_topup_price === true,
+    topupPrice: toNumber(data.price, DEFAULT_PAYMENT_DISPLAY_CONFIG.topupPrice),
+  }
 }
 
 /**
@@ -103,6 +130,7 @@ export function mapStatusDataToConfig(
       | undefined,
     // The site's own values; the store derives what this viewer reads.
     siteCurrency: currency,
+    payment: readPaymentDisplay(data),
   }
 }
 
