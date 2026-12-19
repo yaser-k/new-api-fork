@@ -384,3 +384,34 @@ func TestUpstreamNetworkErrorsStayPublicThroughAnswerFilters(t *testing.T) {
 		})
 	}
 }
+
+// An OpenAI-compatible channel cut after output: a Claude-format client gets
+// the text the conversion held and one interruption, as an OpenAI-format
+// client does, and the request is billed once. The answer is not failed as
+// one that generated nothing.
+func TestCutOpenAICompatibleStreamAfterOutputIsBilledOnceAndNamedOnce(t *testing.T) {
+	chunk := func(delta string) string {
+		return `{"id":"chatcmpl-cut","object":"chat.completion.chunk","created":1,"model":"gpt-test","choices":[{"index":0,"delta":` + delta + `,"finish_reason":null}]}`
+	}
+	for _, request := range cutStreamRequests {
+		t.Run(request.name, func(t *testing.T) {
+			gateway := newRelayGateway(t, constant.ChannelTypeOpenAI, sseUpstream(http.StatusOK,
+				chunk(`{"role":"assistant","content":""}`), chunk(`{"content":"partial "}`), chunk(`{"content":"answer"}`)), dto.ChannelOtherSettings{})
+			constant.CountToken = true
+			status, body := gateway.post(t, request.path, request.body)
+
+			require.Equal(t, http.StatusOK, status, body)
+			assert.Equal(t, int32(1), gateway.attempts.Load(), "a stream that delivered output is not tried again")
+			assert.Contains(t, body, "partial ")
+			assert.Contains(t, body, "answer", "the frame the conversion held is delivered")
+			assert.NotContains(t, body, "without generating any output")
+			assert.Equal(t, 1, strings.Count(body, `"stream_interrupted"`)+strings.Count(body, `"type":"api_error"`), "one interruption, named once:\n%s", body)
+
+			logs := gateway.consumeLogs(t)
+			require.Len(t, logs, 1, "billed once")
+			assert.Positive(t, logs[0].PromptTokens)
+			assert.Equal(t, (2*logs[0].PromptTokens+20*logs[0].CompletionTokens)/2, logs[0].Quota)
+			gateway.assertCharged(t, logs[0].Quota)
+		})
+	}
+}

@@ -117,3 +117,38 @@ func TestOaiStreamHandlerEOFWithOutputSucceeds(t *testing.T) {
 		})
 	}
 }
+
+// A Claude- or Gemini-format client's request is not a chat completions
+// request, so the chat text collector stays empty for it. Output its upstream
+// sent before the body ended must still count: the frames it got stand, the
+// text the conversion held goes out, and the attempt is not failed as one
+// that generated nothing.
+func TestOaiStreamHandlerEOFAfterOutputToAConvertedClientIsNotAnEmptyAnswer(t *testing.T) {
+	for _, format := range []types.RelayFormat{types.RelayFormatClaude, types.RelayFormatGemini} {
+		t.Run(string(format), func(t *testing.T) {
+			oldTimeout := constant.StreamingTimeout
+			constant.StreamingTimeout = 30
+			t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			info := &relaycommon.RelayInfo{
+				ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gpt-test"},
+				IsStream:    true,
+				RelayFormat: format,
+				DisablePing: true,
+			}
+			if format == types.RelayFormatClaude {
+				info.ClaudeConvertInfo = &relaycommon.ClaudeConvertInfo{LastMessagesType: relaycommon.LastMessageTypeNone}
+			}
+			body := "data: " + eofFrameRole + "\n\ndata: " + eofFrameContent + "\n\ndata: " + strings.Replace(eofFrameContent, "hello streaming world", "and the rest", 1) + "\n\n"
+			_, apiErr := OaiStreamHandler(c, info, &http.Response{Body: io.NopCloser(strings.NewReader(body))})
+
+			require.Nil(t, apiErr, "the client already received output")
+			assert.Contains(t, recorder.Body.String(), "hello streaming world")
+			assert.Contains(t, recorder.Body.String(), "and the rest")
+			assert.NotContains(t, recorder.Body.String(), "without generating any output")
+		})
+	}
+}
