@@ -37,6 +37,7 @@ import {
 import { toIntlLocale } from '@/i18n/languages'
 import { formatFixed, formatNumber } from '@/lib/format'
 import { cn } from '@/lib/utils'
+import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import {
   formatCurrency,
@@ -117,6 +118,19 @@ export function RechargeFormCard({
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const [localAmount, setLocalAmount] = useState(topupAmount.toString())
+  // A site that counts balance in quota tops up quota, in whole US dollars of
+  // it: an amount between two steps would be charged in full and credited
+  // rounded down.
+  const siteCurrency = useSystemConfigStore(
+    (state) => state.config.siteCurrency
+  )
+  const quotaAmounts =
+    siteCurrency.quotaDisplayType === 'TOKENS' && siteCurrency.quotaPerUnit > 0
+      ? { quotaPerUnit: siteCurrency.quotaPerUnit }
+      : undefined
+  const amountOffStep =
+    quotaAmounts !== undefined &&
+    topupAmount % quotaAmounts.quotaPerUnit !== 0
 
   useEffect(() => {
     // Empty string must survive, otherwise the field can never be cleared
@@ -249,7 +263,8 @@ export function RechargeFormCard({
                         preset.value,
                         priceRatio,
                         discount,
-                        usdExchangeRate
+                        usdExchangeRate,
+                        quotaAmounts
                       )
                       return (
                         <Button
@@ -313,6 +328,11 @@ export function RechargeFormCard({
                     value={localAmount}
                     onChange={(e) => handleAmountChange(e.target.value)}
                     min={minTopup}
+                    step={quotaAmounts?.quotaPerUnit}
+                    aria-invalid={amountOffStep || undefined}
+                    aria-describedby={
+                      amountOffStep ? 'topup-amount-step' : undefined
+                    }
                     placeholder={t('Minimum {{amount}}', {
                       amount: formatFixed(minTopup, 0, locale),
                     })}
@@ -335,6 +355,17 @@ export function RechargeFormCard({
                     )}
                   </div>
                 </div>
+                {amountOffStep && quotaAmounts && (
+                  <p
+                    id='topup-amount-step'
+                    role='alert'
+                    className='text-destructive text-sm'
+                  >
+                    {t('Amount must be a multiple of {{step}}', {
+                      step: formatNumber(quotaAmounts.quotaPerUnit, locale),
+                    })}
+                  </p>
+                )}
               </div>
 
               <div className='space-y-2.5 sm:space-y-3'>
@@ -363,7 +394,9 @@ export function RechargeFormCard({
                           key={method.type}
                           variant='outline'
                           onClick={() => onPaymentMethodSelect(method)}
-                          disabled={disabled || !!paymentLoading}
+                          disabled={
+                            disabled || amountOffStep || !!paymentLoading
+                          }
                           title={disabledReason}
                           aria-label={
                             disabledReason
@@ -461,7 +494,9 @@ export function RechargeFormCard({
                             key={methodKey}
                             variant='outline'
                             onClick={() => onWaffoMethodSelect(method, index)}
-                            disabled={belowMin || !!paymentLoading}
+                            disabled={
+                              belowMin || amountOffStep || !!paymentLoading
+                            }
                             title={disabledReason}
                             aria-label={
                               disabledReason
