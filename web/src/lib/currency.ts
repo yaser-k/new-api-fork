@@ -137,6 +137,24 @@ type DisplayMeta =
       quotaPerUnit: number
     }
 
+/** What a price is written in: a balance display, or quota read as units. */
+type BillingDisplayMeta =
+  | DisplayMeta
+  | {
+      kind: 'units'
+      /** The interface's word for the quota unit, read after the number */
+      label: string
+      /** Quota per USD */
+      exchangeRate: number
+    }
+
+const USD_DISPLAY_META: DisplayMeta = {
+  kind: 'currency',
+  symbol: '$',
+  currencyCode: 'USD',
+  exchangeRate: 1,
+}
+
 const DEFAULT_FORMAT_OPTIONS: ResolvedCurrencyFormatOptions = {
   digitsLarge: 2,
   digitsSmall: 4,
@@ -240,23 +258,22 @@ function getDisplayMeta(config: CurrencyConfig): DisplayMeta {
       }
     case 'USD':
     default:
-      return {
-        kind: 'currency',
-        symbol: '$',
-        currencyCode: 'USD',
-        exchangeRate: 1,
-      }
+      return USD_DISPLAY_META
   }
 }
 
-function getBillingDisplayMeta(config: CurrencyConfig): DisplayMeta {
+/**
+ * How a price is shown. A site that counts balance in quota (the Tokens
+ * display type) has no currency to price in, so a price there is the quota it
+ * uses, named by the interface text "units".
+ */
+function getBillingDisplayMeta(config: CurrencyConfig): BillingDisplayMeta {
   const meta = getDisplayMeta(config)
   if (meta.kind === 'tokens') {
     return {
-      kind: 'currency',
-      symbol: '$',
-      currencyCode: 'USD',
-      exchangeRate: 1,
+      kind: 'units',
+      label: isolateCurrencySymbol(i18next.t('units')),
+      exchangeRate: meta.quotaPerUnit,
     }
   }
   return meta
@@ -338,7 +355,7 @@ function adjustForMinimum(
 function formatCurrencyValue(
   value: number,
   options: ResolvedCurrencyFormatOptions,
-  meta: DisplayMeta
+  meta: BillingDisplayMeta
 ): string {
   if (meta.kind === 'tokens') {
     if (options.compact) {
@@ -389,6 +406,7 @@ function formatCurrencyValue(
   }).format(adjustedValue)
 
   if (!options.showSymbol) return decimal
+  if (meta.kind === 'units') return `${decimal} ${meta.label}`
   // A currency word in a right-to-left script is read after the number in a
   // right-to-left locale ("۲۰۳٬۷۰۰ تومان"). Other symbols, and amounts in the
   // runtime locale (an undefined locale), keep the symbol first.
@@ -488,19 +506,19 @@ export function formatCurrencyFromUSD(
 }
 
 /**
- * Format USD amounts for billing/payment contexts (never shows tokens).
+ * Format USD amounts for billing/pricing contexts.
  *
- * Similar to formatCurrencyFromUSD, but NEVER displays in token units.
- * Always shows real currency values (USD, CNY, etc.) even when the system
- * is configured to display quotas as tokens elsewhere.
+ * Similar to formatCurrencyFromUSD, but keeps a price's precision: it never
+ * abbreviates to a token count. On a site that displays quotas as tokens a
+ * price is the quota it uses, followed by the interface text "units".
  *
  * @param amountUSD - Amount in system USD units
  * @param options - Optional formatting configuration
- * @returns Formatted string with currency symbol (never tokens)
+ * @returns Formatted string with currency symbol, or quota with its unit name
  *
  * @example
- * // With quotaDisplayType: 'TOKENS' - still shows currency
- * formatBillingCurrencyFromUSD(10) → "$10"  (not "5,000,000 tokens")
+ * // With quotaDisplayType: 'TOKENS', quotaPerUnit: 500000
+ * formatBillingCurrencyFromUSD(0.003) → "1,500 units"
  *
  * @example
  * // With quotaDisplayType: 'CNY', usdExchangeRate: 7
@@ -527,9 +545,7 @@ export function formatBillingCurrencyFromUSD(
   const meta = getBillingDisplayMeta(config)
   const merged = mergeOptions(options)
   const value =
-    meta.kind === 'currency' || meta.kind === 'custom'
-      ? amountUSD * meta.exchangeRate
-      : amountUSD
+    meta.kind === 'tokens' ? amountUSD : amountUSD * meta.exchangeRate
 
   return formatCurrencyValue(value, merged, meta)
 }
@@ -682,10 +698,13 @@ export function formatLocalCurrencyAmount(
   // read figures in, so it keeps the site's display type.
   const { config } = getCurrencyDisplay()
   const { siteCurrency } = useSystemConfigStore.getState().config
-  const meta = getBillingDisplayMeta({
+  const siteMeta = getDisplayMeta({
     ...config,
     quotaDisplayType: siteCurrency.quotaDisplayType,
   })
+  // Money has no quota form: a site that counts balance in quota keeps the
+  // US dollar sign here.
+  const meta = siteMeta.kind === 'tokens' ? USD_DISPLAY_META : siteMeta
   const merged = mergeOptions(options)
 
   return formatCurrencyValue(amount, merged, meta)

@@ -29,6 +29,7 @@ import {
 import {
   formatBillingCurrencyFromUSD,
   formatCurrencyFromUSD,
+  formatLocalCurrencyAmount,
   getCurrencyLabel,
 } from '../currency'
 
@@ -110,14 +111,45 @@ describe('left-to-right currency symbols', () => {
     expect(getCurrencyLabel()).toBe(item.label)
   })
 
-  test('TOKENS mode shows token counts and USD billing prices as before', () => {
+  test('TOKENS mode shows balances as token counts and billing prices in quota units', () => {
     useCurrency({ quotaDisplayType: 'TOKENS', quotaPerUnit: 500000 })
+    const price = { locale: 'en-US', digitsLarge: 4, abbreviate: false }
 
     expect(formatCurrencyFromUSD(1234.5, { locale: 'en-US' })).toBe('617250k')
-    expect(formatBillingCurrencyFromUSD(1234.5, { locale: 'en-US' })).toBe(
-      '$1,234.5'
-    )
+    // $3 per 1M tokens is $0.003 per 1K tokens: 1,500 quota.
+    expect(formatBillingCurrencyFromUSD(0.003, price)).toBe('1,500 units')
+    expect(
+      formatBillingCurrencyFromUSD(0.003, { ...price, showSymbol: false })
+    ).toBe('1,500')
+    expect(formatBillingCurrencyFromUSD(0.000075, price)).toBe('37.5 units')
     expect(getCurrencyLabel()).toBe('Tokens')
+  })
+
+  test('TOKENS mode names the quota unit by the interface text "units"', () => {
+    useCurrency({ quotaDisplayType: 'TOKENS', quotaPerUnit: 500000 })
+    i18next.addResourceBundle('en', 'translation', { units: 'points' })
+    try {
+      expect(formatBillingCurrencyFromUSD(0.003, { locale: 'en-US' })).toBe(
+        '1,500 points'
+      )
+    } finally {
+      i18next.removeResourceBundle('en', 'translation')
+    }
+  })
+
+  test('TOKENS mode keeps an amount of money in US dollars', () => {
+    useCurrency({ quotaDisplayType: 'TOKENS', quotaPerUnit: 500000 })
+    useSystemConfigStore.getState().setConfig({
+      siteCurrency: { ...DEFAULT_CURRENCY_CONFIG, quotaDisplayType: 'TOKENS' },
+    })
+
+    try {
+      expect(formatLocalCurrencyAmount(50, { locale: 'en-US' })).toBe('$50')
+    } finally {
+      useSystemConfigStore.getState().setConfig({
+        siteCurrency: { ...DEFAULT_CURRENCY_CONFIG },
+      })
+    }
   })
 })
 
