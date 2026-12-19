@@ -66,6 +66,7 @@ export function usePricingData(enabled = true) {
         vendor_description: vendor?.description,
         group_ratio: data.group_ratio,
         own_groups: data.own_groups,
+        viewer_group: data.viewer_group,
         group_labels: data.group_labels,
       }
     })
