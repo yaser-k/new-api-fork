@@ -206,6 +206,80 @@ func TestRetriedAttemptErrorLogsAreHiddenFromTheUser(t *testing.T) {
 	}
 }
 
+// A stream the upstream ends without a single event on a channel that does not
+// charge such failures is refunded and recorded even with error logs off. When
+// another attempt answers, that row is a retried attempt the user does not
+// see; when none does, the last attempt's row stands for the request and keeps
+// its no-output mark.
+func TestRetriedNoOutputFailuresInTheUsersLog(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		failures      int64
+		userLogTypes  []int
+		adminLogTypes []int
+	}{
+		{"no output, then answered", 1, []int{model.LogTypeConsume}, []int{model.LogTypeError, model.LogTypeConsume}},
+		{"no output from any attempt", 3, []int{model.LogTypeError}, []int{model.LogTypeError, model.LogTypeError, model.LogTypeError}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, i18n.Init())
+			fixture := newResponsesWSBillingTest(t, `tier("request", fixed(0.002))`, func(*websocket.Conn, *http.Request) {})
+			previousRetries, previousErrorLog := common.RetryTimes, constant.ErrorLogEnabled
+			common.RetryTimes, constant.ErrorLogEnabled = 2, false
+			t.Cleanup(func() { common.RetryTimes, constant.ErrorLogEnabled = previousRetries, previousErrorLog })
+			setting := fixture.channel.GetSetting()
+			setting.NoChargeEmptyFailure = true
+			fixture.channel.SetSetting(setting)
+			require.NoError(t, model.DB.Model(fixture.channel).Update("setting", fixture.channel.Setting).Error)
+			var attempts atomic.Int64
+			fixture.httpUpstream = func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				if attempts.Add(1) <= tc.failures {
+					return
+				}
+				_, _ = fmt.Fprint(w, "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"completed\",\"status\":\"completed\",\"usage\":{\"input_tokens\":10,\"output_tokens\":1,\"total_tokens\":11}}}\n\ndata: [DONE]\n\n")
+			}
+			request, err := http.NewRequest(http.MethodPost, fixture.gatewayURL+"/v1/responses", strings.NewReader(`{"model":"ws-billing","input":"hello","stream":true}`))
+			require.NoError(t, err)
+			request.Header.Set("Authorization", "Bearer sk-"+fixture.token.Key)
+			request.Header.Set("Content-Type", "application/json")
+			response, err := http.DefaultClient.Do(request)
+			require.NoError(t, err)
+			_, err = io.Copy(io.Discard, response.Body)
+			require.NoError(t, err)
+			require.NoError(t, response.Body.Close())
+			select {
+			case <-fixture.httpDone:
+			case <-time.After(3 * time.Second):
+				t.Fatal("HTTP request did not finish")
+			}
+			require.Equal(t, int64(len(tc.adminLogTypes)), attempts.Load())
+
+			userLogs, _, err := model.GetUserLogs(fixture.user.Id, model.LogFilter{}, 0, 10)
+			require.NoError(t, err)
+			adminLogs, _, err := model.GetAllLogs(model.LogFilter{}, 0, 10)
+			require.NoError(t, err)
+			types := func(logs []*model.Log) []int {
+				out := make([]int, 0, len(logs))
+				for i := len(logs) - 1; i >= 0; i-- {
+					out = append(out, logs[i].Type)
+				}
+				return out
+			}
+			assert.Equal(t, tc.userLogTypes, types(userLogs))
+			assert.Equal(t, tc.adminLogTypes, types(adminLogs))
+			for _, log := range adminLogs {
+				if log.Type != model.LogTypeError {
+					continue
+				}
+				other, err := common.StrToMap(log.Other)
+				require.NoError(t, err)
+				assert.Equal(t, true, other["empty_failure"], "every no-output row keeps its mark")
+			}
+		})
+	}
+}
+
 // Usage-log content is stored as content_parts in the same other column as the
 // retried marker. The marker still hides a retried row that carries content
 // parts, and a content param whose text reads like the marker hides nothing.
