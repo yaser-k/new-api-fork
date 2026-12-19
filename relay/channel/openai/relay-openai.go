@@ -214,14 +214,16 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	// completion tokens. Fail the attempt so the controller can retry it instead
 	// of billing the prompt. A stream that delivered output and then hit EOF
 	// without [DONE] is still a success, and a stream without any data frame is
-	// left to the channel's no-output switch.
+	// not failed here: it bills nothing below, or the channel's no-output
+	// switch fails it.
 	if lastStreamData != "" && info.StreamStatus.EndReason == relaycommon.StreamEndReasonEOF &&
 		info.StreamStatus.ResponseOutcome() == string(relaycommon.ResponseOutcomeUnknown) &&
 		!sawOutput && responseTextBuilder.Len() == 0 && toolCount == 0 && usage.CompletionTokens == 0 {
 		return nil, types.NewOpenAIError(fmt.Errorf("upstream stream ended without generating any output"), types.ErrorCodeEmptyResponse, http.StatusInternalServerError)
 	}
 
-	if !containStreamUsage {
+	// Without any upstream data frame nothing was generated, so the usage stays zero.
+	if !containStreamUsage && lastStreamData != "" {
 		usage = service.ResponseText2Usage(c, responseTextBuilder.String(), info.UpstreamModelName, info.GetEstimatePromptTokens())
 		usage.CompletionTokens += toolCount * 7
 	}
