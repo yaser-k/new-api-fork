@@ -322,7 +322,8 @@ func deliverRegistrationEmail(email, lang, requestID string) {
 // SendPhoneVerification sends the registration code to a number, under the
 // same registration switches as the sign-up it is for: the public switches,
 // or an invitation that is still open. A number another account holds is
-// refused as the email code refuses an address in use.
+// refused with its own message, before a text is sent; the email code, by
+// contrast, gives an address in use the same answer as a free one.
 func SendPhoneVerification(c *gin.Context) {
 	if !common.PhoneVerificationEnabled || !common.RegisterPhoneRequiredEnabled {
 		common.ApiError(c, model.ErrPhoneVerificationDisabled)
