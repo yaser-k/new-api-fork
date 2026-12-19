@@ -640,8 +640,10 @@ func TestAwsStreamHandlerStopsAtClientCancellation(t *testing.T) {
 }
 
 // A Bedrock event stream that closes or breaks before message_stop was cut
-// short: the client gets one error event instead of a usage chunk and [DONE],
-// and what was delivered is still billed.
+// short: the client gets one error event instead of a usage chunk, followed by
+// [DONE] as StreamErrorData ends every OpenAI-format stream that fails, and
+// what was delivered is still billed. A broken event stream carries the base's
+// own invoke error; a stream that just closes carries stream_interrupted.
 func TestAwsStreamHandlerReportsUpstreamInterruption(t *testing.T) {
 	originalRelayTimeout := common.RelayTimeout
 	common.RelayTimeout = 0
@@ -653,9 +655,10 @@ func TestAwsStreamHandlerReportsUpstreamInterruption(t *testing.T) {
 		name    string
 		trailer []byte
 		reason  relaycommon.StreamEndReason
+		code    string
 	}{
-		{name: "closed mid-answer", reason: relaycommon.StreamEndReasonEOF},
-		{name: "broken event stream", trailer: []byte("not an event stream message"), reason: relaycommon.StreamEndReasonScannerErr},
+		{name: "closed mid-answer", reason: relaycommon.StreamEndReasonEOF, code: "stream_interrupted"},
+		{name: "broken event stream", trailer: []byte("not an event stream message"), reason: relaycommon.StreamEndReasonScannerErr, code: "aws_invoke_error"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -684,11 +687,13 @@ func TestAwsStreamHandlerReportsUpstreamInterruption(t *testing.T) {
 			require.NotNil(t, usage)
 			assert.Equal(t, 100, usage.PromptTokens)
 			assert.Positive(t, usage.CompletionTokens)
-			assert.Contains(t, recorder.Body.String(), "partial")
-			assert.Contains(t, recorder.Body.String(), `"code":"stream_interrupted"`)
-			assert.NotContains(t, recorder.Body.String(), "[DONE]")
+			body := recorder.Body.String()
+			assert.Contains(t, body, "partial")
+			assert.Equal(t, 1, strings.Count(body, `data: {"error"`), "one error frame, not two")
+			assert.True(t, strings.HasSuffix(body, "\"code\":\""+test.code+"\"}}\n\ndata: [DONE]\n\n"), "the error frame is the last before [DONE]")
+			assert.NotContains(t, body, `"prompt_tokens"`)
 			assert.Equal(t, test.reason, info.StreamStatus.EndReason)
-			assert.True(t, info.StreamStatus.HasErrors())
+			assert.True(t, info.StreamStatus.ResponseFailed())
 		})
 	}
 }

@@ -1031,8 +1031,9 @@ func TestGeminiHandlersCountGroundingQueries(t *testing.T) {
 }
 
 // A Gemini upstream that closes before any finishReason was cut short: the
-// client gets one error event in its own format instead of [DONE] or a
-// synthetic message_stop.
+// client gets one error event in its own format instead of a usage chunk or a
+// synthetic message_stop, written by StreamErrorData, which ends an
+// OpenAI-format stream with [DONE] after it.
 func TestGeminiChatStreamHandlerUpstreamInterruption(t *testing.T) {
 	oldStreamingTimeout := constant.StreamingTimeout
 	constant.StreamingTimeout = 300
@@ -1048,11 +1049,11 @@ func TestGeminiChatStreamHandlerUpstreamInterruption(t *testing.T) {
 		wantMissing  []string
 	}{
 		{
-			name:         "openai client: cut ends with an error, not [DONE]",
+			name:         "openai client: cut ends with one error frame, not a usage chunk",
 			format:       types.RelayFormatOpenAI,
 			frame:        partial,
 			wantContains: []string{"partial answer", `"code":"stream_interrupted"`},
-			wantMissing:  []string{"[DONE]"},
+			wantMissing:  []string{`"prompt_tokens"`},
 		},
 		{
 			name:         "claude client: cut ends with an error event, not message_stop",
@@ -1095,6 +1096,11 @@ func TestGeminiChatStreamHandlerUpstreamInterruption(t *testing.T) {
 			}
 			for _, missing := range tt.wantMissing {
 				assert.NotContains(t, got, missing)
+			}
+			errorFrames := strings.Count(got, "data: {\"error\"") + strings.Count(got, "data: {\"type\":\"error\"")
+			assert.LessOrEqual(t, errorFrames, 1, "one error frame, not two")
+			if strings.Contains(got, `"code":"stream_interrupted"`) {
+				assert.True(t, strings.HasSuffix(got, "\"code\":\"stream_interrupted\"}}\n\ndata: [DONE]\n\n"), "the error frame is the last before [DONE]")
 			}
 		})
 	}
