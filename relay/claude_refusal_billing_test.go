@@ -126,14 +126,13 @@ func TestClaudeRefusalSettlement(t *testing.T) {
 		return claudeInfo.Usage, claude.HandleClaudeResponseData(c, info, claudeInfo, nil, []byte(body))
 	}
 	bedrockStream := func(c *gin.Context, info *relaycommon.RelayInfo, body string) (*dto.Usage, *types.NewAPIError) {
-		claudeInfo := &claude.ClaudeResponseInfo{Usage: &dto.Usage{}}
+		stream := claude.NewStream(c, info)
 		for line := range strings.SplitSeq(body, "\n") {
-			if apiErr := claude.HandleStreamResponseData(c, info, claudeInfo, strings.TrimPrefix(line, "data: ")); apiErr != nil {
+			if apiErr := stream.HandleData(c, info, strings.TrimPrefix(line, "data: ")); apiErr != nil {
 				return nil, apiErr
 			}
 		}
-		claude.HandleStreamFinalResponse(c, info, claudeInfo)
-		return claudeInfo.Usage, nil
+		return stream.Finish(c, info, nil)
 	}
 	transports := []struct {
 		name   string
