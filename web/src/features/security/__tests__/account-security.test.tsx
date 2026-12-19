@@ -780,7 +780,12 @@ it('confirms both email addresses after identity verification and freezes the su
   await waitFor(() => expect(onSuccess).toHaveBeenCalledOnce())
   expect(post).toHaveBeenCalledWith(
     '/api/oauth/email/bind',
-    { flow_token: 'email-flow', new_code: '123456', old_code: '654321' },
+    {
+      flow_token: 'email-flow',
+      new_code: '123456',
+      old_code: '654321',
+      language: 'en',
+    },
     expect.objectContaining({ singleUseAuthorization: true })
   )
 })
