@@ -67,6 +67,8 @@ const emailCodeOpen = `<div dir="ltr" style="direction:ltr;text-align:center;mar
 // a mail of either direction; the label goes in the paragraph before it. The
 // block holds the escaped code and no other character, so copying it copies
 // the code alone, and the plain-text part has the code on a line of its own.
+// The code is also marked <strong>, which adds no character and keeps it bold
+// where a client drops inline styles.
 func EmailCode(code string) string {
-	return emailCodeOpen + html.EscapeString(code) + `</div>`
+	return emailCodeOpen + "<strong>" + html.EscapeString(code) + "</strong></div>"
 }

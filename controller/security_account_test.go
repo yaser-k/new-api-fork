@@ -252,6 +252,8 @@ func TestSecurityAccountDeletionConcurrentRequestsHaveOneWinner(t *testing.T) {
 type securityMailbox struct {
 	mutex sync.Mutex
 	mail  map[string][]string
+	// raw holds each message as it was sent, headers and encoded parts.
+	raw map[string][]string
 }
 
 // Use a real local SMTP boundary so delivery, failure and code handling are
@@ -260,7 +262,7 @@ func newSecurityMailbox(t *testing.T) *securityMailbox {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-	mailbox := &securityMailbox{mail: map[string][]string{}}
+	mailbox := &securityMailbox{mail: map[string][]string{}, raw: map[string][]string{}}
 	previousServer, previousPort := common.SMTPServer, common.SMTPPort
 	previousAccount, previousFrom, previousToken := common.SMTPAccount, common.SMTPFrom, common.SMTPToken
 	previousSSL, previousTLS := common.SMTPSSLEnabled, common.SMTPStartTLSEnabled
@@ -331,6 +333,7 @@ func (mailbox *securityMailbox) receive(connection net.Conn) {
 			}
 			mailbox.mutex.Lock()
 			mailbox.mail[receiver] = append(mailbox.mail[receiver], strings.Join(parts, "\n"))
+			mailbox.raw[receiver] = append(mailbox.raw[receiver], string(data))
 			mailbox.mutex.Unlock()
 		case line == "QUIT":
 			_ = client.PrintfLine("221 Goodbye")

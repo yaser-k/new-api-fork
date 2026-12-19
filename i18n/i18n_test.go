@@ -213,16 +213,16 @@ func TestEmailLTRKeepsLeftToRightTextWhole(t *testing.T) {
 // A code is a block of its own, placed as it is between the paragraphs of a
 // mail of either direction: centred, left to right, large, bold and monospace,
 // its characters spaced by letter-spacing, its background set with a text
-// colour, and holding no character but the escaped code.
+// colour, and holding no character but the escaped code, marked strong.
 func TestEmailCodeIsABlockOfItsOwn(t *testing.T) {
 	const block = `<div dir="ltr" style="direction:ltr;text-align:center;margin:16px 0;padding:12px 16px;` +
 		`background-color:#f3f4f6;color:#111827;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono','Courier New',monospace;` +
 		`font-size:28px;font-weight:bold;line-height:1.4;letter-spacing:6px">`
-	assert.Equal(t, block+`3fa9c1</div>`, EmailCode("3fa9c1"))
-	assert.Equal(t, block+`&lt;b&gt;3fa9</div>`, EmailCode("<b>3fa9"))
+	assert.Equal(t, block+`<strong>3fa9c1</strong></div>`, EmailCode("3fa9c1"))
+	assert.Equal(t, block+`<strong>&lt;b&gt;3fa9</strong></div>`, EmailCode("<b>3fa9"))
 
 	const rtl = ` dir="rtl" style="direction:rtl;text-align:right"`
-	assert.Equal(t, common.EmailBody(`<div lang="fa"`+rtl+`><p`+rtl+`>کد تأیید</p>`+block+`3fa9c1</div><p`+rtl+`>خداحافظ.</p></div>`),
+	assert.Equal(t, common.EmailBody(`<div lang="fa"`+rtl+`><p`+rtl+`>کد تأیید</p>`+block+`<strong>3fa9c1</strong></div><p`+rtl+`>خداحافظ.</p></div>`),
 		emailBodyIn("fa", []string{"کد تأیید", EmailCode("3fa9c1"), "خداحافظ."}))
 }
 
