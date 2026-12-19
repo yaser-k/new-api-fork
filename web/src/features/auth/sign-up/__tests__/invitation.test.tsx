@@ -146,9 +146,26 @@ it('with an invitation token, the form shows the invited email locked, asks no c
   expect(payload).not.toHaveProperty('verification_code', expect.anything())
 })
 
-it('without an invitation token, the sign-up form asks for the email code as before', async () => {
+it('without an invitation token, a closed instance shows only the closed notice', async () => {
+  const { get } = mockApi()
+  await renderSignUp('/sign-up')
+
+  expect(
+    await screen.findByText(
+      'New user registration has been disabled by administrator'
+    )
+  ).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Create account' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Send code' })).toBeNull()
+  expect(get).not.toHaveBeenCalledWith(
+    '/api/invitation/check',
+    expect.anything()
+  )
+})
+
+it('without an invitation token, an open instance asks for the email code as before', async () => {
   const user = userEvent.setup()
-  const { get, post } = mockApi()
+  const { get, post } = mockApi(true, { register_enabled: true })
   await renderSignUp('/sign-up')
 
   expect(

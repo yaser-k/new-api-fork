@@ -50,9 +50,18 @@ func GetPasswordEncryptionKey(c *gin.Context) {
 	})
 }
 
-func Login(c *gin.Context) {
-	if !common.PasswordLoginEnabled {
+func requirePasswordLogin(c *gin.Context) bool {
+	common.OptionMapRWMutex.RLock()
+	enabled := common.PasswordLoginEnabled
+	common.OptionMapRWMutex.RUnlock()
+	if !enabled {
 		common.ApiErrorT(c, "Password login has been disabled by administrator")
+	}
+	return enabled
+}
+
+func Login(c *gin.Context) {
+	if !requirePasswordLogin(c) {
 		return
 	}
 	var loginRequest LoginRequest
@@ -214,27 +223,41 @@ func writeLoginResponse(c *gin.Context, user *model.User, bundle *service.AuthBu
 	})
 }
 
+// Read the registration and email requirements together so a settings change
+// cannot make a single request skip verification and still bind an email.
+func passwordRegistrationPolicy() (requireEmail bool, err error) {
+	common.OptionMapRWMutex.RLock()
+	defer common.OptionMapRWMutex.RUnlock()
+	if !common.RegisterEnabled {
+		return false, common.NewMessage("New user registration has been disabled by administrator")
+	}
+	if !common.PasswordRegisterEnabled {
+		return false, common.NewMessage("Password registration has been disabled by administrator, please use third-party account verification")
+	}
+	return common.EmailVerificationEnabled, nil
+}
+
 func Register(c *gin.Context) {
 	var request invitationRegisterRequest
-	err := common.DecodeJson(c.Request.Body, &request)
+	decodeErr := common.DecodeJson(c.Request.Body, &request)
 	// An invitation is the permission to register, whatever the registration
-	// switches say. The phone number rule below holds for it as for any
-	// sign-up.
+	// switches say. Without one the registration policy applies unchanged.
+	// The phone number rule below holds for it as for any sign-up.
 	var invitation *model.Invitation
 	if request.InviteToken != "" {
 		if invitation = openInvitation(c, request.InviteToken); invitation == nil {
 			return
 		}
 	}
-	if invitation == nil && !common.RegisterEnabled {
-		common.ApiErrorT(c, "New user registration has been disabled by administrator")
-		return
+	requireEmail := false
+	if invitation == nil {
+		var err error
+		if requireEmail, err = passwordRegistrationPolicy(); err != nil {
+			common.ApiError(c, err)
+			return
+		}
 	}
-	if invitation == nil && !common.PasswordRegisterEnabled {
-		common.ApiErrorT(c, "Password registration has been disabled by administrator, please use third-party account verification")
-		return
-	}
-	if err != nil {
+	if decodeErr != nil {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
@@ -260,12 +283,15 @@ func Register(c *gin.Context) {
 		if user.Phone != nil {
 			raw = *user.Phone
 		}
-		if phone, err = model.CurrentPhoneNumberFormat().Normalize(raw); err != nil {
+		normalized, err := model.CurrentPhoneNumberFormat().Normalize(raw)
+		if err != nil {
 			common.ApiError(c, err)
 			return
 		}
+		phone = normalized
 	}
-	if common.EmailVerificationEnabled && invitation == nil {
+	verifiedEmail := ""
+	if requireEmail {
 		if user.Email == "" || user.VerificationCode == "" {
 			common.ApiErrorT(c, "Email verification is enabled, please enter email address and verification code")
 			return
@@ -276,9 +302,7 @@ func Register(c *gin.Context) {
 		}
 	}
 	// The code or the mailed invitation link proved the address.
-	emailVerified := common.EmailVerificationEnabled || invitation != nil
-	emailForExistCheck := ""
-	if emailVerified {
+	if requireEmail || invitation != nil {
 		if err := model.EnsureEmailAvailable(user.Email, 0); err != nil {
 			if errors.Is(err, model.ErrEmailAlreadyTaken) {
 				common.ApiErrorT(c, "Email address is already in use")
@@ -287,9 +311,9 @@ func Register(c *gin.Context) {
 			common.ApiErrorT(c, "Database error, please contact the administrator")
 			return
 		}
-		emailForExistCheck = user.Email
+		verifiedEmail = user.Email
 	}
-	exist, err := model.CheckUserExistOrDeleted(user.Username, emailForExistCheck)
+	exist, err := model.CheckUserExistOrDeleted(user.Username, verifiedEmail)
 	if err != nil {
 		common.ApiErrorT(c, "Database error, please contact the administrator")
 		common.SysLog(common.LogText("CheckUserExistOrDeleted error: %v", err))
@@ -299,17 +323,20 @@ func Register(c *gin.Context) {
 		common.ApiErrorT(c, "Username already exists or has been deleted")
 		return
 	}
+	// Allow correcting a taken username, then claim the code atomically before insertion.
+	if requireEmail && !common.ConsumeCodeWithKey(verifiedEmail, user.VerificationCode, common.EmailVerificationPurpose) {
+		common.ApiErrorT(c, "Verification code is incorrect or has expired")
+		return
+	}
 	affCode := user.AffCode // this code is the inviter's code, not the user's own code
 	inviterId, _ := model.GetUserIdByAffCode(affCode)
 	cleanUser := model.User{
 		Username:    user.Username,
 		Password:    user.Password,
+		Email:       verifiedEmail,
 		DisplayName: user.Username,
 		InviterId:   inviterId,
 		Role:        common.RoleCommonUser, // 明确设置角色为普通用户
-	}
-	if emailVerified {
-		cleanUser.Email = user.Email
 	}
 	if phone != "" {
 		cleanUser.Phone = &phone
