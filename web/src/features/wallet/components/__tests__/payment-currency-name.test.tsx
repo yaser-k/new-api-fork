@@ -42,6 +42,7 @@ function useSite(currencyNames: Record<string, string>): void {
       currencyNames,
       planPriceByTopupPrice: false,
       topupPrice: 1_250,
+      taxPercent: 0,
     },
   })
 }

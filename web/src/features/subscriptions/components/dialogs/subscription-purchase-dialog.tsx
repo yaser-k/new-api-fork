@@ -23,6 +23,7 @@ import { toast } from 'sonner'
 
 import { Dialog } from '@/components/dialog'
 import { GroupBadge } from '@/components/group-badge'
+import { PaymentTaxLines } from '@/components/payment-tax-lines'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
@@ -44,7 +45,7 @@ import {
   paySubscriptionWaffoPancake,
   paySubscriptionBalance,
 } from '../../api'
-import { formatDuration, formatPlanPrice, formatResetPeriod } from '../../lib'
+import { formatDuration, getPlanPrice, formatResetPeriod } from '../../lib'
 import type { PlanRecord } from '../../types'
 
 interface PaymentMethod {
@@ -95,7 +96,7 @@ export function SubscriptionPurchaseDialog(props: Props) {
     props.enableOnlineTopUp && (props.epayMethods || []).length > 0
   const hasAnyPayment = hasStripe || hasCreem || hasWaffoPancake || hasEpay
   const totalAmount = Number(plan.total_amount || 0)
-  const price = formatPlanPrice(
+  const price = getPlanPrice(
     Number(plan.price_amount || 0),
     payment,
     paymentCurrencyName,
@@ -303,8 +304,16 @@ export function SubscriptionPurchaseDialog(props: Props) {
           <Separator />
           <div className='flex items-center justify-between'>
             <span className='text-sm font-medium'>{t('Amount Due')}</span>
-            <span className='text-primary text-lg font-bold'>{price}</span>
+            <span className='text-primary text-lg font-bold'>
+              {price.format(price.amount)}
+            </span>
           </div>
+          <PaymentTaxLines
+            amount={price.amount}
+            format={price.format}
+            fractionDigits={price.fractionDigits}
+            className='text-sm'
+          />
         </div>
 
         {limitReached && (

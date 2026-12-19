@@ -47,6 +47,7 @@ function renderDialog(payment: Partial<PaymentDisplayConfig>): void {
       currencyNames: {},
       planPriceByTopupPrice: false,
       topupPrice: 1_250,
+      taxPercent: 0,
       ...payment,
     },
   })
@@ -89,5 +90,30 @@ describe('subscription purchase dialog amount due by the top-up price', () => {
     renderDialog({ currencyNames: { en: 'Coin' } })
 
     expect(amountDue()).toHaveTextContent(/^\$50\.00$/)
+  })
+})
+
+function rowValue(label: string): HTMLElement | null {
+  return screen.getByText(label).nextElementSibling as HTMLElement | null
+}
+
+describe('subscription purchase dialog with a payment tax', () => {
+  it('shows the tax on the amount due and their total', () => {
+    renderDialog({
+      planPriceByTopupPrice: true,
+      currencyNames: { en: 'Coin' },
+      taxPercent: 10,
+    })
+
+    expect(amountDue()).toHaveTextContent(/^62,500 Coin$/)
+    expect(rowValue('Tax (10%)')).toHaveTextContent(/^6,250 Coin$/)
+    expect(rowValue('Total with tax')).toHaveTextContent(/^68,750 Coin$/)
+  })
+
+  it('without a tax shows the amount due alone', () => {
+    renderDialog({ planPriceByTopupPrice: true, currencyNames: { en: 'Coin' } })
+
+    expect(screen.queryByText(/^Tax/)).not.toBeInTheDocument()
+    expect(screen.queryByText('Total with tax')).not.toBeInTheDocument()
   })
 })

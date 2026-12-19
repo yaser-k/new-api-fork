@@ -57,6 +57,7 @@ function renderCard(payment: Partial<PaymentDisplayConfig>): HTMLElement {
       currencyNames: {},
       planPriceByTopupPrice: false,
       topupPrice: 1_250,
+      taxPercent: 0,
       ...payment,
     },
   })

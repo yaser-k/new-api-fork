@@ -30,6 +30,7 @@ describe('payment display settings from /api/status', () => {
       currencyNames: {},
       planPriceByTopupPrice: false,
       topupPrice: 1,
+      taxPercent: 0,
     })
   })
 
@@ -44,12 +45,14 @@ describe('payment display settings from /api/status', () => {
       },
       plan_price_by_topup_price: true,
       price: 1250,
+      payment_tax_percent: 10,
     })
 
     expect(config.payment).toEqual({
       currencyNames: { en: 'Coin', fr: 'Pièce' },
       planPriceByTopupPrice: true,
       topupPrice: 1250,
+      taxPercent: 10,
     })
   })
 
@@ -58,14 +61,24 @@ describe('payment display settings from /api/status', () => {
       payment_currency_names: ['Coin'],
       plan_price_by_topup_price: 'true',
       price: 'free',
+      payment_tax_percent: 'ten',
     })
 
     expect(config.payment).toEqual({
       currencyNames: {},
       planPriceByTopupPrice: false,
       topupPrice: 1,
+      taxPercent: 0,
     })
   })
+  test.each([-5, Number.POSITIVE_INFINITY])(
+    'a tax percent of %s is no tax',
+    (percent) => {
+      const config = mapStatusDataToConfig({ payment_tax_percent: percent })
+
+      expect(config.payment?.taxPercent).toBe(0)
+    }
+  )
 })
 
 describe('withPaymentCurrencyName', () => {

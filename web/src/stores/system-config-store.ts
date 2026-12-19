@@ -51,6 +51,8 @@ export interface PaymentDisplayConfig {
   planPriceByTopupPrice: boolean
   /** What one US dollar of balance costs, in the payment currency */
   topupPrice: number
+  /** Tax shown on every amount to pay, in percent; 0 shows none */
+  taxPercent: number
 }
 
 export interface SystemConfig {
@@ -73,6 +75,7 @@ export const DEFAULT_PAYMENT_DISPLAY_CONFIG: PaymentDisplayConfig = {
   currencyNames: {},
   planPriceByTopupPrice: false,
   topupPrice: 1,
+  taxPercent: 0,
 }
 
 export const DEFAULT_CURRENCY_CONFIG: CurrencyConfig = {
