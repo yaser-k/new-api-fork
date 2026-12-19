@@ -559,7 +559,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const { copiedText, copyToClipboard } = useCopyToClipboard({ notify: false })
   const other = parseLogOther(props.log.other)
-  const typeConfig = getLogTypeConfig(props.log.type)
+  const typeConfig = getLogTypeConfig(props.log.type, other)
 
   const isViolation = isViolationFeeLog(other)
   const isRefund = props.log.type === 6
