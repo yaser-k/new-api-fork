@@ -863,3 +863,53 @@ describe('model cards', () => {
     vi.useRealTimers()
   })
 })
+
+describe('model card headline price', () => {
+  // Every group is listed, so the model is enabled in a cheaper group the
+  // viewer cannot use.
+  const listedModel = (overrides: Partial<PricingModel> = {}) =>
+    pricingModel({
+      quota_type: 1,
+      model_price: 2,
+      enable_groups: ['standard', 'partner', 'internal'],
+      group_ratio: { standard: 2, partner: 3, internal: 0.5 },
+      ...overrides,
+    })
+
+  it("takes the lowest price among the viewer's own groups", () => {
+    render(
+      <ModelCard
+        model={listedModel({ own_groups: ['standard', 'partner'] })}
+        onClick={vi.fn()}
+      />
+    )
+    expect(screen.getByText('$4')).toBeVisible()
+    expect(screen.queryByText('$1')).not.toBeInTheDocument()
+  })
+
+  it('shows the price of the group filter the viewer picks', () => {
+    render(
+      <ModelCard
+        model={listedModel({ own_groups: ['standard', 'partner'] })}
+        onClick={vi.fn()}
+        selectedGroup='internal'
+      />
+    )
+    expect(screen.getByText('$1')).toBeVisible()
+  })
+
+  it('takes the lowest price of every group without own groups', () => {
+    const { rerender } = render(
+      <ModelCard model={listedModel()} onClick={vi.fn()} />
+    )
+    expect(screen.getByText('$1')).toBeVisible()
+    // A model in none of the viewer's groups keeps the same rule.
+    rerender(
+      <ModelCard
+        model={listedModel({ own_groups: ['other'] })}
+        onClick={vi.fn()}
+      />
+    )
+    expect(screen.getByText('$1')).toBeVisible()
+  })
+})

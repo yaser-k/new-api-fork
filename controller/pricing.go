@@ -3,6 +3,7 @@ package controller
 import (
 	"maps"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"sync"
@@ -44,27 +45,34 @@ func filterPricingByUsableGroups(pricing []model.Pricing, usableGroup map[string
 
 // pricingVisibleGroups returns the groups whose models and ratios the pricing
 // page lists. By default these are the groups the viewer may use. With
-// showAll, every group that has a group ratio is added, named by itself.
+// showAll, every group that has a group ratio and is not hidden is added,
+// named by itself; a hidden group the viewer may use stays listed.
 // It only widens what is displayed: which groups a user may use is still
 // decided by service.GetUserUsableGroups.
-func pricingVisibleGroups(usableGroup map[string]string, groupRatio map[string]float64, showAll bool) map[string]string {
+func pricingVisibleGroups(usableGroup map[string]string, groupRatio map[string]float64, showAll bool, hiddenGroups []string) map[string]string {
 	visible := make(map[string]string, len(usableGroup)+len(groupRatio))
 	maps.Copy(visible, usableGroup)
 	if !showAll {
 		return visible
 	}
 	for group := range groupRatio {
-		if _, ok := visible[group]; !ok {
-			visible[group] = group
+		if _, ok := visible[group]; ok || slices.Contains(hiddenGroups, group) {
+			continue
 		}
+		visible[group] = group
 	}
 	return visible
 }
 
 func GetPricing(c *gin.Context) {
 	userGroup := common.GetContextKeyString(c, constant.ContextKeyUserGroup)
-	usableGroup := pricingVisibleGroups(service.GetUserUsableGroups(userGroup), ratio_setting.GetGroupRatioCopy(),
-		operation_setting.IsPricingShowAllGroups())
+	ownGroup := service.GetUserUsableGroups(userGroup)
+	// The groups the viewer may use, before every group is listed, so the
+	// pricing page can head each model with a price the viewer can pay.
+	ownGroups := slices.AppendSeq(make([]string, 0, len(ownGroup)), maps.Keys(ownGroup))
+	slices.Sort(ownGroups)
+	usableGroup := pricingVisibleGroups(ownGroup, ratio_setting.GetGroupRatioCopy(),
+		operation_setting.IsPricingShowAllGroups(), operation_setting.GetPricingHiddenGroups())
 	retirements := operation_setting.GetModelRetirementsCopy()
 	// Only administrators see the billing expressions behind public prices.
 	pricing := model.GetPublicPricing()
@@ -91,6 +99,7 @@ func GetPricing(c *gin.Context) {
 		"vendors":            model.GetVendors(),
 		"group_ratio":        groupRatio,
 		"usable_group":       usableGroup,
+		"own_groups":         ownGroups,
 		"supported_endpoint": model.GetSupportedEndpointMap(),
 		"auto_groups":        service.GetUserAutoGroup(userGroup),
 		"model_order":        service.BuildModelSquareOrder(pricing),
