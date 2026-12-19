@@ -20,6 +20,12 @@ import { formatBillingCurrencyFromUSD } from '@/lib/currency'
 
 import { QUOTA_TYPE_VALUES, TOKEN_UNIT_DIVISORS } from '../constants'
 import type { PricingModel, TokenUnit, PriceType } from '../types'
+import {
+  getSummaryGroupPrice,
+  groupRequestPrice,
+  groupTokenPrice,
+  hasGroupPrices,
+} from './group-prices'
 import { getConfiguredGroupRatio, getDisplayGroupRatio } from './model-helpers'
 
 // ----------------------------------------------------------------------------
@@ -37,13 +43,13 @@ export function calculateTokenPrice(
   type: PriceType,
   ratio: number
 ): number {
-  const base = model.model_ratio * 2 * ratio
+  const base = (model.model_ratio ?? Number.NaN) * 2 * ratio
 
   switch (type) {
     case 'input':
       return base
     case 'output':
-      return base * model.completion_ratio
+      return base * (model.completion_ratio ?? Number.NaN)
     case 'cache':
       return hasRatio(model.cache_ratio)
         ? base * Number(model.cache_ratio)
@@ -127,9 +133,13 @@ export function formatPrice(
     return '-'
   }
 
-  const displayGroupRatio = getDisplayGroupRatio(model, selectedGroup)
-
-  let priceInUSD = calculateTokenPrice(model, type, displayGroupRatio)
+  let priceInUSD = hasGroupPrices(model)
+    ? groupTokenPrice(getSummaryGroupPrice(model, selectedGroup), type)
+    : calculateTokenPrice(
+        model,
+        type,
+        getDisplayGroupRatio(model, selectedGroup)
+      )
   priceInUSD = applyRechargeRate(
     priceInUSD,
     showWithRecharge,
@@ -163,8 +173,13 @@ export function formatGroupPrice(
     return '-'
   }
 
-  const ratio = getConfiguredGroupRatio(groupRatio, group)
-  let priceInUSD = calculateTokenPrice(model, type, ratio)
+  let priceInUSD = hasGroupPrices(model)
+    ? groupTokenPrice(model.group_prices?.[group], type)
+    : calculateTokenPrice(
+        model,
+        type,
+        getConfiguredGroupRatio(groupRatio, group)
+      )
 
   priceInUSD = applyRechargeRate(
     priceInUSD,
@@ -196,8 +211,9 @@ export function formatFixedPrice(
     return '-'
   }
 
-  const ratio = getConfiguredGroupRatio(groupRatio, group)
-  let priceInUSD = (model.model_price || 0) * ratio
+  let priceInUSD = hasGroupPrices(model)
+    ? groupRequestPrice(model.group_prices?.[group])
+    : (model.model_price || 0) * getConfiguredGroupRatio(groupRatio, group)
 
   priceInUSD = applyRechargeRate(
     priceInUSD,
@@ -228,9 +244,9 @@ export function formatRequestPrice(
     return '-'
   }
 
-  const displayGroupRatio = getDisplayGroupRatio(model, selectedGroup)
-
-  let priceInUSD = (model.model_price || 0) * displayGroupRatio
+  let priceInUSD = hasGroupPrices(model)
+    ? groupRequestPrice(getSummaryGroupPrice(model, selectedGroup))
+    : (model.model_price || 0) * getDisplayGroupRatio(model, selectedGroup)
 
   priceInUSD = applyRechargeRate(
     priceInUSD,
