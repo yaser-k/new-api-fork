@@ -117,7 +117,7 @@ describe('security sidebar visibility', () => {
       result.current
         .find((group) => group.id === 'personal')
         ?.items.map((item) => item.title)
-    ).toEqual(['Wallet', 'Profile', 'Security & Access'])
+    ).toEqual(['Wallet_nav', 'Profile', 'Security & Access'])
     expect(
       result.current
         .flatMap((group) => group.items)
@@ -161,7 +161,7 @@ describe('credit sidebar entry', () => {
     })
     const items =
       result.current.find((group) => group.id === 'personal')?.items ?? []
-    expect(items.find((item) => item.title === 'Wallet')?.url).toBe('/credit')
+    expect(items.find((item) => item.title === 'Wallet_nav')?.url).toBe('/credit')
   })
 
   it.each([

@@ -7830,6 +7830,7 @@
     "Wallet Only": "僅用錢包",
     "Wallet pre-consume bypass threshold (USD)": "錢包免預扣門檻（美元）",
     "Wallet quota limit exceeded": "超出錢包額度範圍",
+    "Wallet_nav": "錢包",
     "Warning": "警告",
     "Warning: Base URL should not end with /v1. New API will handle it automatically. This may cause request failures.": "警告：基礎 URL 不應以 /v1 結尾。New API 將自動處理它。這可能導致請求失敗。",
     "Warning: Disabling 2FA will make your account less secure.": "警告：停用雙重身份驗證將使您的用戶安全性降低。",

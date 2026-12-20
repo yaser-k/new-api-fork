@@ -7830,6 +7830,7 @@
     "Wallet Only": "Chỉ dùng ví",
     "Wallet pre-consume bypass threshold (USD)": "Ngưỡng ví được miễn khấu trừ trước (USD)",
     "Wallet quota limit exceeded": "Vượt phạm vi hạn mức ví",
+    "Wallet_nav": "Ví",
     "Warning": "Cảnh báo",
     "Warning: Base URL should not end with /v1. New API will handle it automatically. This may cause request failures.": "Cảnh báo: URL cơ sở không nên kết thúc bằng /v1. API mới sẽ xử lý tự động. Điều này có thể gây ra lỗi yêu cầu.",
     "Warning: Disabling 2FA will make your account less secure.": "Cảnh báo: Vô hiệu hóa 2FA sẽ khiến tài khoản của bạn kém an toàn hơn.",

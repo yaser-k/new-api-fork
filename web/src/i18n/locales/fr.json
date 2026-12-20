@@ -7830,6 +7830,7 @@
     "Wallet Only": "Portefeuille uniquement",
     "Wallet pre-consume bypass threshold (USD)": "Seuil sans pré-débit du portefeuille (USD)",
     "Wallet quota limit exceeded": "Limite du quota du portefeuille dépassée",
+    "Wallet_nav": "Portefeuille",
     "Warning": "Avertissement",
     "Warning: Base URL should not end with /v1. New API will handle it automatically. This may cause request failures.": "Avertissement : L'URL de base ne doit pas se terminer par /v1. La nouvelle API le gérera automatiquement. Cela peut causer des échecs de requêtes.",
     "Warning: Disabling 2FA will make your account less secure.": "Avertissement : La désactivation de la 2FA rendra votre compte moins sécurisé.",
