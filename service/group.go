@@ -110,13 +110,14 @@ func GetRequestAutoGroups(c *gin.Context, userGroup string) []string {
 
 // GetGroupsEnabledModels 按 groups 顺序获取各分组启用的模型并去重
 // A retired model is left out even if a channel still lists it: the
-// distributor refuses it.
+// distributor refuses it. So is a price row of a model's key
+// (<model>#<key>) a channel lists, which is no model.
 func GetGroupsEnabledModels(groups []string) []string {
 	seen := make(map[string]struct{})
 	models := make([]string, 0)
 	for _, group := range groups {
 		for _, modelName := range model.GetGroupEnabledModels(group) {
-			if operation_setting.IsModelRetired(modelName) {
+			if operation_setting.IsModelRetired(modelName) || ratio_setting.IsModelPriceKey(modelName) {
 				continue
 			}
 			if _, ok := seen[modelName]; !ok {
