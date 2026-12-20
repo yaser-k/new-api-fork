@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/MoeForge/moego/regexp"
+	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -751,4 +752,34 @@ func TestChannelOtherSettingsValidateToolLossPolicy(t *testing.T) {
 	err := (&ChannelOtherSettings{ToolLossPolicy: "drop"}).ValidateToolLossPolicy()
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "tool_loss_policy")
+}
+
+// Only the string "error" turns interrupted_answer on; a value of another
+// shape reads as unset and leaves the channel's other settings in place.
+func TestInterruptedAnswerTurnsOnOnlyForTheStringError(t *testing.T) {
+	tests := map[string]bool{
+		`"error"`:          true,
+		`"Error"`:          false,
+		`"charge"`:         false,
+		`""`:               false,
+		`null`:             false,
+		`true`:             false,
+		`1`:                false,
+		`["error"]`:        false,
+		`{"mode":"error"}`: false,
+	}
+	for value, on := range tests {
+		t.Run(value, func(t *testing.T) {
+			var settings ChannelOtherSettings
+			require.NoError(t, kitutil.UnmarshalJsonStr(`{"disable_store":true,"interrupted_answer":`+value+`}`, &settings))
+			assert.True(t, settings.DisableStore)
+			assert.Equal(t, on, settings.FailsInterruptedAnswers())
+		})
+	}
+
+	var unset ChannelOtherSettings
+	assert.False(t, unset.FailsInterruptedAnswers())
+	stored, err := kitutil.Marshal(unset)
+	require.NoError(t, err)
+	assert.NotContains(t, string(stored), "interrupted_answer", "unset is not stored")
 }
