@@ -30,6 +30,7 @@ import { ModelLink } from '@/features/rankings/components/entity-links'
 import { getLobeIcon } from '@/lib/lobe-icon'
 
 import { parseTags } from '../lib/filters'
+import { pricingGroupLabel } from '../lib/group-labels'
 import type { PricingModel } from '../types'
 import { CachedPriceCell } from './cached-price-cell'
 import { ModelBillingModeBadge } from './model-billing-mode-badge'
@@ -45,7 +46,7 @@ export type PricingColumnsOptions = ModelPriceCellOptions
 export function usePricingColumns(
   options: PricingColumnsOptions = {}
 ): ColumnDef<PricingModel>[] {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
 
   return [
     // Model column
@@ -218,7 +219,16 @@ export function usePricingColumns(
         return (
           <BadgeListCell
             items={groups.map((group) => (
-              <GroupBadge key={group} group={group} size='sm' />
+              <GroupBadge
+                key={group}
+                group={group}
+                label={pricingGroupLabel(
+                  group,
+                  row.original.group_labels,
+                  i18n.language
+                )}
+                size='sm'
+              />
             ))}
             tooltipClassName='max-w-[280px] p-2'
           />
