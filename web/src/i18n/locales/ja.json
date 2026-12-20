@@ -7830,7 +7830,6 @@
     "Wallet Only": "ウォレットのみ",
     "Wallet pre-consume bypass threshold (USD)": "ウォレットの事前引き落とし省略額（USD）",
     "Wallet quota limit exceeded": "ウォレットのクォータ範囲を超えています",
-    "Wallet_nav": "ウォレット",
     "Warning": "警告",
     "Warning: Base URL should not end with /v1. New API will handle it automatically. This may cause request failures.": "警告: Base URL は /v1 で終わってはいけません。New API が自動的に処理します。これによりリクエストが失敗する可能性があります。",
     "Warning: Disabling 2FA will make your account less secure.": "警告: 2FAを無効にすると、アカウントのセキュリティが低下します。",

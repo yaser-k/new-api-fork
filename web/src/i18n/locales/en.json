@@ -7830,7 +7830,6 @@
     "Wallet Only": "Credit Only",
     "Wallet pre-consume bypass threshold (USD)": "Credit pre-consume bypass threshold (USD)",
     "Wallet quota limit exceeded": "Credit quota limit exceeded",
-    "Wallet_nav": "Credit",
     "Warning": "Warning",
     "Warning: Base URL should not end with /v1. New API will handle it automatically. This may cause request failures.": "Warning: Base URL should not end with /v1. New API will handle it automatically. This may cause request failures.",
     "Warning: Disabling 2FA will make your account less secure.": "Warning: Disabling 2FA will make your account less secure.",

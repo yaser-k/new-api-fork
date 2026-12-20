@@ -7830,7 +7830,6 @@
     "Wallet Only": "Только кошелёк",
     "Wallet pre-consume bypass threshold (USD)": "Порог кошелька без предсписания (USD)",
     "Wallet quota limit exceeded": "Превышены границы квоты кошелька",
-    "Wallet_nav": "Кошелек",
     "Warning": "Предупреждение",
     "Warning: Base URL should not end with /v1. New API will handle it automatically. This may cause request failures.": "Предупреждение: базовый URL не должен заканчиваться на /v1. Новый API обработает это автоматически. Это может привести к сбоям запросов.",
     "Warning: Disabling 2FA will make your account less secure.": "Внимание: Отключение 2FA сделает вашу учетную запись менее безопасной.",

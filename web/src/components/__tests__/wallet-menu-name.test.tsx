@@ -162,3 +162,73 @@ describe('the menu item that leads to the wallet page', () => {
     expect(screen.queryByText('Balance page')).not.toBeInTheDocument()
   })
 })
+
+// A deployment that worded the page before the menu item had a key of its
+// own keeps that wording in the menu.
+describe('the menu item, where only the page has a text', () => {
+  beforeEach(() => {
+    i18next.removeResourceBundle('en', 'translation')
+    i18next.addResourceBundle('en', 'translation', { Wallet: 'Balance page' })
+  })
+
+  it('in the sidebar, takes the page name', () => {
+    const client = queryClient()
+    const sidebar = renderHook(() => useSidebarData(), {
+      wrapper: (props: { children: ReactNode }) => (
+        <QueryClientProvider client={client}>
+          {props.children}
+        </QueryClientProvider>
+      ),
+    })
+
+    const titles = sidebar.result.current.navGroups
+      .flatMap((group) => group.items)
+      .filter((item) => 'url' in item && item.url === '/credit')
+      .map((item) => item.title)
+    expect(titles).toEqual(['Balance page'])
+  })
+
+  it('in the profile menu, takes the page name', async () => {
+    await renderAtRoot(<ProfileDropdown />)
+
+    await userEvent.click(screen.getByRole('button'))
+
+    expect(
+      await screen.findByRole('menuitem', { name: 'Balance page' })
+    ).toBeVisible()
+  })
+
+  it('in the mobile drawer, takes the page name', async () => {
+    await renderAtRoot(
+      <MobileDrawer
+        isOpen
+        onClose={() => undefined}
+        homeUrl='/'
+        displayLogo={null}
+        displaySiteName='Site'
+        loading={false}
+        logoLoaded
+        mobileLinksList={[]}
+        showAuthButtons
+        user={USER}
+      />
+    )
+
+    expect(
+      await screen.findByRole('link', { name: 'Balance page' })
+    ).toBeInTheDocument()
+  })
+
+  it('in the sidebar settings, is listed under the page name', () => {
+    render(
+      <QueryClientProvider client={queryClient()}>
+        <SidebarModulesSection
+          config={parseSidebarModulesAdmin('')}
+          initialSerialized=''
+        />
+      </QueryClientProvider>
+    )
+
+    expect(screen.getByText('Balance page')).toBeInTheDocument()
+  })
+})
