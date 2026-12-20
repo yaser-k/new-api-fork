@@ -820,11 +820,21 @@ it('keeps an active visibility filter when its server result is empty', async ()
 })
 
 it.each([
-  { type: 'CUSTOM' as const, caption: '🐱 / 1M tokens' },
-  { type: 'TOKENS' as const, caption: 'USD / 1M tokens' },
+  {
+    type: 'CUSTOM' as const,
+    caption: '🐱 / 1M tokens',
+    prices: 'Input0.5Output1',
+  },
+  // A site that counts balance in quota lists the quota 1M tokens use: one US
+  // dollar is 500,000 quota.
+  {
+    type: 'TOKENS' as const,
+    caption: 'units / 1M tokens',
+    prices: 'Input250,000Output500,000',
+  },
 ])(
-  'uses one currency caption in $type mode without replacing prices with quota counts',
-  async ({ type, caption }) => {
+  'uses one unit caption in $type mode, for prices in that unit',
+  async ({ type, caption, prices }) => {
     useSystemConfigStore.getState().setConfig({
       currency: {
         ...DEFAULT_CURRENCY_CONFIG,
@@ -846,9 +856,7 @@ it.each([
     const button = screen.getByRole('button', {
       name: 'View pricing for channel-only',
     })
-    expect(button.textContent?.replaceAll(/\s/g, '')).toContain(
-      'Input0.5Output1'
-    )
+    expect(button.textContent?.replaceAll(/\s/g, '')).toContain(prices)
     expect(within(button).getByText(caption)).toBeVisible()
     if (type === 'CUSTOM') {
       expect(button.textContent?.match(/🐱/g)).toHaveLength(1)
