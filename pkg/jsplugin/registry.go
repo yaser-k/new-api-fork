@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -52,9 +53,12 @@ type Registry struct {
 	generation      atomic.Pointer[RoutingGeneration]
 	// switchedOff are, with the master switch off, the enabled plugins it
 	// leaves out of the published generation; nil with the switch on.
-	switchedOff    atomic.Pointer[map[string]*LoadedPlugin]
-	preparer       RoutingGenerationPreparer
-	routingErrors  map[string]string
+	switchedOff   atomic.Pointer[map[string]*LoadedPlugin]
+	preparer      RoutingGenerationPreparer
+	routingErrors map[string]string
+	// addedModels are the models an administrator added to task plugins, by
+	// plugin key (TaskPluginModels).
+	addedModels    map[string][]string
 	lastRebuildErr string
 	lastRebuild    RoutingRebuildOutcome
 }
@@ -67,7 +71,7 @@ func NewRegistry() *Registry {
 		routingErrors:  make(map[string]string),
 	}
 	registry.masterEnabled.Store(true)
-	generation, _ := buildRoutingGeneration(registry.factory, registry.override, 0)
+	generation, _ := buildRoutingGeneration(registry.factory, registry.override, 0, nil)
 	registry.generation.Store(generation)
 	registry.lastRebuild = RoutingRebuildOutcome{
 		Status:      "success",
@@ -205,6 +209,39 @@ func (r *Registry) SetDisabledFactoryKeys(keys []string) {
 	r.publishGeneration(generation, routingErrors, r.resolveActiveOverrides(generation, r.override))
 }
 
+// SetAddedModels publishes a generation in which each task plugin also
+// serves the models an administrator added to it, by plugin key. Names are
+// trimmed and listed once; an empty map takes every added model away.
+func (r *Registry) SetAddedModels(models map[string][]string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	next := make(map[string][]string, len(models))
+	for key, names := range models {
+		key = strings.TrimSpace(key)
+		for _, name := range names {
+			name = strings.TrimSpace(name)
+			if key == "" || name == "" || slices.Contains(next[key], name) {
+				continue
+			}
+			next[key] = append(next[key], name)
+		}
+	}
+	if maps.EqualFunc(next, r.addedModels, slices.Equal) {
+		return
+	}
+	previous := r.addedModels
+	r.addedModels = next
+	retainCurrent := pluginMapKeys(r.override)
+	generation, routingErrors, err := r.prepareGeneration(filterDisabledFactory(r.factory, r.disabledFactory), r.override, true, retainCurrent)
+	if err != nil {
+		r.addedModels = previous
+		r.recordRebuildFailure(err)
+		return
+	}
+	r.publishGeneration(generation, routingErrors, r.resolveActiveOverrides(generation, r.override))
+}
+
 func (r *Registry) Unregister(key string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -338,9 +375,9 @@ func (r *Registry) prepareGeneration(
 		err           error
 	)
 	if tolerateConflicts {
-		generation, routingErrors, err = buildRoutingGenerationAdmitting(factory, override, number, current, retainCurrent)
+		generation, routingErrors, err = buildRoutingGenerationAdmitting(factory, override, number, current, retainCurrent, r.addedModels)
 	} else {
-		generation, err = buildRoutingGeneration(factory, override, number)
+		generation, err = buildRoutingGeneration(factory, override, number, r.addedModels)
 		routingErrors = make(map[string]string)
 	}
 	if err != nil {
