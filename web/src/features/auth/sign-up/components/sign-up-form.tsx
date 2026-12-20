@@ -62,8 +62,12 @@ import { cn } from '@/lib/utils'
 
 export function SignUpForm({
   className,
+  invitation,
   ...props
-}: React.HTMLAttributes<HTMLFormElement>) {
+}: React.HTMLAttributes<HTMLFormElement> & {
+  /** Set when an invitation link opened the page; the account gets its email. */
+  invitation?: { token: string; email: string }
+}) {
   const { t } = useTranslation()
   const [isLoading, setIsLoading] = useState(false)
   const [verificationCode, setVerificationCode] = useState('')
@@ -105,14 +109,19 @@ export function SignUpForm({
   })
 
   const emailValue = form.watch('email')
+  // An invitation opens the sign-up whatever the registration switches say,
+  // and its mailed link already proved the invited address.
   const registrationEnabled =
-    status?.register_enabled ?? status?.data?.register_enabled ?? true
+    !!invitation ||
+    (status?.register_enabled ?? status?.data?.register_enabled ?? true)
   const passwordRegisterEnabled =
-    status?.password_register_enabled ??
-    status?.data?.password_register_enabled ??
-    true
+    !!invitation ||
+    (status?.password_register_enabled ??
+      status?.data?.password_register_enabled ??
+      true)
   const emailVerificationRequired =
-    status?.email_verification ?? status?.data?.email_verification ?? false
+    !invitation &&
+    (status?.email_verification ?? status?.data?.email_verification ?? false)
   const hasUserAgreement = Boolean(status?.user_agreement_enabled)
   const hasPrivacyPolicy = Boolean(status?.privacy_policy_enabled)
   const requiresLegalConsent = hasUserAgreement || hasPrivacyPolicy
@@ -189,6 +198,7 @@ export function SignUpForm({
         verification_code: verificationCode || undefined,
         aff_code: getAffiliateCode(),
         turnstile: turnstileToken,
+        invite_token: invitation?.token,
       })
 
       if (res?.success) {
@@ -272,6 +282,19 @@ export function SignUpForm({
   if (passwordRegisterEnabled) {
     passwordFields = (
       <>
+        {invitation && (
+          <div className='grid gap-2'>
+            <Label htmlFor='invitation-email'>{t('Email')}</Label>
+            <Input
+              id='invitation-email'
+              type='email'
+              dir='ltr'
+              value={invitation.email}
+              readOnly
+            />
+          </div>
+        )}
+
         {/* Username Field */}
         <FormField
           control={form.control}
@@ -439,7 +462,7 @@ export function SignUpForm({
           </Button>
         )}
 
-        {oauthRegisterEnabled && (
+        {oauthRegisterEnabled && !invitation && (
           <OAuthProviders
             status={status}
             disabled={isLoading || (requiresLegalConsent && !agreedToLegal)}
