@@ -45,7 +45,12 @@ import {
   paySubscriptionWaffoPancake,
   paySubscriptionBalance,
 } from '../../api'
-import { formatDuration, getPlanPrice, formatResetPeriod } from '../../lib'
+import {
+  formatDuration,
+  getPlanPrice,
+  getUpgradeGroupName,
+  formatResetPeriod,
+} from '../../lib'
 import type { PlanRecord } from '../../types'
 
 interface PaymentMethod {
@@ -85,8 +90,9 @@ export function SubscriptionPurchaseDialog(props: Props) {
     }
   }, [props.open, props.epayMethods])
 
-  const plan = props.plan?.plan
-  if (!plan) return null
+  const record = props.plan
+  const plan = record?.plan
+  if (!record || !plan) return null
 
   const hasStripe = props.enableStripe && !!plan.stripe_price_id
   const hasCreem = props.enableCreem && !!plan.creem_product_id
@@ -298,7 +304,10 @@ export function SubscriptionPurchaseDialog(props: Props) {
               <span className='text-muted-foreground text-sm'>
                 {t('Upgrade Group')}
               </span>
-              <GroupBadge group={plan.upgrade_group} />
+              <GroupBadge
+                group={plan.upgrade_group}
+                label={getUpgradeGroupName(record, i18n.language)}
+              />
             </div>
           )}
           <Separator />
