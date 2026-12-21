@@ -44,10 +44,13 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
+import { getPlanPrice } from '@/features/subscriptions/lib/format'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
+import { usePaymentCurrencyName } from '@/hooks/use-payment-currency-name'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatCurrencyFromUSD } from '@/lib/currency'
 import { formatFixed, formatGregorianTitle, formatNumber } from '@/lib/format'
+import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { useBillingHistory } from '../../hooks/use-billing-history'
 import {
@@ -82,6 +85,8 @@ export function BillingHistoryDialog({
     handleCompleteOrder,
   } = useBillingHistory()
 
+  const payment = useSystemConfigStore((state) => state.config.payment)
+  const paymentCurrencyName = usePaymentCurrencyName()
   const [confirmTradeNo, setConfirmTradeNo] = useState<string | null>(null)
   const { copyToClipboard, copiedText } = useCopyToClipboard({ notify: false })
 
@@ -195,6 +200,17 @@ export function BillingHistoryDialog({
               <div className='space-y-3'>
                 {records.map((record) => {
                   const statusConfig = getStatusConfig(record.status)
+                  // A plan order adds no quota, and its payment is the plan's
+                  // price in US dollars: write it as the plan card prices it.
+                  const isPlanOrder = record.amount === 0
+                  const planPrice = isPlanOrder
+                    ? getPlanPrice(
+                        record.money,
+                        payment,
+                        paymentCurrencyName,
+                        locale
+                      )
+                    : null
                   return (
                     <div
                       key={record.id}
@@ -264,12 +280,14 @@ export function BillingHistoryDialog({
                             {t('Amount')}
                           </Label>
                           <div className='text-sm font-semibold'>
-                            {formatCurrencyFromUSD(record.amount, {
-                              digitsLarge: 2,
-                              digitsSmall: 2,
-                              abbreviate: false,
-                              locale,
-                            })}
+                            {isPlanOrder
+                              ? t('Subscription')
+                              : formatCurrencyFromUSD(record.amount, {
+                                  digitsLarge: 2,
+                                  digitsSmall: 2,
+                                  abbreviate: false,
+                                  locale,
+                                })}
                           </div>
                         </div>
                         <div className='space-y-1'>
@@ -277,7 +295,9 @@ export function BillingHistoryDialog({
                             {t('Payment')}
                           </Label>
                           <div className='text-sm font-semibold text-red-600'>
-                            {formatNumber(record.money, locale)}
+                            {planPrice
+                              ? planPrice.format(planPrice.amount)
+                              : formatNumber(record.money, locale)}
                           </div>
                         </div>
                       </div>
