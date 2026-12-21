@@ -286,7 +286,7 @@ export function SubscriptionPlansCard({
         iconTone='warning'
         disableHoverEffect
         action={helpLink ? <PurchaseHelpLink /> : null}
-        contentClassName='space-y-4 sm:space-y-5'
+        contentClassName='@container space-y-4 sm:space-y-5'
       >
         {/* My subscriptions & billing preference */}
         <div className='rounded-xl border p-3 sm:p-4'>
@@ -555,7 +555,7 @@ export function SubscriptionPlansCard({
 
         {/* Available plans grid */}
         {plans.length > 0 ? (
-          <div className='grid grid-cols-1 gap-3 2xl:grid-cols-2 2xl:gap-4'>
+          <div className='grid grid-cols-1 gap-3 @2xl:grid-cols-2 @2xl:gap-4 @4xl:grid-cols-3'>
             {plans.map((p, index) => {
               const plan = p?.plan
               if (!plan) return null
