@@ -475,9 +475,14 @@ export function SubscriptionPlansCard({
                       <div className='flex items-center justify-between'>
                         <div className='flex items-center gap-2'>
                           <span className='font-medium'>
-                            {planTitle
-                              ? `${planTitle} · ${t('Subscription')} #${subscription?.id}`
-                              : `${t('Subscription')} #${subscription?.id}`}
+                            {planTitle ? (
+                              <>
+                                <bdi>{planTitle}</bdi>
+                                {` · ${t('Subscription')} #${subscription?.id}`}
+                              </>
+                            ) : (
+                              `${t('Subscription')} #${subscription?.id}`
+                            )}
                           </span>
                           {statusBadge}
                         </div>
@@ -593,7 +598,8 @@ export function SubscriptionPlansCard({
                     <div className='mb-2 flex items-start justify-between gap-3'>
                       <div className='min-w-0'>
                         <h4 className='truncate font-semibold'>
-                          {plan.title || t('Subscription Plans')}
+                          {/* Isolated: a title in another script keeps its own order. */}
+                          <bdi>{plan.title || t('Subscription Plans')}</bdi>
                         </h4>
                         {plan.subtitle && (
                           <p className='text-muted-foreground truncate text-xs'>
