@@ -622,7 +622,7 @@ func buildSelfUserData(user *model.User) map[string]any {
 	permissions := calculateUserPermissions(user.Role)
 	permissions["admin_permissions"] = authz.Capabilities(user.Id, user.Role)
 	user.FillPhoneDisplay()
-	return map[string]any{
+	data := map[string]any{
 		"id":                user.Id,
 		"username":          user.Username,
 		"display_name":      user.DisplayName,
@@ -652,6 +652,12 @@ func buildSelfUserData(user *model.User) map[string]any {
 		"sidebar_modules":   userSetting.SidebarModules, // 正确提取sidebar_modules字段
 		"permissions":       permissions,
 	}
+	// The names the operator gave the user's group, by language, so the
+	// profile need not show the group's key.
+	if labels := operation_setting.GetPricingGroupLabels()[user.Group]; len(labels) > 0 {
+		data["group_labels"] = labels
+	}
+	return data
 }
 
 // 计算用户权限的辅助函数
