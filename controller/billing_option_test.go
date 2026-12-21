@@ -482,10 +482,10 @@ func pricingRowsFor(t *testing.T, role, userID int) (map[string]string, string) 
 	return rows, recorder.Body.String()
 }
 
-// Everyone who is not an administrator sees a model's public price expression
-// wherever its billing expression would be returned, and nothing of the
-// billing expression; an administrator sees both. Models without a public
-// expression are returned exactly as before, to everyone.
+// Everyone who is not an administrator is priced by a model's public price
+// expression and sees nothing of the billing expression, nor any expression;
+// an administrator sees both expressions. Models without a public expression
+// are returned exactly as before, to everyone.
 func TestPricingShowsPublicPriceExpressionsToNonAdministrators(t *testing.T) {
 	db := modelManagementDB(t, "sqlite", "")
 	previousConfig := config.GlobalConfig.ExportAllConfigs()
@@ -576,8 +576,8 @@ export function parseTaskResult() { return {}; }
 			var priced, task pricingRow
 			require.NoError(t, common.UnmarshalJsonStr(rows["public-model"], &priced))
 			require.NoError(t, common.UnmarshalJsonStr(rows["public-task-model"], &task))
-			require.Len(t, task.Variants, 2)
 			if caller.role >= common.RoleAdminUser {
+				require.Len(t, task.Variants, 2)
 				assert.Equal(t, before[caller.name]["public-model"], strings.Replace(rows["public-model"], `,"public_expr":`+strconv.Quote(public), "", 1))
 				assert.Equal(t, billing, priced.BillingExpr)
 				require.NotNil(t, priced.PublicExpr)
@@ -588,14 +588,29 @@ export function parseTaskResult() { return {}; }
 				assert.Equal(t, taskPublic, *task.PublicExpr)
 				return
 			}
-			assert.Equal(t, public, priced.BillingExpr)
+			assert.Empty(t, priced.BillingExpr)
 			assert.Nil(t, priced.PublicExpr)
-			assert.Equal(t, taskPublic, task.BillingExpr)
-			assert.Equal(t, taskPublic, task.Variants[0].BillingExpr)
-			assert.Equal(t, taskPublic, task.Variants[1].BillingExpr)
+			assert.Empty(t, task.BillingExpr)
+			assert.Empty(t, task.Variants)
 			assert.Nil(t, task.PublicExpr)
+			var groupPriced struct {
+				GroupPrices map[string]struct {
+					Input     *float64 `json:"input"`
+					Output    *float64 `json:"output"`
+					TaskUsage bool     `json:"task_usage"`
+				} `json:"group_prices"`
+			}
+			require.NoError(t, common.UnmarshalJsonStr(rows["public-model"], &groupPriced))
+			publicPrice := groupPriced.GroupPrices["default"]
+			require.NotNil(t, publicPrice.Input)
+			require.NotNil(t, publicPrice.Output)
+			assert.Equal(t, 4.0, *publicPrice.Input, "the public expression's price")
+			assert.Equal(t, 20.0, *publicPrice.Output, "the public expression's price")
+			require.NoError(t, common.UnmarshalJsonStr(rows["public-task-model"], &groupPriced))
+			assert.True(t, groupPriced.GroupPrices["default"].TaskUsage)
 			assert.NotContains(t, body, "route_b")
 			assert.NotContains(t, body, "param(")
+			assert.NotContains(t, body, "billing_expr")
 		})
 	}
 
