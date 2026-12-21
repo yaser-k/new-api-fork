@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
@@ -80,7 +80,12 @@ function renderPage(plans: unknown[]): void {
   )
 }
 
+function plansPlaceholder(): Element | null {
+  return document.querySelector('[data-plans-loading]')
+}
+
 beforeEach(() => {
+  localStorage.clear()
   useSystemConfigStore.setState(useSystemConfigStore.getInitialState(), true)
 })
 
@@ -117,6 +122,40 @@ describe('purchase page layout', () => {
     )
     expect(grid?.className).not.toMatch(/(^|\s)2xl:grid-cols/)
     expect(grid?.closest('.\\@container')).not.toBeNull()
+  })
+
+  it('holds the place of the plans while they load, on a first visit and after a visit that showed plans', async () => {
+    renderPage([PLAN])
+    expect(plansPlaceholder()).not.toBeNull()
+    await screen.findByText('Subscription Plans')
+    expect(plansPlaceholder()).toBeNull()
+
+    cleanup()
+    renderPage([PLAN])
+    expect(plansPlaceholder()).not.toBeNull()
+    await screen.findByText('Subscription Plans')
+  })
+
+  it('on a site that had no plans at the last visit, holds no place for them, so the top-up form does not jump when they load', async () => {
+    renderPage([])
+    expect(plansPlaceholder()).not.toBeNull()
+    await waitFor(() => expect(plansPlaceholder()).toBeNull())
+
+    cleanup()
+    renderPage([])
+    expect(plansPlaceholder()).toBeNull()
+    expect(await screen.findByText('Add Funds')).toBeVisible()
+
+    // Plans that were added since then show once they are loaded, and hold
+    // their place again from the next visit on.
+    cleanup()
+    renderPage([PLAN])
+    expect(plansPlaceholder()).toBeNull()
+    await screen.findByText('Subscription Plans')
+    cleanup()
+    renderPage([PLAN])
+    expect(plansPlaceholder()).not.toBeNull()
+    await screen.findByText('Subscription Plans')
   })
 
   it('without plans shows the top-up form alone', async () => {
