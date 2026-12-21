@@ -45,7 +45,23 @@ const AUTH_SECTIONS = [
           PhoneTrunkPrefix: settings.PhoneTrunkPrefix,
           PhoneNationalNumberPattern: settings.PhoneNationalNumberPattern,
           RegisterPhoneHint: settings.RegisterPhoneHint,
+          RegisterPhonePlaceholder: settings.RegisterPhonePlaceholder,
+          PhoneVerificationEnabled: settings.PhoneVerificationEnabled,
+          PhoneVerificationSendURL: settings.PhoneVerificationSendURL,
+          PhoneVerificationSendSecret: '',
+          PhoneVerificationCodeLength: settings.PhoneVerificationCodeLength,
+          PhoneVerificationCodeValidMinutes:
+            settings.PhoneVerificationCodeValidMinutes,
+          PhoneVerificationMaxAttempts: settings.PhoneVerificationMaxAttempts,
+          PhoneVerificationResendSeconds:
+            settings.PhoneVerificationResendSeconds,
+          PhoneVerificationNumberDailyLimit:
+            settings.PhoneVerificationNumberDailyLimit,
+          PhoneVerificationAddressHourlyLimit:
+            settings.PhoneVerificationAddressHourlyLimit,
+          PhoneVerificationDailyLimit: settings.PhoneVerificationDailyLimit,
         }}
+        phoneSecretConfigured={settings.PhoneVerificationSendSecretConfigured}
       />
     ),
   },
