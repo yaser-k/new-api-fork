@@ -95,13 +95,6 @@ const richSanitizeOptions = {
   FORCE_BODY: true,
 } satisfies Config
 
-/**
- * Referrer policies a new-tab link may state for itself: they give the page it
- * opens the origin at most. A trust seal, for one, is verified by the origin
- * it is opened from.
- */
-const originOnlyReferrerPolicies = new Set(['origin', 'strict-origin'])
-
 function hardenRichHtml(html: string): string {
   if (typeof document === 'undefined') {
     return html
@@ -116,10 +109,7 @@ function hardenRichHtml(html: string): string {
     )
 
     rel.add('noopener')
-    const policy = link.getAttribute('referrerpolicy')?.trim().toLowerCase()
-    if (!policy || !originOnlyReferrerPolicies.has(policy)) {
-      rel.add('noreferrer')
-    }
+    rel.add('noreferrer')
     link.setAttribute('rel', [...rel].join(' '))
   })
 

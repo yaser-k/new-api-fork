@@ -48,7 +48,6 @@ func TestInterfaceSettingExposedInStatus(t *testing.T) {
 		assert.Equal(t, float64(0), data["payment_tax_percent"])
 		assert.Equal(t, "", data["purchase_help_link"])
 		assert.Equal(t, "", data["purchase_notice_link"])
-		assert.Equal(t, "", data["purchase_footer_html"])
 	})
 
 	t.Run("set through their option keys, the four fields are answered", func(t *testing.T) {
@@ -59,7 +58,6 @@ func TestInterfaceSettingExposedInStatus(t *testing.T) {
 			"payment_tax_percent":       "10",
 			"purchase_help_link":        "https://docs.example.com/buying",
 			"purchase_notice_link":      "/user-agreement",
-			"purchase_footer_html":      "<p>Example Ltd</p>",
 		}))
 
 		data := status(t)
@@ -69,7 +67,6 @@ func TestInterfaceSettingExposedInStatus(t *testing.T) {
 		assert.Equal(t, float64(10), data["payment_tax_percent"])
 		assert.Equal(t, "https://docs.example.com/buying", data["purchase_help_link"])
 		assert.Equal(t, "/user-agreement", data["purchase_notice_link"])
-		assert.Equal(t, "<p>Example Ltd</p>", data["purchase_footer_html"])
 	})
 }
 
@@ -236,31 +233,23 @@ func TestPurchaseHelpLinkForm(t *testing.T) {
 	})
 }
 
-func TestPurchaseFooterHTMLLength(t *testing.T) {
-	assert.NoError(t, operation_setting.ValidateInterfacePurchaseFooterHTML(""))
-	assert.NoError(t, operation_setting.ValidateInterfacePurchaseFooterHTML(strings.Repeat("é", 10000)))
-	assert.Error(t, operation_setting.ValidateInterfacePurchaseFooterHTML(strings.Repeat("é", 10001)))
+func TestPurchaseNoticeLinkForm(t *testing.T) {
+	body, err := common.Marshal(map[string]string{
+		"key":   "interface_setting.purchase_notice_link",
+		"value": "//other.example.com/terms",
+	})
+	require.NoError(t, err)
+	response := httptest.NewRecorder()
+	context, _ := gin.CreateTestContext(response)
+	context.Request = httptest.NewRequest(http.MethodPut, "/api/option/", strings.NewReader(string(body)))
 
-	for key, value := range map[string]string{
-		"interface_setting.purchase_notice_link": "//other.example.com/terms",
-		"interface_setting.purchase_footer_html": strings.Repeat("a", 10001),
-	} {
-		t.Run("saving "+key+" refuses a value outside its form", func(t *testing.T) {
-			body, err := common.Marshal(map[string]string{"key": key, "value": value})
-			require.NoError(t, err)
-			response := httptest.NewRecorder()
-			context, _ := gin.CreateTestContext(response)
-			context.Request = httptest.NewRequest(http.MethodPut, "/api/option/", strings.NewReader(string(body)))
+	UpdateOption(context)
 
-			UpdateOption(context)
-
-			var payload struct {
-				Success bool   `json:"success"`
-				Message string `json:"message"`
-			}
-			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &payload))
-			assert.False(t, payload.Success)
-			assert.Contains(t, payload.Message, "purchase")
-		})
+	var payload struct {
+		Success bool   `json:"success"`
+		Message string `json:"message"`
 	}
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &payload))
+	assert.False(t, payload.Success)
+	assert.Contains(t, payload.Message, "purchase notice link")
 }

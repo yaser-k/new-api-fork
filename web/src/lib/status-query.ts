@@ -104,10 +104,6 @@ function readPaymentDisplay(data: StatusData): PaymentDisplayConfig {
     taxPercent: Number.isFinite(taxPercent) && taxPercent > 0 ? taxPercent : 0,
     helpLink: readSiteLink(data.purchase_help_link),
     noticeLink: readSiteLink(data.purchase_notice_link),
-    footerHtml:
-      typeof data.purchase_footer_html === 'string'
-        ? data.purchase_footer_html
-        : '',
   }
 }
 

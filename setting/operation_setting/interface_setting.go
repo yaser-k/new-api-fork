@@ -21,13 +21,8 @@ const (
 	InterfacePurchaseHelpLinkOption = "interface_setting.purchase_help_link"
 	// InterfacePurchaseNoticeLinkOption is the option key of PurchaseNoticeLink.
 	InterfacePurchaseNoticeLinkOption = "interface_setting.purchase_notice_link"
-	// InterfacePurchaseFooterHTMLOption is the option key of PurchaseFooterHTML.
-	InterfacePurchaseFooterHTMLOption = "interface_setting.purchase_footer_html"
 	// maxPurchaseLinkLength bounds a purchase page link, in bytes.
 	maxPurchaseLinkLength = 2000
-	// maxPurchaseFooterHTMLLength bounds the purchase page's closing block, in
-	// characters.
-	maxPurchaseFooterHTMLLength = 10000
 	// maxTextOverridesPerLanguage bounds the texts one language may replace.
 	maxTextOverridesPerLanguage = 500
 	// maxTextOverrideLength bounds one replacement text, in characters.
@@ -84,11 +79,6 @@ type InterfaceSetting struct {
 	// ships empty: the line shows only where TextOverrides gives it a text,
 	// and is a link only when this address is set.
 	PurchaseNoticeLink string `json:"purchase_notice_link"`
-	// PurchaseFooterHTML is HTML shown in a block of its own at the end of the
-	// purchase page, for what a seller states beside a sale (who sells, how
-	// to reach them, a trust seal). The interface sanitizes it before showing
-	// it. Empty shows no block.
-	PurchaseFooterHTML string `json:"purchase_footer_html"`
 }
 
 var interfaceSetting = InterfaceSetting{
@@ -103,7 +93,6 @@ var interfaceSetting = InterfaceSetting{
 	PaymentTaxPercent:     0,
 	PurchaseHelpLink:      "",
 	PurchaseNoticeLink:    "",
-	PurchaseFooterHTML:    "",
 }
 
 func init() {
@@ -183,16 +172,6 @@ func validatePurchaseLink(name string, value string) error {
 	}
 	if (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
 		return invalid
-	}
-	return nil
-}
-
-// ValidateInterfacePurchaseFooterHTML checks a purchase_footer_html option
-// value before it is saved. The value is answered by /api/status, so the limit
-// keeps that answer small.
-func ValidateInterfacePurchaseFooterHTML(value string) error {
-	if utf8.RuneCountInString(value) > maxPurchaseFooterHTMLLength {
-		return fmt.Errorf("the purchase page's closing block is longer than %d characters", maxPurchaseFooterHTMLLength)
 	}
 	return nil
 }

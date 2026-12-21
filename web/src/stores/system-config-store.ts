@@ -57,8 +57,6 @@ export interface PaymentDisplayConfig {
   helpLink?: string
   /** Address the purchase page's notice line leads to; '' leaves it plain text */
   noticeLink?: string
-  /** The site's HTML for the closing block of the purchase page; '' shows none */
-  footerHtml?: string
 }
 
 export interface SystemConfig {
@@ -84,7 +82,6 @@ export const DEFAULT_PAYMENT_DISPLAY_CONFIG: PaymentDisplayConfig = {
   taxPercent: 0,
   helpLink: '',
   noticeLink: '',
-  footerHtml: '',
 }
 
 export const DEFAULT_CURRENCY_CONFIG: CurrencyConfig = {

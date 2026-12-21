@@ -92,7 +92,6 @@ func GetStatus(c *gin.Context) {
 		"buyer_name_required":           operation_setting.GetPaymentSetting().BuyerNameRequired,
 		"purchase_help_link":            operation_setting.GetInterfaceSetting().PurchaseHelpLink,
 		"purchase_notice_link":          operation_setting.GetInterfaceSetting().PurchaseNoticeLink,
-		"purchase_footer_html":          operation_setting.GetInterfaceSetting().PurchaseFooterHTML,
 		"enable_batch_update":           common.BatchUpdateEnabled,
 		"enable_drawing":                common.DrawingEnabled,
 		"enable_task":                   common.TaskEnabled,

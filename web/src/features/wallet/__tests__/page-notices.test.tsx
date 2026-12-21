@@ -145,29 +145,3 @@ describe('purchase page notice line', () => {
     expect(link).toHaveAttribute('rel', 'noopener noreferrer')
   })
 })
-
-describe('purchase page closing block', () => {
-  it('is not shown on a site that has none', async () => {
-    renderPage([])
-
-    await screen.findByText('Add Funds')
-    expect(
-      document.querySelector('[data-slot=purchase-footer]')
-    ).not.toBeInTheDocument()
-  })
-
-  it("shows the site's HTML after the top-up form, without anything that runs", async () => {
-    setPayment({
-      footerHtml:
-        '<p>Example Ltd, 1 Example Street</p><script>window.ran = true</script><a href="tel:+10000000">Call</a>',
-    })
-    renderPage([])
-
-    const topUp = await screen.findByText('Add Funds')
-    const block = document.querySelector('[data-slot=purchase-footer]')
-    expect(block).toHaveTextContent('Example Ltd, 1 Example Street')
-    expect(block?.querySelector('script')).toBeNull()
-    expect(block?.querySelector('a')).toHaveAttribute('href', 'tel:+10000000')
-    expect(follows(topUp, block as Element)).toBe(true)
-  })
-})
