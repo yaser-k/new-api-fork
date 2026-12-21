@@ -51,6 +51,7 @@ import {
   formatCurrencyFromUSD,
   formatQuotaWithCurrency,
   getCurrencyLabel,
+  isCurrencyDisplayEnabled,
   stripCurrencyIsolates,
 } from '@/lib/currency'
 import { formatGregorianTitle, formatTimestampToDate } from '@/lib/format'
@@ -370,8 +371,8 @@ export function BalanceCell({ channel }: { channel: Channel }) {
   const [codexUsageOpen, setCodexUsageOpen] = useState(false)
   const [codexUsageResponse, setCodexUsageResponse] =
     useState<CodexUsageDialogData | null>(null)
-  const currencyLabel = getCurrencyLabel()
-  const tokenSuffix = currencyLabel === 'Tokens' ? ' Tokens' : ''
+  // A site that counts balance in quota shows bare counts: name them.
+  const tokenSuffix = isCurrencyDisplayEnabled() ? '' : ` ${getCurrencyLabel()}`
   const withSuffix = (value: string) =>
     tokenSuffix && value !== '-' ? `${value}${tokenSuffix}` : value
 
