@@ -83,6 +83,27 @@ interface SubscriptionPlansCardProps {
   onPurchaseSuccess?: () => void | Promise<void>
 }
 
+// Remembers, in this browser, that the last visit found neither a plan to buy
+// nor a subscription of the user's.
+const NO_PLANS_SEEN_KEY = 'wallet:no-plans-seen'
+
+function readNoPlansSeen(): boolean {
+  try {
+    return window.localStorage.getItem(NO_PLANS_SEEN_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+function rememberNoPlansSeen(none: boolean): void {
+  try {
+    if (none) window.localStorage.setItem(NO_PLANS_SEEN_KEY, '1')
+    else window.localStorage.removeItem(NO_PLANS_SEEN_KEY)
+  } catch {
+    // Without storage the card holds its place on every visit, as before.
+  }
+}
+
 function getEpayMethods(payMethods: PaymentMethod[] = []): PaymentMethod[] {
   return payMethods.filter(
     (m) => m?.type && m.type !== 'stripe' && m.type !== 'creem'
@@ -128,6 +149,7 @@ export function SubscriptionPlansCard({
   const [billingPreference, setBillingPreference] =
     useState('subscription_first')
   const [loading, setLoading] = useState(true)
+  const [hadNoPlans] = useState(readNoPlansSeen)
   const [refreshing, setRefreshing] = useState(false)
 
   const [purchaseOpen, setPurchaseOpen] = useState(false)
@@ -228,6 +250,11 @@ export function SubscriptionPlansCard({
     onAvailabilityChange?.(isAvailable)
   }, [isAvailable, onAvailabilityChange])
 
+  const nothingToShow = plans.length === 0 && !hasAny
+  useEffect(() => {
+    if (!loading) rememberNoPlansSeen(nothingToShow)
+  }, [loading, nothingToShow])
+
   const planTitleMap = useMemo(() => {
     const map = new Map<number, string>()
     for (const p of plans) {
@@ -253,8 +280,15 @@ export function SubscriptionPlansCard({
   }
 
   if (loading) {
+    // The card sits above the top-up form. Where the last visit found nothing
+    // to show, holding its place would make the form jump once that is known.
+    if (hadNoPlans) return null
     return (
-      <Card data-card-hover='false' className='gap-0 overflow-hidden py-0'>
+      <Card
+        data-card-hover='false'
+        data-plans-loading='true'
+        className='gap-0 overflow-hidden py-0'
+      >
         <CardHeader className='border-b p-3 !pb-3 sm:p-5 sm:!pb-5'>
           <Skeleton className='h-6 w-32' />
         </CardHeader>
@@ -270,7 +304,7 @@ export function SubscriptionPlansCard({
     )
   }
 
-  if (plans.length === 0 && !hasAny) {
+  if (nothingToShow) {
     return null
   }
 
