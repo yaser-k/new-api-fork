@@ -33,6 +33,8 @@ describe('payment display settings from /api/status', () => {
       topupPrice: 1,
       taxPercent: 0,
       helpLink: '',
+      noticeLink: '',
+      footerHtml: '',
     })
   })
 
@@ -56,6 +58,8 @@ describe('payment display settings from /api/status', () => {
       topupPrice: 1250,
       taxPercent: 10,
       helpLink: '',
+      noticeLink: '',
+      footerHtml: '',
     })
   })
 
@@ -73,6 +77,8 @@ describe('payment display settings from /api/status', () => {
       topupPrice: 1,
       taxPercent: 0,
       helpLink: '',
+      noticeLink: '',
+      footerHtml: '',
     })
   })
   test.each([
@@ -97,6 +103,26 @@ describe('payment display settings from /api/status', () => {
     const config = mapStatusDataToConfig({ purchase_help_link: link })
 
     expect(config.payment?.helpLink).toBe('')
+  })
+
+  test('keeps the notice link and the closing block of the purchase page', () => {
+    const config = mapStatusDataToConfig({
+      purchase_notice_link: ' /user-agreement ',
+      purchase_footer_html: '<p>Example Ltd</p>',
+    })
+
+    expect(config.payment?.noticeLink).toBe('/user-agreement')
+    expect(config.payment?.footerHtml).toBe('<p>Example Ltd</p>')
+  })
+
+  test('a notice link that is not a web address, or a closing block that is not text, is none', () => {
+    const config = mapStatusDataToConfig({
+      purchase_notice_link: 'javascript:alert(1)',
+      purchase_footer_html: { html: '<p>x</p>' },
+    })
+
+    expect(config.payment?.noticeLink).toBe('')
+    expect(config.payment?.footerHtml).toBe('')
   })
 
   test.each([-5, Number.POSITIVE_INFINITY])(

@@ -29,6 +29,8 @@ import { BillingHistoryDialog } from './components/dialogs/billing-history-dialo
 import { CreemConfirmDialog } from './components/dialogs/creem-confirm-dialog'
 import { PaymentConfirmDialog } from './components/dialogs/payment-confirm-dialog'
 import { TransferDialog } from './components/dialogs/transfer-dialog'
+import { PurchaseFooter } from './components/purchase-footer'
+import { PurchaseNotice } from './components/purchase-notice'
 import { RechargeFormCard } from './components/recharge-form-card'
 import { SubscriptionPlansCard } from './components/subscription-plans-card'
 import { WalletStatsCard } from './components/wallet-stats-card'
@@ -282,6 +284,7 @@ export function Wallet(props: WalletProps) {
         <SectionPageLayout.Content>
           <div className='mx-auto flex w-full max-w-7xl flex-col gap-4 sm:gap-5'>
             <WalletStatsCard user={user} loading={userLoading} />
+            <PurchaseNotice />
 
             {/* The plans take a row of their own above the top-up form. */}
             <SubscriptionPlansCard
@@ -332,6 +335,8 @@ export function Wallet(props: WalletProps) {
               rewardEnabled={topupInfo?.inviter_reward_enabled === true}
               loading={affiliateLoading || topupLoading}
             />
+
+            <PurchaseFooter />
           </div>
         </SectionPageLayout.Content>
       </SectionPageLayout>

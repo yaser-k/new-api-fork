@@ -65,11 +65,11 @@ function toNumber(value: unknown, fallback: number): number {
 }
 
 /**
- * The operator's purchase help link: an http or https address, or a path on
- * this site. Any other value would be unsafe or useless in a link, so it is
- * no link.
+ * A link the operator set for the purchase page: an http or https address, or
+ * a path on this site. Any other value would be unsafe or useless in a link,
+ * so it is no link.
  */
-function readHelpLink(value: unknown): string {
+function readSiteLink(value: unknown): string {
   if (typeof value !== 'string') return ''
   const link = value.trim()
   if (/^\/(?![/\\])/.test(link)) return link
@@ -102,7 +102,12 @@ function readPaymentDisplay(data: StatusData): PaymentDisplayConfig {
     planPriceByTopupPrice: data.plan_price_by_topup_price === true,
     topupPrice: toNumber(data.price, DEFAULT_PAYMENT_DISPLAY_CONFIG.topupPrice),
     taxPercent: Number.isFinite(taxPercent) && taxPercent > 0 ? taxPercent : 0,
-    helpLink: readHelpLink(data.purchase_help_link),
+    helpLink: readSiteLink(data.purchase_help_link),
+    noticeLink: readSiteLink(data.purchase_notice_link),
+    footerHtml:
+      typeof data.purchase_footer_html === 'string'
+        ? data.purchase_footer_html
+        : '',
   }
 }
 

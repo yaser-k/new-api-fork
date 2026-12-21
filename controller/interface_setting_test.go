@@ -47,6 +47,8 @@ func TestInterfaceSettingExposedInStatus(t *testing.T) {
 		assert.Equal(t, false, data["plan_price_by_topup_price"])
 		assert.Equal(t, float64(0), data["payment_tax_percent"])
 		assert.Equal(t, "", data["purchase_help_link"])
+		assert.Equal(t, "", data["purchase_notice_link"])
+		assert.Equal(t, "", data["purchase_footer_html"])
 	})
 
 	t.Run("set through their option keys, the four fields are answered", func(t *testing.T) {
@@ -56,6 +58,8 @@ func TestInterfaceSettingExposedInStatus(t *testing.T) {
 			"plan_price_by_topup_price": "true",
 			"payment_tax_percent":       "10",
 			"purchase_help_link":        "https://docs.example.com/buying",
+			"purchase_notice_link":      "/user-agreement",
+			"purchase_footer_html":      "<p>Example Ltd</p>",
 		}))
 
 		data := status(t)
@@ -64,6 +68,8 @@ func TestInterfaceSettingExposedInStatus(t *testing.T) {
 		assert.Equal(t, true, data["plan_price_by_topup_price"])
 		assert.Equal(t, float64(10), data["payment_tax_percent"])
 		assert.Equal(t, "https://docs.example.com/buying", data["purchase_help_link"])
+		assert.Equal(t, "/user-agreement", data["purchase_notice_link"])
+		assert.Equal(t, "<p>Example Ltd</p>", data["purchase_footer_html"])
 	})
 }
 
@@ -193,12 +199,18 @@ func TestPurchaseHelpLinkForm(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run("a link of "+tt.value[:min(len(tt.value), 48)], func(t *testing.T) {
-			err := operation_setting.ValidateInterfacePurchaseHelpLink(tt.value)
-			if tt.wantErr {
-				assert.Error(t, err)
-				return
+			// The notice link takes the same forms as the help link.
+			for _, validate := range []func(string) error{
+				operation_setting.ValidateInterfacePurchaseHelpLink,
+				operation_setting.ValidateInterfacePurchaseNoticeLink,
+			} {
+				err := validate(tt.value)
+				if tt.wantErr {
+					assert.Error(t, err)
+					continue
+				}
+				assert.NoError(t, err)
 			}
-			assert.NoError(t, err)
 		})
 	}
 
@@ -222,4 +234,33 @@ func TestPurchaseHelpLinkForm(t *testing.T) {
 		assert.False(t, payload.Success)
 		assert.Contains(t, payload.Message, "http")
 	})
+}
+
+func TestPurchaseFooterHTMLLength(t *testing.T) {
+	assert.NoError(t, operation_setting.ValidateInterfacePurchaseFooterHTML(""))
+	assert.NoError(t, operation_setting.ValidateInterfacePurchaseFooterHTML(strings.Repeat("é", 10000)))
+	assert.Error(t, operation_setting.ValidateInterfacePurchaseFooterHTML(strings.Repeat("é", 10001)))
+
+	for key, value := range map[string]string{
+		"interface_setting.purchase_notice_link": "//other.example.com/terms",
+		"interface_setting.purchase_footer_html": strings.Repeat("a", 10001),
+	} {
+		t.Run("saving "+key+" refuses a value outside its form", func(t *testing.T) {
+			body, err := common.Marshal(map[string]string{"key": key, "value": value})
+			require.NoError(t, err)
+			response := httptest.NewRecorder()
+			context, _ := gin.CreateTestContext(response)
+			context.Request = httptest.NewRequest(http.MethodPut, "/api/option/", strings.NewReader(string(body)))
+
+			UpdateOption(context)
+
+			var payload struct {
+				Success bool   `json:"success"`
+				Message string `json:"message"`
+			}
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &payload))
+			assert.False(t, payload.Success)
+			assert.Contains(t, payload.Message, "purchase")
+		})
+	}
 }

@@ -71,3 +71,45 @@ describe('isolated HtmlContent', () => {
     expect(isolatedWrapper(container).hasAttribute('lang')).toBe(false)
   })
 })
+
+describe('links that open a new tab in rich HtmlContent', () => {
+  test('send no referrer', () => {
+    const { container } = render(
+      <HtmlContent
+        variant='embedded'
+        content='<a target="_blank" href="https://other.example.com/">Other</a>'
+      />
+    )
+    const rel = container.querySelector('a')?.getAttribute('rel') ?? ''
+    expect(new Set(rel.split(' '))).toEqual(new Set(['noopener', 'noreferrer']))
+  })
+
+  test('keep the referrer policy the link states: a trust seal is verified by the origin it is opened from', () => {
+    const { container } = render(
+      <HtmlContent
+        variant='embedded'
+        content='<a referrerpolicy="origin" target="_blank" href="https://seal.example.com/?id=1"><img referrerpolicy="origin" src="https://seal.example.com/logo?id=1" alt="Seal"></a>'
+      />
+    )
+    const link = container.querySelector('a')
+    expect(link?.getAttribute('rel')).toBe('noopener')
+    expect(link?.getAttribute('referrerpolicy')).toBe('origin')
+    expect(container.querySelector('img')?.getAttribute('referrerpolicy')).toBe(
+      'origin'
+    )
+  })
+
+  test.each(['unsafe-url', 'no-referrer-when-downgrade', 'bogus'])(
+    'send no referrer when the stated policy %s would give away more than the origin',
+    (policy) => {
+      const { container } = render(
+        <HtmlContent
+          variant='embedded'
+          content={`<a referrerpolicy="${policy}" target="_blank" href="https://other.example.com/">Other</a>`}
+        />
+      )
+      const rel = container.querySelector('a')?.getAttribute('rel') ?? ''
+      expect(rel.split(' ')).toContain('noreferrer')
+    }
+  )
+})
