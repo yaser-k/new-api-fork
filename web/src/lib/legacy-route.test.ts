@@ -39,6 +39,8 @@ describe('legacy frontend route migration', () => {
       '/console/midjourney': '/usage-logs/drawing',
       '/console/task': '/usage-logs/task',
       '/console/chat/42': '/chat/42',
+      '/console/topup': '/credit',
+      '/wallet': '/credit',
     }
 
     for (const [source, target] of Object.entries(routes)) {
@@ -51,8 +53,11 @@ describe('legacy frontend route migration', () => {
       '/sign-in?redirect=%2Fkeys#continue'
     )
     expect(resolveLegacyRoute('/console/topup?source=email#orders')).toBe(
-      '/wallet?source=email#orders'
+      '/credit?source=email#orders'
     )
+    expect(
+      resolveLegacyRoute('/wallet?show_history=true&pay=success#history')
+    ).toBe('/credit?show_history=true&pay=success#history')
   })
 
   test('maps legacy settings tabs and retains unrelated parameters', () => {
@@ -86,6 +91,7 @@ describe('legacy frontend route migration', () => {
       '/dashboard?page=2#old'
     )
     expect(resolveLegacyRoute('/dashboard')).toBe(null)
+    expect(resolveLegacyRoute('/credit?pay=success')).toBe(null)
     expect(resolveLegacyRoute('/api/status')).toBe(null)
   })
 })
