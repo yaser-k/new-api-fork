@@ -16,9 +16,17 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { formatBillingCurrencyFromUSD } from '@/lib/currency'
+import {
+  formatBillingCurrencyFromUSD,
+  isCurrencyDisplayEnabled,
+} from '@/lib/currency'
+import type { CurrencyDisplayType } from '@/stores/system-config-store'
 
-import { QUOTA_TYPE_VALUES, TOKEN_UNIT_DIVISORS } from '../constants'
+import {
+  DEFAULT_TOKEN_UNIT,
+  QUOTA_TYPE_VALUES,
+  TOKEN_UNIT_DIVISORS,
+} from '../constants'
 import type { PricingModel, TokenUnit, PriceType } from '../types'
 import {
   getSummaryGroupPrice,
@@ -31,6 +39,15 @@ import { getConfiguredGroupRatio, getDisplayGroupRatio } from './model-helpers'
 // ----------------------------------------------------------------------------
 // Price Calculation Utilities
 // ----------------------------------------------------------------------------
+
+/**
+ * The token unit prices are listed per until the viewer picks one. A site that
+ * counts balance in quota lists the quota 1K tokens use: per 1M tokens the
+ * counts run to seven digits and more.
+ */
+export function defaultTokenUnit(displayType: CurrencyDisplayType): TokenUnit {
+  return displayType === 'TOKENS' ? 'K' : DEFAULT_TOKEN_UNIT
+}
 
 /**
  * Calculate token price in USD.
@@ -112,7 +129,8 @@ function applyRechargeRate(
   priceRate: number,
   usdExchangeRate: number
 ): number {
-  if (!showWithRecharge) return price
+  // Quota use does not depend on what a top-up costs.
+  if (!showWithRecharge || !isCurrencyDisplayEnabled()) return price
   return (price * priceRate) / usdExchangeRate
 }
 
