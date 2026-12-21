@@ -185,3 +185,27 @@ describe('US dollar figure in the interface language', () => {
     }
   )
 })
+
+// The page's title, the menu item and the permission of the same name are
+// three texts: a deployment renames the title without renaming the others.
+describe('page title text', () => {
+  afterEach(() => {
+    i18next.removeResourceBundle('en', 'translation')
+  })
+
+  test('uses its own text when one is given', async () => {
+    i18next.addResourceBundle('en', 'translation', {
+      Wallet: 'Units',
+      Wallet_title: 'Plan status',
+    })
+    renderWallet()
+    expect(await screen.findByText('Plan status')).toBeVisible()
+    expect(screen.queryByText('Units')).not.toBeInTheDocument()
+  })
+
+  test('keeps the shared text until it has its own', async () => {
+    i18next.addResourceBundle('en', 'translation', { Wallet: 'Units' })
+    renderWallet()
+    expect(await screen.findByText('Units')).toBeVisible()
+  })
+})
