@@ -3292,6 +3292,7 @@
     "How long an invitation link works, from 1 to 720 hours.": "招待リンクが有効な時間（1〜720 時間）。",
     "How model mapping works": "モデルマッピングの仕組み",
     "How much to charge for each US dollar of balance (Epay)": "残高の 1 米ドルあたりに請求する金額 (Epay)",
+    "How purchasing works": "購入の仕組み",
     "How requests to the upstream are authenticated.": "上流へのリクエストの認証方法です。",
     "How this model name should match requests": "このモデル名がリクエストとどのように一致すべきか",
     "How to deliver the resulting image": "画像結果の返却方法",

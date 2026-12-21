@@ -60,6 +60,7 @@ import type {
 } from '../types'
 import { CreemProductsSection } from './creem-products-section'
 import { PaymentUsdFigure } from './payment-usd-figure'
+import { PurchaseHelpLink, usePurchaseHelpLink } from './purchase-help-link'
 
 interface RechargeFormCardProps {
   topupInfo: TopupInfo | null
@@ -124,6 +125,7 @@ export function RechargeFormCard({
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const [localAmount, setLocalAmount] = useState(topupAmount.toString())
   const paymentCurrencyName = usePaymentCurrencyName()
+  const helpLink = usePurchaseHelpLink()
   const payable = (amount: number) =>
     withPaymentCurrencyName(formatCurrency(amount, locale), paymentCurrencyName)
   // A site that counts balance in quota tops up quota, in whole US dollars of
@@ -229,16 +231,21 @@ export function RechargeFormCard({
       iconTone='success'
       disableHoverEffect
       action={
-        onOpenBilling ? (
-          <Button
-            variant='outline'
-            size='sm'
-            onClick={onOpenBilling}
-            className='w-full gap-2 sm:w-auto'
-          >
-            <Receipt className='h-4 w-4' />
-            {t('Order History')}
-          </Button>
+        onOpenBilling || helpLink ? (
+          <div className='flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-4'>
+            <PurchaseHelpLink />
+            {onOpenBilling ? (
+              <Button
+                variant='outline'
+                size='sm'
+                onClick={onOpenBilling}
+                className='w-full gap-2 sm:w-auto'
+              >
+                <Receipt className='h-4 w-4' />
+                {t('Order History')}
+              </Button>
+            ) : null}
+          </div>
         ) : null
       }
       contentClassName='space-y-4 sm:space-y-6'

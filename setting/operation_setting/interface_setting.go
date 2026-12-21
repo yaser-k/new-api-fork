@@ -3,6 +3,7 @@ package operation_setting
 import (
 	"fmt"
 	"math"
+	"net/url"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -16,6 +17,10 @@ const (
 	InterfaceTextOverridesOption = "interface_setting.text_overrides"
 	// InterfacePaymentTaxPercentOption is the option key of PaymentTaxPercent.
 	InterfacePaymentTaxPercentOption = "interface_setting.payment_tax_percent"
+	// InterfacePurchaseHelpLinkOption is the option key of PurchaseHelpLink.
+	InterfacePurchaseHelpLinkOption = "interface_setting.purchase_help_link"
+	// maxPurchaseHelpLinkLength bounds the help link, in bytes.
+	maxPurchaseHelpLinkLength = 2000
 	// maxTextOverridesPerLanguage bounds the texts one language may replace.
 	maxTextOverridesPerLanguage = 500
 	// maxTextOverrideLength bounds one replacement text, in characters.
@@ -63,6 +68,10 @@ type InterfaceSetting struct {
 	// whole number) and their total. The app itself charges no tax: the
 	// payment gateway behind it adds the tax to what the customer pays.
 	PaymentTaxPercent float64 `json:"payment_tax_percent"`
+	// PurchaseHelpLink is the address of a page that explains what is sold
+	// and how use is counted. Set, the purchase page shows a link to it beside
+	// the title of the top-up form and of the plans. Empty shows no link.
+	PurchaseHelpLink string `json:"purchase_help_link"`
 }
 
 var interfaceSetting = InterfaceSetting{
@@ -75,6 +84,7 @@ var interfaceSetting = InterfaceSetting{
 	PaymentCurrencyNames:  map[string]string{},
 	PlanPriceByTopupPrice: false,
 	PaymentTaxPercent:     0,
+	PurchaseHelpLink:      "",
 }
 
 func init() {
@@ -115,6 +125,34 @@ func ValidateInterfacePaymentTaxPercent(value string) error {
 	percent, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
 	if err != nil || math.IsNaN(percent) || percent < 0 || percent > 100 {
 		return fmt.Errorf("the payment tax percent must be a number from 0 to 100")
+	}
+	return nil
+}
+
+// ValidateInterfacePurchaseHelpLink checks a purchase_help_link option value
+// before it is saved: empty, an http or https address, or a path on this site
+// (one leading slash). The interface puts the value in a link's href, so a
+// value of any other form is refused.
+func ValidateInterfacePurchaseHelpLink(value string) error {
+	invalid := fmt.Errorf("the purchase help link must be empty, an http or https address, or a path on this site that starts with one slash")
+	if value == "" {
+		return nil
+	}
+	if len(value) > maxPurchaseHelpLinkLength || strings.ContainsAny(value, " \t\r\n\\") {
+		return invalid
+	}
+	parsed, err := url.Parse(value)
+	if err != nil {
+		return invalid
+	}
+	if parsed.Scheme == "" && parsed.Host == "" {
+		if strings.HasPrefix(value, "/") && !strings.HasPrefix(value, "//") {
+			return nil
+		}
+		return invalid
+	}
+	if (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return invalid
 	}
 	return nil
 }

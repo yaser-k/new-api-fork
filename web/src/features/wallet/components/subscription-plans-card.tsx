@@ -75,6 +75,7 @@ import { cn } from '@/lib/utils'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import type { PaymentMethod, TopupInfo } from '../types'
+import { PurchaseHelpLink, usePurchaseHelpLink } from './purchase-help-link'
 
 interface SubscriptionPlansCardProps {
   topupInfo: TopupInfo | null
@@ -114,6 +115,7 @@ export function SubscriptionPlansCard({
   onPurchaseSuccess,
 }: SubscriptionPlansCardProps) {
   const { t, i18n } = useTranslation()
+  const helpLink = usePurchaseHelpLink()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const payment = useSystemConfigStore((state) => state.config.payment)
   const paymentCurrencyName = usePaymentCurrencyName()
@@ -282,6 +284,7 @@ export function SubscriptionPlansCard({
         icon={<Crown className='h-4 w-4' />}
         iconTone='warning'
         disableHoverEffect
+        action={helpLink ? <PurchaseHelpLink /> : null}
         contentClassName='space-y-4 sm:space-y-5'
       >
         {/* My subscriptions & billing preference */}
