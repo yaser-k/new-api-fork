@@ -118,7 +118,7 @@ export function ProfileDropdown() {
           {isWalletVisible && (
             <DropdownMenuItem onClick={() => navigate({ to: '/billing' })}>
               <Wallet className='size-4' />
-              {t('Wallet')}
+              {t('Wallet_nav', { defaultValue: t('Wallet') })}
             </DropdownMenuItem>
           )}
 
