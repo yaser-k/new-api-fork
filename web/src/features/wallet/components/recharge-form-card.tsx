@@ -203,7 +203,7 @@ export function RechargeFormCard({
       title={t('Add Funds')}
       description={
         !hasAnyTopup && redemptionEnabled
-          ? t('Top up with a redemption code')
+          ? t('Top up with a redemption code or through support')
           : t('Choose an amount and payment method')
       }
       icon={<WalletCards className='h-4 w-4' />}
