@@ -89,6 +89,7 @@ func GetStatus(c *gin.Context) {
 		"payment_currency_names":        operation_setting.GetInterfaceSetting().PaymentCurrencyNames,
 		"plan_price_by_topup_price":     operation_setting.GetInterfaceSetting().PlanPriceByTopupPrice,
 		"payment_tax_percent":           operation_setting.GetInterfaceSetting().PaymentTaxPercent,
+		"buyer_name_required":           operation_setting.GetPaymentSetting().BuyerNameRequired,
 		"purchase_help_link":            operation_setting.GetInterfaceSetting().PurchaseHelpLink,
 		"purchase_notice_link":          operation_setting.GetInterfaceSetting().PurchaseNoticeLink,
 		"purchase_footer_html":          operation_setting.GetInterfaceSetting().PurchaseFooterHTML,

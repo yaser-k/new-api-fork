@@ -24,6 +24,7 @@ import {
 import { useStatus } from '@/hooks/use-status'
 import { useAuthStore } from '@/stores/auth-store'
 
+import { BuyerNameCard } from './components/buyer-name-card'
 import { CheckinCalendarCard } from './components/checkin-calendar-card'
 import { LanguagePreferencesCard } from './components/language-preferences-card'
 import { ProfileHeader } from './components/profile-header'
@@ -63,6 +64,10 @@ export function Profile() {
                   onProfileUpdate={refreshProfile}
                   quotaRemindEnabled={quotaRemindEnabled}
                   quotaRemindThreshold={quotaRemindThreshold}
+                />
+                <BuyerNameCard
+                  profile={profile}
+                  onProfileUpdate={refreshProfile}
                 />
                 <LanguagePreferencesCard
                   profile={profile}
