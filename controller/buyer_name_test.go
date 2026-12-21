@@ -135,7 +135,9 @@ func setupBuyerNameOrders(t *testing.T, required bool) (*model.User, func(t *tes
 func buyerNameOrderCount(t *testing.T) int64 {
 	t.Helper()
 	var topUps, planOrders int64
-	require.NoError(t, model.DB.Model(&model.TopUp{}).Count(&topUps).Error)
+	// A plan order also has a row in the order history: it is one order.
+	planTradeNos := model.DB.Model(&model.SubscriptionOrder{}).Select("trade_no")
+	require.NoError(t, model.DB.Model(&model.TopUp{}).Where("trade_no NOT IN (?)", planTradeNos).Count(&topUps).Error)
 	require.NoError(t, model.DB.Model(&model.SubscriptionOrder{}).Count(&planOrders).Error)
 	return topUps + planOrders
 }
