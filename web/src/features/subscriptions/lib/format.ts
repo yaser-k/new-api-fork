@@ -18,9 +18,47 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { TFunction } from 'i18next'
 
-import { formatDisplayDate, formatFixed } from '@/lib/format'
+import { withPaymentCurrencyName } from '@/lib/currency'
+import { formatDisplayDate, formatFixed, formatNumber } from '@/lib/format'
+import type { PaymentDisplayConfig } from '@/stores/system-config-store'
 
 import type { SubscriptionPlan } from '../types'
+
+/** A plan's price as a buyer reads it. */
+export interface PlanPrice {
+  /** The price, in the currency it is shown in */
+  amount: number
+  /** Fraction digits that currency's amounts are counted to */
+  fractionDigits: number
+  /** Writes an amount of that currency the way the price is written */
+  format: (amount: number) => string
+}
+
+/**
+ * A plan's price as a buyer reads it: in US dollars, or, on a site that prices
+ * plans by the top-up price, the whole amount to pay followed by the name of
+ * the payment currency (`currencyName`, '' for none).
+ */
+export function getPlanPrice(
+  priceAmount: number,
+  payment: PaymentDisplayConfig,
+  currencyName: string,
+  locale?: Intl.LocalesArgument
+): PlanPrice {
+  if (!payment.planPriceByTopupPrice) {
+    return {
+      amount: priceAmount,
+      fractionDigits: 2,
+      format: (amount) => `$${formatFixed(amount, 2, locale)}`,
+    }
+  }
+  return {
+    amount: Math.round(priceAmount * payment.topupPrice),
+    fractionDigits: 0,
+    format: (amount) =>
+      withPaymentCurrencyName(formatNumber(amount, locale), currencyName),
+  }
+}
 
 /** Pass the interface locale (toIntlLocale) so the number uses its digits. */
 export function formatDuration(
