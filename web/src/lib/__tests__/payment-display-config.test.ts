@@ -33,6 +33,7 @@ describe('payment display settings from /api/status', () => {
       topupPrice: 1,
       taxPercent: 0,
       helpLink: '',
+      noticeLink: '',
     })
   })
 
@@ -56,6 +57,7 @@ describe('payment display settings from /api/status', () => {
       topupPrice: 1250,
       taxPercent: 10,
       helpLink: '',
+      noticeLink: '',
     })
   })
 
@@ -73,6 +75,7 @@ describe('payment display settings from /api/status', () => {
       topupPrice: 1,
       taxPercent: 0,
       helpLink: '',
+      noticeLink: '',
     })
   })
   test.each([
@@ -97,6 +100,22 @@ describe('payment display settings from /api/status', () => {
     const config = mapStatusDataToConfig({ purchase_help_link: link })
 
     expect(config.payment?.helpLink).toBe('')
+  })
+
+  test('keeps the notice link of the purchase page', () => {
+    const config = mapStatusDataToConfig({
+      purchase_notice_link: ' /user-agreement ',
+    })
+
+    expect(config.payment?.noticeLink).toBe('/user-agreement')
+  })
+
+  test('a notice link that is not a web address is none', () => {
+    const config = mapStatusDataToConfig({
+      purchase_notice_link: 'javascript:alert(1)',
+    })
+
+    expect(config.payment?.noticeLink).toBe('')
   })
 
   test.each([-5, Number.POSITIVE_INFINITY])(
