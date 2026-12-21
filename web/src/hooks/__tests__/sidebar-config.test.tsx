@@ -161,7 +161,7 @@ describe('credit sidebar entry', () => {
     })
     const items =
       result.current.find((group) => group.id === 'personal')?.items ?? []
-    expect(items.find((item) => item.title === 'Wallet')?.url).toBe('/credit')
+    expect(items.find((item) => item.title === 'Wallet')?.url).toBe('/billing')
   })
 
   it.each([
@@ -172,7 +172,7 @@ describe('credit sidebar entry', () => {
     'the top-up setting decides whether links outside the sidebar show the credit page (%j, %j)',
     (admin, user, visible) => {
       const { result } = renderWithSidebarSettings(
-        () => useIsSidebarModuleVisible('/credit'),
+        () => useIsSidebarModuleVisible('/billing'),
         admin,
         user
       )
