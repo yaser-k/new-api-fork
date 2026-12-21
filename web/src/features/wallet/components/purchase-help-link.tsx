@@ -19,13 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 import { ExternalLink } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
+import { usePurchaseHelpLink } from '@/hooks/use-purchase-help-link'
 import { cn } from '@/lib/utils'
-import { useSystemConfigStore } from '@/stores/system-config-store'
-
-/** The site's purchase help link, or '' on a site that has none. */
-export function usePurchaseHelpLink(): string {
-  return useSystemConfigStore((state) => state.config.payment.helpLink ?? '')
-}
 
 type PurchaseHelpLinkProps = {
   className?: string

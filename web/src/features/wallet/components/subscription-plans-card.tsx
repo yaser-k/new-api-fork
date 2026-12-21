@@ -62,6 +62,7 @@ import type {
   UserSubscriptionRecord,
 } from '@/features/subscriptions/types'
 import { usePaymentCurrencyName } from '@/hooks/use-payment-currency-name'
+import { usePurchaseHelpLink } from '@/hooks/use-purchase-help-link'
 import { toIntlLocale } from '@/i18n/languages'
 import {
   appendPercentSign,
@@ -75,7 +76,7 @@ import { cn } from '@/lib/utils'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import type { PaymentMethod, TopupInfo } from '../types'
-import { PurchaseHelpLink, usePurchaseHelpLink } from './purchase-help-link'
+import { PurchaseHelpLink } from './purchase-help-link'
 
 interface SubscriptionPlansCardProps {
   topupInfo: TopupInfo | null

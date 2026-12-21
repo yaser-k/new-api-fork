@@ -104,7 +104,7 @@ function helpLinkBeside(title: string): HTMLElement | null {
     .closest<HTMLElement>('[data-slot=card-header]')
   expect(header).not.toBeNull()
   return (
-    Array.from(header?.querySelectorAll('a') ?? []).find(
+    [...(header?.querySelectorAll('a') ?? [])].find(
       (link) => link.textContent === 'How purchasing works'
     ) ?? null
   )

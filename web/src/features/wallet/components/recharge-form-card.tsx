@@ -36,6 +36,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 import { usePaymentCurrencyName } from '@/hooks/use-payment-currency-name'
+import { usePurchaseHelpLink } from '@/hooks/use-purchase-help-link'
 import { toIntlLocale } from '@/i18n/languages'
 import { withPaymentCurrencyName } from '@/lib/currency'
 import { formatFixed, formatNumber } from '@/lib/format'
@@ -60,7 +61,7 @@ import type {
 } from '../types'
 import { CreemProductsSection } from './creem-products-section'
 import { PaymentUsdFigure } from './payment-usd-figure'
-import { PurchaseHelpLink, usePurchaseHelpLink } from './purchase-help-link'
+import { PurchaseHelpLink } from './purchase-help-link'
 
 interface RechargeFormCardProps {
   topupInfo: TopupInfo | null
