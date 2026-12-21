@@ -454,11 +454,17 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 
 	// A plan order is completed as a plan order: it grants the plan and never
 	// adds wallet quota.
-	if err := CompleteSubscriptionOrder(tradeNo, "", "", ""); !errors.Is(err, ErrSubscriptionOrderNotFound) {
+	if completed, err := completeSubscriptionOrder(tradeNo, "", "", ""); !errors.Is(err, ErrSubscriptionOrderNotFound) {
 		if errors.Is(err, ErrSubscriptionOrderStatusInvalid) {
 			return common.NewMessage("Order is not pending payment and cannot be completed")
 		}
-		return err
+		if err != nil {
+			return err
+		}
+		if completed != nil {
+			RecordTopupLog(completed.UserId, common.NewMessage("Administrator completed the order, plan: {{plan}}, payment amount: {{amount}}", map[string]any{"plan": completed.PlanTitle, "amount": fmt.Sprintf("%.2f", completed.Money)}), callerIp, completed.PaymentMethod, "admin")
+		}
+		return nil
 	}
 
 	refCol := "`trade_no`"

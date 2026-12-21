@@ -508,6 +508,22 @@ func TestSubscriptionOrderHistoryRowDatabaseMatrix(t *testing.T) {
 			assert.Equal(t, common.TopUpStatusSuccess, stored.Status)
 			assert.EqualValues(t, 2, subscriptions(), "completing a plan order by hand grants the plan")
 			assert.Equal(t, 700, quota(), "a plan order never adds wallet quota")
+
+			// The log says who completed it: an administrator, from which
+			// address, and never as if the customer had paid.
+			var adminLogs []Log
+			require.NoError(t, db.Where("user_id = ? AND type = ? AND ip = ?", user.Id, LogTypeTopup, "127.0.0.1").Find(&adminLogs).Error)
+			require.Len(t, adminLogs, 1)
+			assert.Contains(t, adminLogs[0].Content, "Administrator completed the order")
+			assert.Contains(t, adminLogs[0].Content, plan.Title)
+			assert.Contains(t, adminLogs[0].Other, `"callback_payment_method":"admin"`)
+			var purchaseLogs int64
+			require.NoError(t, db.Model(&Log{}).Where("user_id = ? AND type = ? AND content LIKE ?", user.Id, LogTypeTopup, "%Subscription purchased%").Count(&purchaseLogs).Error)
+			assert.EqualValues(t, 1, purchaseLogs, "only the paid order reads as a purchase")
+			require.NoError(t, ManualCompleteTopUp(manual.TradeNo, "127.0.0.9"), "completing it again changes nothing")
+			var repeated int64
+			require.NoError(t, db.Model(&Log{}).Where("user_id = ? AND ip = ?", user.Id, "127.0.0.9").Count(&repeated).Error)
+			assert.Zero(t, repeated)
 		})
 	}
 }

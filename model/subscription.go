@@ -624,8 +624,35 @@ func refreshSubscriptionUserGroupCache(userId int, operation string) {
 // expectedPaymentProvider guards against cross-gateway callback attacks (empty skips the check).
 // actualPaymentMethod updates the order's PaymentMethod to reflect the real payment type used (empty skips update).
 func CompleteSubscriptionOrder(tradeNo string, providerPayload string, expectedPaymentProvider string, actualPaymentMethod string) error {
+	completed, err := completeSubscriptionOrder(tradeNo, providerPayload, expectedPaymentProvider, actualPaymentMethod)
+	if err != nil {
+		return err
+	}
+	if completed != nil {
+		RecordLog(completed.UserId, LogTypeTopup, common.NewMessage("Subscription purchased, plan: {{plan}}, payment amount: {{amount}}, payment method: {{method}}", map[string]any{
+			"plan":   completed.PlanTitle,
+			"amount": fmt.Sprintf("%.2f", completed.Money),
+			"method": completed.PaymentMethod,
+		}))
+	}
+	return nil
+}
+
+// completedSubscriptionOrder is what a log line about a plan order that was
+// just completed says.
+type completedSubscriptionOrder struct {
+	UserId        int
+	PlanTitle     string
+	Money         float64
+	PaymentMethod string
+}
+
+// completeSubscriptionOrder completes a pending plan order and grants its
+// plan. It returns the order's details when this call completed it, and nil
+// when the order was complete already. The caller writes the log line.
+func completeSubscriptionOrder(tradeNo string, providerPayload string, expectedPaymentProvider string, actualPaymentMethod string) (*completedSubscriptionOrder, error) {
 	if tradeNo == "" {
-		return errors.New("tradeNo is empty")
+		return nil, errors.New("tradeNo is empty")
 	}
 	refCol := "`trade_no`"
 	if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
@@ -691,19 +718,20 @@ func CompleteSubscriptionOrder(tradeNo string, providerPayload string, expectedP
 		return nil
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if upgradeGroup != "" && logUserId > 0 {
 		refreshSubscriptionUserGroupCache(logUserId, common.LogText("subscription payment completion"))
 	}
-	if logUserId > 0 {
-		RecordLog(logUserId, LogTypeTopup, common.NewMessage("Subscription purchased, plan: {{plan}}, payment amount: {{amount}}, payment method: {{method}}", map[string]any{
-			"plan":   logPlanTitle,
-			"amount": fmt.Sprintf("%.2f", logMoney),
-			"method": logPaymentMethod,
-		}))
+	if logUserId <= 0 {
+		return nil, nil
 	}
-	return nil
+	return &completedSubscriptionOrder{
+		UserId:        logUserId,
+		PlanTitle:     logPlanTitle,
+		Money:         logMoney,
+		PaymentMethod: logPaymentMethod,
+	}, nil
 }
 
 func upsertSubscriptionTopUpTx(tx *gorm.DB, order *SubscriptionOrder) error {
