@@ -240,15 +240,59 @@ type SubscriptionOrder struct {
 	ProviderPayload string `json:"provider_payload" gorm:"type:text"`
 }
 
+// Insert stores the order. An order that still waits for its payment also gets
+// its row in the order history, so the buyer sees it there before it is paid.
 func (o *SubscriptionOrder) Insert() error {
 	if o.CreateTime == 0 {
 		o.CreateTime = common.GetTimestamp()
 	}
-	return DB.Create(o).Error
+	if o.Status != common.TopUpStatusPending {
+		return DB.Create(o).Error
+	}
+	return DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(o).Error; err != nil {
+			return err
+		}
+		return tx.Create(pendingSubscriptionTopUp(o)).Error
+	})
 }
 
+// pendingSubscriptionTopUp builds the order history row of an unpaid plan
+// order. The row names no payment provider and no top-up amount, so no top-up
+// callback can complete it: only the order itself moves it on.
+func pendingSubscriptionTopUp(order *SubscriptionOrder) *TopUp {
+	return &TopUp{
+		UserId:        order.UserId,
+		Amount:        0,
+		Money:         order.Money,
+		TradeNo:       order.TradeNo,
+		PaymentMethod: order.PaymentMethod,
+		CreateTime:    order.CreateTime,
+		Status:        common.TopUpStatusPending,
+	}
+}
+
+// Update saves the order. When the order has ended without a payment, its row
+// in the order history ends with it.
 func (o *SubscriptionOrder) Update() error {
-	return DB.Save(o).Error
+	if o.Status == common.TopUpStatusPending || o.Status == common.TopUpStatusSuccess {
+		return DB.Save(o).Error
+	}
+	return DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Save(o).Error; err != nil {
+			return err
+		}
+		return endSubscriptionTopUpTx(tx, o)
+	})
+}
+
+// endSubscriptionTopUpTx gives the still unpaid order history row of an order
+// the state the order ended in. An order placed before the row was written at
+// creation has none, and nothing changes for it.
+func endSubscriptionTopUpTx(tx *gorm.DB, order *SubscriptionOrder) error {
+	return tx.Model(&TopUp{}).
+		Where("trade_no = ? AND status = ?", order.TradeNo, common.TopUpStatusPending).
+		Update("status", order.Status).Error
 }
 
 func GetSubscriptionOrderByTradeNo(tradeNo string) *SubscriptionOrder {
@@ -719,7 +763,10 @@ func ExpireSubscriptionOrder(tradeNo string, expectedPaymentProvider string) err
 		}
 		order.Status = common.TopUpStatusExpired
 		order.CompleteTime = common.GetTimestamp()
-		return tx.Save(&order).Error
+		if err := tx.Save(&order).Error; err != nil {
+			return err
+		}
+		return endSubscriptionTopUpTx(tx, &order)
 	})
 }
 

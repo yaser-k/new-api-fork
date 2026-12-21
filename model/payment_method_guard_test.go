@@ -1,12 +1,19 @@
 package model
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/mysql"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
 )
 
 func insertUserForPaymentGuardTest(t *testing.T, id int, quota int) *User {
@@ -156,7 +163,8 @@ func TestCompleteSubscriptionOrder_RejectsMismatchedPaymentProvider(t *testing.T
 	assert.Zero(t, countUserSubscriptionsForPaymentGuardTest(t, 202))
 
 	topUp := GetTopUpByTradeNo("sub-guard-order")
-	assert.Nil(t, topUp)
+	require.NotNil(t, topUp)
+	assert.Equal(t, common.TopUpStatusPending, topUp.Status)
 }
 
 func TestExpireSubscriptionOrder_RejectsMismatchedPaymentProvider(t *testing.T) {
@@ -350,6 +358,156 @@ func TestRechargeEpayEnforcesFinalWalletQuotaLimit(t *testing.T) {
 			}
 			assert.Equal(t, tc.wantQuota, getUserQuotaForPaymentGuardTest(t, user.Id))
 			assert.Equal(t, tc.wantStatus, getTopUpStatusForPaymentGuardTest(t, order.TradeNo))
+		})
+	}
+}
+
+// A plan order is listed in the buyer's order history from the moment it is
+// created. That one row follows the order to its end state, and no top-up
+// callback can turn it into wallet quota.
+func TestSubscriptionOrderHistoryRowDatabaseMatrix(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			var driver gorm.Dialector
+			switch dialect {
+			case "sqlite":
+				// A file, not ":memory:": completing an order reads the plan and the
+				// database time outside its transaction, on a second connection.
+				driver = sqlite.Open(filepath.Join(t.TempDir(), "plan-history.db"))
+			case "mysql":
+				dsn := os.Getenv("TEST_MYSQL_DSN")
+				if dsn == "" {
+					t.Skip("TEST_MYSQL_DSN is not configured")
+				}
+				driver = mysql.Open(dsn)
+			case "postgres":
+				dsn := os.Getenv("TEST_POSTGRES_DSN")
+				if dsn == "" {
+					t.Skip("TEST_POSTGRES_DSN is not configured")
+				}
+				driver = postgres.Open(dsn)
+			}
+			db, err := gorm.Open(driver, &gorm.Config{})
+			require.NoError(t, err)
+			sqlDB, err := db.DB()
+			require.NoError(t, err)
+			previousDB, previousLogDB := DB, LOG_DB
+			previousType, previousLogType := common.MainDatabaseType(), common.LogDatabaseType()
+			previousQuotaPerUnit := common.QuotaPerUnit
+			DB, LOG_DB = db, db
+			common.SetDatabaseTypes(common.DatabaseType(dialect), common.DatabaseType(dialect))
+			common.QuotaPerUnit = 500000
+			initCol()
+			t.Cleanup(func() {
+				DB, LOG_DB = previousDB, previousLogDB
+				common.SetDatabaseTypes(previousType, previousLogType)
+				common.QuotaPerUnit = previousQuotaPerUnit
+				initCol()
+				assert.NoError(t, sqlDB.Close())
+			})
+			require.NoError(t, db.AutoMigrate(&User{}, &Log{}, &TopUp{}, &SubscriptionPlan{}, &SubscriptionOrder{}, &UserSubscription{}))
+			versionSQL := "SELECT version()"
+			if dialect == "sqlite" {
+				versionSQL = "SELECT sqlite_version()"
+			}
+			var version string
+			require.NoError(t, db.Raw(versionSQL).Scan(&version).Error)
+			t.Logf("database version: %s", version)
+
+			run := fmt.Sprintf("%d", time.Now().UnixNano())
+			user := User{Username: "plan-history-" + run[len(run)-6:], AffCode: "ph" + run[len(run)-6:],
+				Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Group: "default", Quota: 700}
+			require.NoError(t, db.Create(&user).Error)
+			plan := SubscriptionPlan{Title: "History Plan", PriceAmount: 9.99, Currency: "USD",
+				DurationUnit: SubscriptionDurationMonth, DurationValue: 1, Enabled: true, TotalAmount: 1000}
+			require.NoError(t, db.Create(&plan).Error)
+			require.NoError(t, PurgeSubscriptionPlanCache())
+			t.Cleanup(func() {
+				assert.NoError(t, PurgeSubscriptionPlanCache())
+				assert.NoError(t, db.Where("user_id = ?", user.Id).Delete(&TopUp{}).Error)
+				assert.NoError(t, db.Where("user_id = ?", user.Id).Delete(&SubscriptionOrder{}).Error)
+				assert.NoError(t, db.Where("user_id = ?", user.Id).Delete(&UserSubscription{}).Error)
+				assert.NoError(t, db.Where("user_id = ?", user.Id).Delete(&Log{}).Error)
+				assert.NoError(t, db.Delete(&plan).Error)
+				assert.NoError(t, db.Unscoped().Delete(&user).Error)
+			})
+
+			placeOrder := func(name string, provider string, method string) *SubscriptionOrder {
+				order := &SubscriptionOrder{UserId: user.Id, PlanId: plan.Id, Money: 9.99, TradeNo: "plan-history-" + name + "-" + run,
+					PaymentMethod: method, PaymentProvider: provider, Status: common.TopUpStatusPending, CreateTime: time.Now().Unix()}
+				require.NoError(t, order.Insert())
+				return order
+			}
+			historyRows := func(tradeNo string) []*TopUp {
+				listed, _, err := GetUserTopUps(user.Id, &common.PageInfo{Page: 1, PageSize: 50})
+				require.NoError(t, err)
+				var rows []*TopUp
+				for _, row := range listed {
+					if row.TradeNo == tradeNo {
+						rows = append(rows, row)
+					}
+				}
+				return rows
+			}
+			subscriptions := func() int64 {
+				var count int64
+				require.NoError(t, db.Model(&UserSubscription{}).Where("user_id = ?", user.Id).Count(&count).Error)
+				return count
+			}
+			quota := func() int {
+				var stored User
+				require.NoError(t, db.Select("quota").Where("id = ?", user.Id).First(&stored).Error)
+				return stored.Quota
+			}
+
+			paid := placeOrder("paid", PaymentProviderEpay, "alipay")
+			rows := historyRows(paid.TradeNo)
+			require.Len(t, rows, 1, "an unpaid plan order must be listed")
+			assert.Equal(t, common.TopUpStatusPending, rows[0].Status)
+			assert.InDelta(t, 9.99, rows[0].Money, 0.000001)
+			assert.Zero(t, rows[0].Amount)
+			assert.Equal(t, "alipay", rows[0].PaymentMethod)
+			assert.Equal(t, paid.CreateTime, rows[0].CreateTime)
+			assert.Zero(t, rows[0].CompleteTime)
+
+			_, err = RechargeEpay(paid.TradeNo, "alipay", "127.0.0.1")
+			require.ErrorIs(t, err, ErrPaymentMethodMismatch, "a top-up callback must not complete a plan order's row")
+			err = UpdatePendingTopUpStatus(paid.TradeNo, PaymentProviderEpay, common.TopUpStatusFailed)
+			require.ErrorIs(t, err, ErrPaymentMethodMismatch)
+			assert.Equal(t, common.TopUpStatusPending, historyRows(paid.TradeNo)[0].Status)
+
+			require.NoError(t, CompleteSubscriptionOrder(paid.TradeNo, "", PaymentProviderEpay, "alipay"))
+			rows = historyRows(paid.TradeNo)
+			require.Len(t, rows, 1, "payment must finish the listed row, not add a second one")
+			assert.Equal(t, common.TopUpStatusSuccess, rows[0].Status)
+			assert.NotZero(t, rows[0].CompleteTime)
+			assert.EqualValues(t, 1, subscriptions())
+
+			expired := placeOrder("expired", PaymentProviderStripe, "stripe")
+			require.NoError(t, ExpireSubscriptionOrder(expired.TradeNo, PaymentProviderStripe))
+			rows = historyRows(expired.TradeNo)
+			require.Len(t, rows, 1)
+			assert.Equal(t, common.TopUpStatusExpired, rows[0].Status)
+			assert.Error(t, ManualCompleteTopUp(expired.TradeNo, "127.0.0.1"), "an expired plan order cannot be completed by hand")
+			assert.Equal(t, common.TopUpStatusExpired, historyRows(expired.TradeNo)[0].Status)
+
+			failed := placeOrder("failed", PaymentProviderWaffoPancake, PaymentMethodWaffoPancake)
+			failed.Status = common.TopUpStatusFailed
+			require.NoError(t, failed.Update())
+			rows = historyRows(failed.TradeNo)
+			require.Len(t, rows, 1)
+			assert.Equal(t, common.TopUpStatusFailed, rows[0].Status, "an order that could not start its payment must not stay listed as unpaid")
+
+			manual := placeOrder("manual", PaymentProviderEpay, "alipay")
+			require.NoError(t, ManualCompleteTopUp(manual.TradeNo, "127.0.0.1"))
+			rows = historyRows(manual.TradeNo)
+			require.Len(t, rows, 1)
+			assert.Equal(t, common.TopUpStatusSuccess, rows[0].Status)
+			stored := GetSubscriptionOrderByTradeNo(manual.TradeNo)
+			require.NotNil(t, stored)
+			assert.Equal(t, common.TopUpStatusSuccess, stored.Status)
+			assert.EqualValues(t, 2, subscriptions(), "completing a plan order by hand grants the plan")
+			assert.Equal(t, 700, quota(), "a plan order never adds wallet quota")
 		})
 	}
 }

@@ -452,6 +452,15 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 		return common.NewMessage("Order number not provided")
 	}
 
+	// A plan order is completed as a plan order: it grants the plan and never
+	// adds wallet quota.
+	if err := CompleteSubscriptionOrder(tradeNo, "", "", ""); !errors.Is(err, ErrSubscriptionOrderNotFound) {
+		if errors.Is(err, ErrSubscriptionOrderStatusInvalid) {
+			return common.NewMessage("Order is not pending payment and cannot be completed")
+		}
+		return err
+	}
+
 	refCol := "`trade_no`"
 	if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
 		refCol = `"trade_no"`
