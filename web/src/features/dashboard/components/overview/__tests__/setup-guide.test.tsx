@@ -256,7 +256,7 @@ describe('overview credit links', () => {
 
     expect(
       await screen.findByRole('link', { name: /Add credits/ })
-    ).toHaveAttribute('href', '/credit')
+    ).toHaveAttribute('href', '/billing')
   })
 
   it('links the balance card to the credit page', async () => {
@@ -264,7 +264,7 @@ describe('overview credit links', () => {
 
     expect(
       await screen.findByRole('button', { name: 'Wallet' })
-    ).toHaveAttribute('href', '/credit')
+    ).toHaveAttribute('href', '/billing')
   })
 })
 
