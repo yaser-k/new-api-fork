@@ -296,6 +296,51 @@ func Done(c *gin.Context) {
 	_ = StringData(c, "[DONE]")
 }
 
+// UpstreamStreamInterrupted reports whether the upstream ended an OpenAI- or
+// Claude-format client's stream without [DONE] or a completed response, for
+// example on a streaming timeout or a connection closed mid-answer. A stream
+// the client abandoned is not an upstream interruption, and neither is one
+// without a single event on a channel that does not charge such failures:
+// WaiveEmptyStreamFailure fails that attempt so another channel can answer,
+// which a frame written here would prevent.
+func UpstreamStreamInterrupted(c *gin.Context, info *relaycommon.RelayInfo) bool {
+	if info.RelayFormat != types.RelayFormatOpenAI && info.RelayFormat != types.RelayFormatClaude {
+		return false
+	}
+	status := info.StreamStatus
+	if status == nil || requestContextDone(c) {
+		return false
+	}
+	switch status.EndReason {
+	case relaycommon.StreamEndReasonDone, relaycommon.StreamEndReasonClientGone, relaycommon.StreamEndReasonPingFail:
+		return false
+	}
+	if info.ChannelSetting.NoChargeEmptyFailure && status.EndedWithoutEvent() {
+		return false
+	}
+	return status.ResponseOutcome() != string(relaycommon.ResponseOutcomeCompleted)
+}
+
+// SendStreamInterrupted records an upstream interruption in the stream status
+// and ends the client's stream through StreamErrorData with one error event
+// in its format, instead of the usage chunk, [DONE] or message_stop of a
+// finished answer.
+func SendStreamInterrupted(c *gin.Context, info *relaycommon.RelayInfo) {
+	message := fmt.Sprintf("upstream stream ended before the response completed (%s)", info.StreamStatus.EndReason)
+	info.StreamStatus.RecordError(message)
+	logger.LogWarn(c, common.LogText("upstream stream ended before the response completed (%s)", info.StreamStatus.EndReason))
+	apiError := types.WithOpenAIError(types.OpenAIError{
+		Message: message,
+		Type:    string(types.ErrorTypeUpstreamError),
+		Code:    "stream_interrupted",
+	}, http.StatusBadGateway)
+	if info.RelayFormat == types.RelayFormatClaude {
+		apiError = types.WithClaudeError(types.ClaudeError{Type: "api_error", Message: message}, http.StatusBadGateway)
+	}
+	common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, info.StreamStatus)
+	StreamErrorData(c, info.RelayFormat, apiError)
+}
+
 // StreamErrorData ends a stream whose response has already started with an
 // error event in the client's protocol, and records the failure on the
 // response stream status.
