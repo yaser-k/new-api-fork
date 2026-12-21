@@ -24,6 +24,9 @@ type GeneralSetting struct {
 	// models, to every viewer. Display only: which groups a user may use is
 	// unchanged.
 	PricingShowAllGroups bool `json:"pricing_show_all_groups"`
+	// Groups that showing every group never adds to the pricing page. A viewer
+	// who may use one of them still sees it.
+	PricingHiddenGroups []string `json:"pricing_hidden_groups"`
 }
 
 // 默认配置
@@ -35,6 +38,7 @@ var generalSetting = GeneralSetting{
 	CustomCurrencySymbol:       "¤",
 	CustomCurrencyExchangeRate: 1.0,
 	PricingShowAllGroups:       false,
+	PricingHiddenGroups:        []string{},
 }
 
 func init() {
@@ -50,6 +54,12 @@ func GetGeneralSetting() *GeneralSetting {
 // with a group ratio, not only the groups the viewer may use.
 func IsPricingShowAllGroups() bool {
 	return generalSetting.PricingShowAllGroups
+}
+
+// GetPricingHiddenGroups returns the groups that listing every group on the
+// pricing page leaves out.
+func GetPricingHiddenGroups() []string {
+	return generalSetting.PricingHiddenGroups
 }
 
 // IsCurrencyDisplay 是否以货币形式展示（美元或人民币）
