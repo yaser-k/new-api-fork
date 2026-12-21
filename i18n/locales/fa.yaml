@@ -52,8 +52,8 @@ relay.upstream_no_output: "بالادستی پاسخ را بدون برگردا�
 # Emails and the name of the token created at registration
 user.default_token_name: "کلید API اولیۀ {{.Username}}"
 email.verification.subject: "تأیید ایمیل {{.SystemName}}"
-email.verification.greeting: "سلام، شما در حال تأیید نشانی ایمیل خود برای {{.SystemName}} هستید."
-email.verification.code: "کد تأیید شما: <strong>{{.Code}}</strong>"
+email.verification.greeting: "سلام، شما در حال تأیید نشانی ایمیل خود برای ثبت‌نام در {{.Site}} هستید."
+email.verification.code: "کد تأیید شما: <span dir=\"ltr\"><strong>{{.Code}}</strong></span>"
 email.verification.validity: "این کد تأیید تا {{.Minutes}} دقیقه معتبر است. اگر آن را درخواست نکرده‌اید، این ایمیل را نادیده بگیرید."
 email.password_reset.subject: "بازنشانی رمز عبور {{.SystemName}}"
 email.password_reset.greeting: "سلام، شما در حال بازنشانی رمز عبور خود در {{.SystemName}} هستید."
