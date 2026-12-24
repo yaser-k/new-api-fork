@@ -270,3 +270,169 @@ func TestRecalculateTaskQuota_SubscriptionOverrunCapsPlan(t *testing.T) {
 	assert.Equal(t, model.LogTypeConsume, log.Type)
 	assert.Equal(t, actualQuota-preConsumed, log.Quota)
 }
+
+func TestBillingSessionSubscriptionWithNoEndDate(t *testing.T) {
+	setupSubscriptionSettleTables(t)
+
+	const (
+		planTotal   = int64(100)
+		reservation = 100
+	)
+	// The literals keep this file compiling on a tree that has no such plan.
+	seedNoEndDate := func(t *testing.T, userID int, used int64) *model.UserSubscription {
+		t.Helper()
+		sub := seedSubscriptionPlanAndInstance(t, userID, planTotal, used, false, time.Hour)
+		require.NoError(t, model.DB.Model(&model.SubscriptionPlan{}).Where("id = ?", sub.PlanId).Update("duration_unit", "none").Error)
+		require.NoError(t, model.DB.Model(&model.UserSubscription{}).Where("id = ?", sub.Id).Update("end_time", 0).Error)
+		return sub
+	}
+	loadSubscription := func(t *testing.T, id int) model.UserSubscription {
+		t.Helper()
+		var sub model.UserSubscription
+		require.NoError(t, model.DB.Where("id = ?", id).First(&sub).Error)
+		return sub
+	}
+	returnedLogRows := func(t *testing.T, userID int) int64 {
+		t.Helper()
+		var count int64
+		require.NoError(t, model.LOG_DB.Model(&model.Log{}).
+			Where("user_id = ? AND type = ? AND content LIKE ?", userID, model.LogTypeSystem, "%unused quota added to the balance%").
+			Count(&count).Error)
+		return count
+	}
+	newRequest := func(userID int, preference string, seq int) *relaycommon.RelayInfo {
+		return &relaycommon.RelayInfo{
+			RequestId:       fmt.Sprintf("req-no-end-%d-%d", userID, seq),
+			UserId:          userID,
+			TokenId:         userID,
+			TokenKey:        fmt.Sprintf("sk-no-end-%d", userID),
+			OriginModelName: "test-model",
+			UserSetting: dto.UserSetting{
+				BillingPreference:   preference,
+				QuotaWarningEnabled: common.GetPointer(false),
+			},
+		}
+	}
+
+	// 60 units are left on the subscription and the request reserves 100.
+	preferences := []struct {
+		name        string
+		userID      int
+		preference  string
+		balance     int
+		wantEnded   bool
+		wantSource  string
+		wantBalance int
+	}{
+		{name: "subscription only is refused and the remainder is in the balance", userID: 911, preference: "subscription_only", balance: 1000, wantEnded: true, wantBalance: 1060},
+		{name: "subscription first is refused when the balance with the remainder is short", userID: 912, preference: "subscription_first", balance: 0, wantEnded: true, wantBalance: 60},
+		{name: "wallet only is refused and the subscription is untouched", userID: 913, preference: "wallet_only", balance: 50, wantBalance: 50},
+		{name: "subscription first goes on from the balance", userID: 914, preference: "subscription_first", balance: 1000, wantEnded: true, wantSource: BillingSourceWallet, wantBalance: 960},
+		{name: "wallet first asks the balance again once the remainder is in it", userID: 915, preference: "wallet_first", balance: 50, wantEnded: true, wantSource: BillingSourceWallet, wantBalance: 10},
+		{name: "wallet first with enough balance leaves the subscription untouched", userID: 916, preference: "wallet_first", balance: 1000, wantSource: BillingSourceWallet, wantBalance: 900},
+	}
+	for _, tc := range preferences {
+		t.Run("a reservation that does not fit: "+tc.name, func(t *testing.T) {
+			truncate(t)
+			seedUser(t, tc.userID, tc.balance)
+			seedToken(t, tc.userID, tc.userID, fmt.Sprintf("sk-no-end-%d", tc.userID), 10_000)
+			sub := seedNoEndDate(t, tc.userID, 40)
+
+			info := newRequest(tc.userID, tc.preference, 1)
+			apiErr := PreConsumeBilling(newBillingTestContext(t), reservation, info)
+
+			if tc.wantSource == "" {
+				require.NotNil(t, apiErr)
+				assert.Equal(t, http.StatusForbidden, apiErr.StatusCode)
+				assert.Equal(t, types.ErrorCodeInsufficientUserQuota, apiErr.GetErrorCode())
+			} else {
+				require.Nil(t, apiErr)
+				assert.Equal(t, tc.wantSource, info.BillingSource)
+			}
+			assert.Equal(t, tc.wantBalance, getUserQuota(t, tc.userID))
+			got := loadSubscription(t, sub.Id)
+			if !tc.wantEnded {
+				assert.Equal(t, "active", got.Status)
+				assert.Zero(t, got.EndTime)
+				assert.Equal(t, int64(40), got.AmountUsed)
+				assert.Zero(t, returnedLogRows(t, tc.userID))
+				return
+			}
+			assert.Equal(t, "exhausted", got.Status)
+			assert.Positive(t, got.EndTime)
+			assert.Equal(t, planTotal, got.AmountUsed, "nothing is left on the ended subscription")
+			assert.Equal(t, int64(1), returnedLogRows(t, tc.userID))
+		})
+	}
+
+	t.Run("a reservation of the last units ends nothing and its refund leaves the subscription whole", func(t *testing.T) {
+		const userID = 921
+		truncate(t)
+		seedUser(t, userID, 0)
+		seedToken(t, userID, userID, "sk-no-end-921", 10_000)
+		sub := seedNoEndDate(t, userID, 0)
+
+		info := newRequest(userID, "subscription_first", 1)
+		c := newBillingTestContext(t)
+		require.Nil(t, PreConsumeBilling(c, reservation, info))
+		require.Equal(t, BillingSourceSubscription, info.BillingSource)
+		reserved := loadSubscription(t, sub.Id)
+		assert.Equal(t, "active", reserved.Status)
+		assert.Equal(t, planTotal, reserved.AmountUsed)
+
+		info.Billing.Refund(c)
+		require.NoError(t, ShutdownAccounting(time.Minute))
+
+		refunded := loadSubscription(t, sub.Id)
+		assert.Equal(t, "active", refunded.Status)
+		assert.Zero(t, refunded.EndTime)
+		assert.Zero(t, refunded.AmountUsed)
+		assert.Zero(t, getUserQuota(t, userID))
+	})
+
+	t.Run("the settlement of an exact reservation of the last units ends the subscription", func(t *testing.T) {
+		const userID = 922
+		truncate(t)
+		seedUser(t, userID, 0)
+		seedToken(t, userID, userID, "sk-no-end-922", 10_000)
+		sub := seedNoEndDate(t, userID, 0)
+
+		info := newRequest(userID, "subscription_first", 1)
+		c := newBillingTestContext(t)
+		require.Nil(t, PreConsumeBilling(c, reservation, info))
+		require.NoError(t, SettleBilling(c, info, reservation))
+
+		got := loadSubscription(t, sub.Id)
+		assert.Equal(t, "exhausted", got.Status)
+		assert.Positive(t, got.EndTime)
+		assert.Equal(t, planTotal, got.AmountUsed)
+		assert.Zero(t, getUserQuota(t, userID), "nothing was left to return")
+		assert.Zero(t, returnedLogRows(t, userID))
+	})
+
+	t.Run("units a request returns after the subscription ended go to the balance", func(t *testing.T) {
+		const userID = 923
+		truncate(t)
+		seedUser(t, userID, 0)
+		seedToken(t, userID, userID, "sk-no-end-923", 10_000)
+		sub := seedNoEndDate(t, userID, 0)
+
+		// The first request holds 60 units while the second, which needs 50,
+		// ends the subscription and returns the 40 that were left.
+		first := newRequest(userID, "subscription_only", 1)
+		c := newBillingTestContext(t)
+		require.Nil(t, PreConsumeBilling(c, 60, first))
+		second := newRequest(userID, "subscription_only", 2)
+		require.NotNil(t, PreConsumeBilling(newBillingTestContext(t), 50, second))
+		require.Equal(t, 40, getUserQuota(t, userID))
+
+		first.Billing.Refund(c)
+		require.NoError(t, ShutdownAccounting(time.Minute))
+
+		assert.Equal(t, 100, getUserQuota(t, userID))
+		got := loadSubscription(t, sub.Id)
+		assert.Equal(t, "exhausted", got.Status)
+		assert.Equal(t, planTotal, got.AmountUsed, "the ended row takes nothing back")
+		assert.Equal(t, int64(2), returnedLogRows(t, userID))
+	})
+}
