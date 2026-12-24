@@ -62,30 +62,50 @@ const headerNavSchema = z.object({
   about: z.boolean(),
   contactEnabled: z.boolean(),
   contactLink: z.string(),
+  subscriptionsEnabled: z.boolean(),
+  subscriptionsLink: z.string(),
 })
 
-// A contact link is a same-site path or an http(s) URL; showing the Contact
-// item needs one.
+const LINK_MODULE_FIELDS = [
+  {
+    enabledKey: 'subscriptionsEnabled',
+    linkKey: 'subscriptionsLink',
+    linkRequiredMessage: 'Enter a link to show the Subscriptions item',
+  },
+  {
+    enabledKey: 'contactEnabled',
+    linkKey: 'contactLink',
+    linkRequiredMessage: 'Enter a link to show the Contact item',
+  },
+] as const
+
+// The link of a Subscriptions or Contact item is a same-site path or an
+// http(s) URL; showing the item needs one.
 const headerNavFormSchema = headerNavSchema.superRefine((values, ctx) => {
-  const link = values.contactLink.trim()
-  if (link && !getNavLinkKind(link)) {
-    ctx.addIssue({
-      code: 'custom',
-      path: ['contactLink'],
-      message: 'Enter a path starting with / or an http:// or https:// URL',
-    })
-  } else if (!link && values.contactEnabled) {
-    ctx.addIssue({
-      code: 'custom',
-      path: ['contactLink'],
-      message: 'Enter a link to show the Contact item',
-    })
+  for (const fields of LINK_MODULE_FIELDS) {
+    const link = values[fields.linkKey].trim()
+    if (link && !getNavLinkKind(link)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: [fields.linkKey],
+        message: 'Enter a path starting with / or an http:// or https:// URL',
+      })
+    } else if (!link && values[fields.enabledKey]) {
+      ctx.addIssue({
+        code: 'custom',
+        path: [fields.linkKey],
+        message: fields.linkRequiredMessage,
+      })
+    }
   }
 })
 
 type HeaderNavFormValues = z.infer<typeof headerNavSchema>
 
-type HeaderNavSwitchKey = Exclude<keyof HeaderNavFormValues, 'contactLink'>
+type HeaderNavSwitchKey = Exclude<
+  keyof HeaderNavFormValues,
+  'contactLink' | 'subscriptionsLink'
+>
 
 type HeaderNavigationSectionProps = {
   config: HeaderNavModulesConfig
@@ -123,6 +143,8 @@ const toFormValues = (config: HeaderNavModulesConfig): HeaderNavFormValues => ({
       : Boolean(config.about),
   contactEnabled: config.contact.enabled,
   contactLink: config.contact.link,
+  subscriptionsEnabled: config.subscriptions.enabled,
+  subscriptionsLink: config.subscriptions.link,
 })
 
 export function HeaderNavigationSection({
@@ -162,6 +184,10 @@ export function HeaderNavigationSection({
       contact: {
         enabled: values.contactEnabled,
         link: values.contactLink.trim(),
+      },
+      subscriptions: {
+        enabled: values.subscriptionsEnabled,
+        link: values.subscriptionsLink.trim(),
       },
     }
 
@@ -325,6 +351,58 @@ export function HeaderNavigationSection({
                 />
               </SettingsControlGroup>
             ))}
+
+            <SettingsControlGroup>
+              <FormField
+                control={form.control}
+                name='subscriptionsEnabled'
+                render={({ field }) => (
+                  <SettingsSwitchItem>
+                    <SettingsSwitchContent>
+                      <FormLabel>
+                        {t('Subscriptions_nav', {
+                          defaultValue: t('Subscriptions'),
+                        })}
+                      </FormLabel>
+                      <FormDescription>
+                        {t(
+                          'Subscription plans page on this site or at an external link.'
+                        )}
+                      </FormDescription>
+                    </SettingsSwitchContent>
+                    <FormControl>
+                      <Switch
+                        checked={field.value}
+                        onCheckedChange={field.onChange}
+                      />
+                    </FormControl>
+                    <FormMessage />
+                  </SettingsSwitchItem>
+                )}
+              />
+
+              <FormField
+                control={form.control}
+                name='subscriptionsLink'
+                render={({ field }) => (
+                  <SettingsControlChildren>
+                    <FormItem className='py-2'>
+                      <FormLabel>{t('Subscriptions link')}</FormLabel>
+                      <FormControl>
+                        <Input
+                          dir='ltr'
+                          placeholder={t(
+                            '/subscriptions or https://example.com/subscriptions'
+                          )}
+                          {...field}
+                        />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  </SettingsControlChildren>
+                )}
+              />
+            </SettingsControlGroup>
 
             <SettingsControlGroup>
               <FormField
