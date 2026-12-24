@@ -23,6 +23,8 @@ import { Wallet } from '@/features/wallet'
 
 const walletSearchSchema = z.object({
   show_history: z.boolean().optional(),
+  // The plan tab that is open. A value that is no text opens the first tab.
+  plan_tab: z.coerce.string().optional().catch(undefined),
 })
 
 export const Route = createFileRoute('/_authenticated/billing/')({
