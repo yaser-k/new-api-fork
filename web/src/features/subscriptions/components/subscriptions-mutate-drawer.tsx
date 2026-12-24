@@ -645,7 +645,7 @@ export function SubscriptionsMutateDrawer({
                     control={form.control}
                     name='duration_value'
                     render={({ field }) => (
-                      <FormItem>
+                      <FormItem hidden={durationUnit === 'none'}>
                         <FormLabel>{t('Duration Value')}</FormLabel>
                         <FormControl>
                           <Input

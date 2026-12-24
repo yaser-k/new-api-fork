@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/pkg/cachex"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/samber/hot"
@@ -25,7 +26,18 @@ const (
 	SubscriptionDurationDay    = "day"
 	SubscriptionDurationHour   = "hour"
 	SubscriptionDurationCustom = "custom"
+	// SubscriptionDurationNone is the unit of a plan with no end date: its
+	// subscription ends when its units are spent.
+	SubscriptionDurationNone = "none"
 )
+
+// SubscriptionStatusExhausted is the status of a subscription with no end date
+// that ended because its units were spent.
+const SubscriptionStatusExhausted = "exhausted"
+
+// subscriptionNotEnded is the condition on end_time of a subscription that has
+// not ended at the time given: its end is later, or it has none (end_time 0).
+const subscriptionNotEnded = "(end_time > ? OR end_time = 0)"
 
 // Subscription quota reset period
 const (
@@ -327,8 +339,8 @@ type UserSubscription struct {
 	AmountUsed  int64 `json:"amount_used" gorm:"type:bigint;not null;default:0"`
 
 	StartTime int64  `json:"start_time" gorm:"bigint"`
-	EndTime   int64  `json:"end_time" gorm:"bigint;index;index:idx_user_sub_active,priority:3"`
-	Status    string `json:"status" gorm:"type:varchar(32);index;index:idx_user_sub_active,priority:2"` // active/expired/cancelled
+	EndTime   int64  `json:"end_time" gorm:"bigint;index;index:idx_user_sub_active,priority:3"`         // 0 while a subscription with no end date is active
+	Status    string `json:"status" gorm:"type:varchar(32);index;index:idx_user_sub_active,priority:2"` // active/expired/cancelled/exhausted
 
 	Source string `json:"source" gorm:"type:varchar(32);default:'order'"` // order/admin
 
@@ -378,6 +390,13 @@ func calcPlanEndTime(start time.Time, plan *SubscriptionPlan) (int64, error) {
 	if plan == nil {
 		return 0, errors.New("plan is nil")
 	}
+	if plan.DurationUnit == SubscriptionDurationNone {
+		// Without units to spend the subscription would never end.
+		if plan.TotalAmount <= 0 {
+			return 0, errors.New("total_amount must be > 0 for a plan with no end date")
+		}
+		return 0, nil
+	}
 	if plan.DurationValue <= 0 && plan.DurationUnit != SubscriptionDurationCustom {
 		return 0, errors.New("duration_value must be > 0")
 	}
@@ -414,7 +433,8 @@ func calcNextResetTime(base time.Time, plan *SubscriptionPlan, endUnix int64) in
 		return 0
 	}
 	period := NormalizeResetPeriod(plan.QuotaResetPeriod)
-	if period == SubscriptionResetNever {
+	// A subscription with no end date (endUnix 0) is never refilled.
+	if period == SubscriptionResetNever || endUnix <= 0 {
 		return 0
 	}
 	var next time.Time
@@ -524,7 +544,7 @@ func moveToRemainingSubscriptionGroupTx(tx *gorm.DB, order []string, userId int,
 	}
 	var remaining []string
 	if err := tx.Model(&UserSubscription{}).
-		Where("user_id = ? AND status = ? AND end_time > ? AND id <> ? AND upgrade_group <> ''", userId, "active", now, endingId).
+		Where("user_id = ? AND status = ? AND "+subscriptionNotEnded+" AND id <> ? AND upgrade_group <> ''", userId, "active", now, endingId).
 		Pluck("upgrade_group", &remaining).Error; err != nil {
 		return "", err
 	}
@@ -560,7 +580,7 @@ func downgradeUserGroupForSubscriptionTx(tx *gorm.DB, sub *UserSubscription, now
 	}
 	// If another active upgraded subscription exists, keep the current group.
 	var activeSub UserSubscription
-	activeQuery := tx.Where("user_id = ? AND status = ? AND end_time > ? AND id <> ? AND upgrade_group <> ''",
+	activeQuery := tx.Where("user_id = ? AND status = ? AND "+subscriptionNotEnded+" AND id <> ? AND upgrade_group <> ''",
 		sub.UserId, "active", now, sub.Id).
 		Order("end_time desc, id desc").
 		Limit(1).
@@ -1009,7 +1029,7 @@ func GetAllActiveUserSubscriptions(userId int) ([]SubscriptionSummary, error) {
 	}
 	now := common.GetTimestamp()
 	var subs []UserSubscription
-	err := DB.Where("user_id = ? AND status = ? AND end_time > ?", userId, "active", now).
+	err := DB.Where("user_id = ? AND status = ? AND "+subscriptionNotEnded, userId, "active", now).
 		Order("end_time desc, id desc").
 		Find(&subs).Error
 	if err != nil {
@@ -1027,7 +1047,7 @@ func HasActiveUserSubscription(userId int) (bool, error) {
 	now := common.GetTimestamp()
 	var count int64
 	if err := DB.Model(&UserSubscription{}).
-		Where("user_id = ? AND status = ? AND end_time > ?", userId, "active", now).
+		Where("user_id = ? AND status = ? AND "+subscriptionNotEnded, userId, "active", now).
 		Count(&count).Error; err != nil {
 		return false, err
 	}
@@ -1044,7 +1064,7 @@ func UserActiveSubscriptionsAllowWalletOverflow(userId int) (bool, error) {
 	now := common.GetTimestamp()
 	var strictCount int64
 	if err := DB.Model(&UserSubscription{}).
-		Where("user_id = ? AND status = ? AND end_time > ? AND allow_wallet_overflow = ?",
+		Where("user_id = ? AND status = ? AND "+subscriptionNotEnded+" AND allow_wallet_overflow = ?",
 			userId, "active", now, false).
 		Count(&strictCount).Error; err != nil {
 		return false, err
@@ -1058,8 +1078,9 @@ func GetAllUserSubscriptions(userId int) ([]SubscriptionSummary, error) {
 		return nil, errors.New("invalid userId")
 	}
 	var subs []UserSubscription
+	// A subscription with no end date comes first, as the one that ends last.
 	err := DB.Where("user_id = ?", userId).
-		Order("end_time desc, id desc").
+		Order("CASE WHEN end_time = 0 THEN 0 ELSE 1 END, end_time desc, id desc").
 		Find(&subs).Error
 	if err != nil {
 		return nil, err
@@ -1211,7 +1232,7 @@ func adminResetUserSubscriptionsByPlanTx(tx *gorm.DB, userId int, plan *Subscrip
 	}
 	var subs []UserSubscription
 	if err := lockForUpdate(tx).
-		Where("user_id = ? AND plan_id = ? AND status = ? AND end_time > ?", userId, plan.Id, "active", now).
+		Where("user_id = ? AND plan_id = ? AND status = ? AND "+subscriptionNotEnded, userId, plan.Id, "active", now).
 		Order("end_time asc, id asc").
 		Find(&subs).Error; err != nil {
 		return nil, err
@@ -1233,7 +1254,7 @@ func adminResetPlanSubscriptionsTx(tx *gorm.DB, plan *SubscriptionPlan, now int6
 	}
 	var subs []UserSubscription
 	if err := lockForUpdate(tx).
-		Where("plan_id = ? AND status = ? AND end_time > ?", plan.Id, "active", now).
+		Where("plan_id = ? AND status = ? AND "+subscriptionNotEnded, plan.Id, "active", now).
 		Order("user_id asc, end_time asc, id asc").
 		Find(&subs).Error; err != nil {
 		return nil, err
@@ -1292,6 +1313,149 @@ type SubscriptionPreConsumeResult struct {
 	AmountTotal        int64
 	AmountUsedBefore   int64
 	AmountUsedAfter    int64
+	// NoEndDate says that the subscription ends when its units are spent.
+	NoEndDate bool
+}
+
+// ErrSubscriptionRemainderReturned is in the refusal of a reservation that no
+// subscription covered when the attempt ended a subscription with no end date
+// and added what it still held to the user's balance.
+var ErrSubscriptionRemainderReturned = errors.New("a subscription with no time limit ended and what it held was added to the balance")
+
+// moveUserGroupAfterSubscriptionsEndTx gives a user the group that the end of
+// subscriptions leaves, and returns it, or "" when the group stays. The
+// subscriptions that ended are stored as ended already; endedGroups holds their
+// upgrade groups, for the subscription group order.
+func moveUserGroupAfterSubscriptionsEndTx(tx *gorm.DB, order []string, userId int, now int64, endedGroups []string) (string, error) {
+	// If there's an active upgraded subscription, keep current group.
+	var activeSub UserSubscription
+	activeQuery := tx.Where("user_id = ? AND status = ? AND "+subscriptionNotEnded+" AND upgrade_group <> ''",
+		userId, "active", now).
+		Order("end_time desc, id desc").
+		Limit(1).
+		Find(&activeSub)
+	if activeQuery.Error == nil && activeQuery.RowsAffected > 0 {
+		// Under a subscription group order the user moves to the highest
+		// group the remaining subscriptions give.
+		if len(order) == 0 {
+			return "", nil
+		}
+		currentGroup, err := getUserGroupByIdTx(tx, userId)
+		if err != nil {
+			return "", err
+		}
+		return moveToRemainingSubscriptionGroupTx(tx, order, userId, now, 0, currentGroup, endedGroups...)
+	}
+
+	// Find the most recently expired subscription that defines a group transition
+	// (an explicit downgrade target or an upgrade snapshot to revert).
+	var lastExpired UserSubscription
+	expiredQuery := tx.Where("user_id = ? AND status IN ? AND (downgrade_group <> '' OR upgrade_group <> '')",
+		userId, []string{"expired", SubscriptionStatusExhausted}).
+		Order("end_time desc, id desc").
+		Limit(1).
+		Find(&lastExpired)
+	if expiredQuery.Error != nil || expiredQuery.RowsAffected == 0 {
+		return "", nil
+	}
+	currentGroup, err := getUserGroupByIdTx(tx, userId)
+	if err != nil {
+		return "", err
+	}
+	// An ending never takes away a group the ended subscriptions did not
+	// give: one the subscription group order ranks above all of theirs.
+	endedRank := slices.Index(order, strings.TrimSpace(lastExpired.UpgradeGroup))
+	for _, group := range endedGroups {
+		endedRank = max(endedRank, slices.Index(order, group))
+	}
+	if endedRank >= 0 && slices.Index(order, currentGroup) > endedRank {
+		return "", nil
+	}
+	// An explicit downgrade group takes precedence; otherwise revert to the
+	// group held before purchase (legacy behavior, only when the subscription
+	// actually elevated the user).
+	target := strings.TrimSpace(lastExpired.DowngradeGroup)
+	if target == "" {
+		upgradeGroup := strings.TrimSpace(lastExpired.UpgradeGroup)
+		prevGroup := strings.TrimSpace(lastExpired.PrevUserGroup)
+		if upgradeGroup == "" || prevGroup == "" {
+			return "", nil
+		}
+		if currentGroup != upgradeGroup {
+			return "", nil
+		}
+		target = prevGroup
+	}
+	if target == "" || target == currentGroup {
+		return "", nil
+	}
+	if err := tx.Model(&User{}).Where("id = ?", userId).
+		Update("group", target).Error; err != nil {
+		return "", err
+	}
+	return target, nil
+}
+
+// spentSubscriptionOutcome is what a transaction did to a subscription with no
+// end date whose units are spent, and to its user.
+type spentSubscriptionOutcome struct {
+	userId int
+	planId int
+	// returned is the number of units the transaction added to the user's balance.
+	returned int
+	// groupChanged says that the end of the subscription moved the user to another group.
+	groupChanged bool
+}
+
+// publish does what follows the commit of the transaction: the balance cache
+// and the user's log row for units that came back, and the group cache.
+func (o spentSubscriptionOutcome) publish() {
+	if o.returned > 0 {
+		syncCreditUserQuotaCache(o.userId, o.returned, common.LogText("subscription end"))
+		title := fmt.Sprintf("#%d", o.planId)
+		if plan, err := GetSubscriptionPlanById(o.planId); err == nil {
+			title = plan.Title
+		}
+		RecordLog(o.userId, LogTypeSystem, common.NewMessage("Subscription ended, plan: {{plan}}, unused quota added to the balance: {{quota}}", map[string]any{
+			"quota": logger.FormatQuota(o.returned),
+			"plan":  title,
+		}))
+	}
+	if o.groupChanged {
+		refreshSubscriptionUserGroupCache(o.userId, common.LogText("subscription end"))
+	}
+}
+
+// endSpentSubscriptionTx ends a subscription with no end date because its
+// units are spent: the row gets the status of that end, the moment as its end
+// time and sub.AmountUsed, the units it still held go to the user's balance,
+// and the user's group is handled as when a subscription expires. Only the
+// call that ends the row does any of it; ended reports whether this one did.
+func endSpentSubscriptionTx(tx *gorm.DB, sub *UserSubscription, remainder int64, now int64) (outcome spentSubscriptionOutcome, ended bool, err error) {
+	res := tx.Model(&UserSubscription{}).
+		Where("id = ? AND status = ?", sub.Id, "active").
+		Updates(map[string]any{
+			"status":      SubscriptionStatusExhausted,
+			"amount_used": sub.AmountUsed,
+			"end_time":    now,
+			"updated_at":  common.GetTimestamp(),
+		})
+	if res.Error != nil || res.RowsAffected == 0 {
+		return outcome, false, res.Error
+	}
+	outcome.userId, outcome.planId = sub.UserId, sub.PlanId
+	if remainder > 0 {
+		outcome.returned = int(remainder)
+		if err := creditTopUpQuota(tx, sub.UserId, outcome.returned, nil); err != nil {
+			return outcome, false, err
+		}
+	}
+	group, err := moveUserGroupAfterSubscriptionsEndTx(tx, operation_setting.GetSubscriptionGroupOrder(), sub.UserId, now, []string{strings.TrimSpace(sub.UpgradeGroup)})
+	if err != nil {
+		return outcome, false, err
+	}
+	outcome.groupChanged = group != ""
+	return outcome, true, nil
 }
 
 // ExpireDueSubscriptions marks expired subscriptions and handles group downgrade.
@@ -1341,75 +1505,9 @@ func ExpireDueSubscriptions(limit int) (int, error) {
 			}
 			expiredCount += int(res.RowsAffected)
 
-			// If there's an active upgraded subscription, keep current group.
-			var activeSub UserSubscription
-			activeQuery := tx.Where("user_id = ? AND status = ? AND end_time > ? AND upgrade_group <> ''",
-				userId, "active", now).
-				Order("end_time desc, id desc").
-				Limit(1).
-				Find(&activeSub)
-			if activeQuery.Error == nil && activeQuery.RowsAffected > 0 {
-				// Under a subscription group order the user moves to the highest
-				// group the remaining subscriptions give.
-				if len(order) == 0 {
-					return nil
-				}
-				currentGroup, err := getUserGroupByIdTx(tx, userId)
-				if err != nil {
-					return err
-				}
-				cacheGroup, err = moveToRemainingSubscriptionGroupTx(tx, order, userId, now, 0, currentGroup, endedGroups...)
-				return err
-			}
-
-			// Find the most recently expired subscription that defines a group transition
-			// (an explicit downgrade target or an upgrade snapshot to revert).
-			var lastExpired UserSubscription
-			expiredQuery := tx.Where("user_id = ? AND status = ? AND (downgrade_group <> '' OR upgrade_group <> '')",
-				userId, "expired").
-				Order("end_time desc, id desc").
-				Limit(1).
-				Find(&lastExpired)
-			if expiredQuery.Error != nil || expiredQuery.RowsAffected == 0 {
-				return nil
-			}
-			currentGroup, err := getUserGroupByIdTx(tx, userId)
-			if err != nil {
-				return err
-			}
-			// An ending never takes away a group the ended subscriptions did not
-			// give: one the subscription group order ranks above all of theirs.
-			endedRank := slices.Index(order, strings.TrimSpace(lastExpired.UpgradeGroup))
-			for _, group := range endedGroups {
-				endedRank = max(endedRank, slices.Index(order, group))
-			}
-			if endedRank >= 0 && slices.Index(order, currentGroup) > endedRank {
-				return nil
-			}
-			// An explicit downgrade group takes precedence; otherwise revert to the
-			// group held before purchase (legacy behavior, only when the subscription
-			// actually elevated the user).
-			target := strings.TrimSpace(lastExpired.DowngradeGroup)
-			if target == "" {
-				upgradeGroup := strings.TrimSpace(lastExpired.UpgradeGroup)
-				prevGroup := strings.TrimSpace(lastExpired.PrevUserGroup)
-				if upgradeGroup == "" || prevGroup == "" {
-					return nil
-				}
-				if currentGroup != upgradeGroup {
-					return nil
-				}
-				target = prevGroup
-			}
-			if target == "" || target == currentGroup {
-				return nil
-			}
-			if err := tx.Model(&User{}).Where("id = ?", userId).
-				Update("group", target).Error; err != nil {
-				return err
-			}
-			cacheGroup = target
-			return nil
+			var err error
+			cacheGroup, err = moveUserGroupAfterSubscriptionsEndTx(tx, order, userId, now, endedGroups)
+			return err
 		})
 		if err != nil {
 			return expiredCount, err
@@ -1495,6 +1593,10 @@ func PreConsumeUserSubscription(requestId string, userId int, modelName string, 
 	now := GetDBTimestamp()
 
 	returnValue := &SubscriptionPreConsumeResult{}
+	// The subscriptions with no end date that the reservation ended, and
+	// whether it was refused after ending them.
+	var spent []spentSubscriptionOutcome
+	refused := false
 
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		var existing SubscriptionPreConsumeRecord
@@ -1515,13 +1617,15 @@ func PreConsumeUserSubscription(requestId string, userId int, modelName string, 
 			returnValue.AmountTotal = sub.AmountTotal
 			returnValue.AmountUsedBefore = sub.AmountUsed
 			returnValue.AmountUsedAfter = sub.AmountUsed
+			returnValue.NoEndDate = sub.EndTime == 0
 			return nil
 		}
 
 		var subs []UserSubscription
 		if err := lockForUpdate(tx).
-			Where("user_id = ? AND status = ? AND end_time > ?", userId, "active", now).
-			Order("end_time asc, id asc").
+			Where("user_id = ? AND status = ? AND "+subscriptionNotEnded, userId, "active", now).
+			// Those with no end date come last, the oldest first.
+			Order("CASE WHEN end_time = 0 THEN 1 ELSE 0 END, end_time asc, id asc").
 			Find(&subs).Error; err != nil {
 			return errors.New("no active subscription")
 		}
@@ -1541,6 +1645,18 @@ func PreConsumeUserSubscription(requestId string, userId int, modelName string, 
 			if sub.AmountTotal > 0 {
 				remain := sub.AmountTotal - usedBefore
 				if remain < amount {
+					// A reservation that does not fit ends a subscription with no
+					// end date: what it still holds goes to the user's balance.
+					if sub.EndTime == 0 {
+						sub.AmountUsed = sub.AmountTotal
+						outcome, ended, err := endSpentSubscriptionTx(tx, &sub, remain, now)
+						if err != nil {
+							return err
+						}
+						if ended {
+							spent = append(spent, outcome)
+						}
+					}
 					continue
 				}
 			}
@@ -1562,6 +1678,7 @@ func PreConsumeUserSubscription(requestId string, userId int, modelName string, 
 					returnValue.AmountTotal = sub.AmountTotal
 					returnValue.AmountUsedBefore = sub.AmountUsed
 					returnValue.AmountUsedAfter = sub.AmountUsed
+					returnValue.NoEndDate = sub.EndTime == 0
 					return nil
 				}
 				return err
@@ -1575,12 +1692,29 @@ func PreConsumeUserSubscription(requestId string, userId int, modelName string, 
 			returnValue.AmountTotal = sub.AmountTotal
 			returnValue.AmountUsedBefore = usedBefore
 			returnValue.AmountUsedAfter = sub.AmountUsed
+			returnValue.NoEndDate = sub.EndTime == 0
 			return nil
 		}
-		return fmt.Errorf("subscription quota insufficient, need=%d", amount)
+		if len(spent) == 0 {
+			return fmt.Errorf("subscription quota insufficient, need=%d", amount)
+		}
+		// The endings are kept: the refusal follows the commit.
+		refused = true
+		return nil
 	})
 	if err != nil {
 		return nil, err
+	}
+	returned := false
+	for _, outcome := range spent {
+		outcome.publish()
+		returned = returned || outcome.returned > 0
+	}
+	if refused && returned {
+		return nil, fmt.Errorf("subscription quota insufficient, need=%d: %w", amount, ErrSubscriptionRemainderReturned)
+	}
+	if refused {
+		return nil, fmt.Errorf("subscription quota insufficient, need=%d", amount)
 	}
 	return returnValue, nil
 }
@@ -1590,7 +1724,8 @@ func RefundSubscriptionPreConsume(requestId string) error {
 	if strings.TrimSpace(requestId) == "" {
 		return errors.New("requestId is empty")
 	}
-	return DB.Transaction(func(tx *gorm.DB) error {
+	var outcome spentSubscriptionOutcome
+	err := DB.Transaction(func(tx *gorm.DB) error {
 		var record SubscriptionPreConsumeRecord
 		if err := lockForUpdate(tx).
 			Where("request_id = ?", requestId).First(&record).Error; err != nil {
@@ -1603,12 +1738,18 @@ func RefundSubscriptionPreConsume(requestId string) error {
 			record.Status = "refunded"
 			return tx.Save(&record).Error
 		}
-		if err := PostConsumeUserSubscriptionDelta(record.UserSubscriptionId, -record.PreConsumed); err != nil {
+		var err error
+		if outcome, err = postConsumeUserSubscriptionDeltaTx(tx, record.UserSubscriptionId, -record.PreConsumed); err != nil {
 			return err
 		}
 		record.Status = "refunded"
 		return tx.Save(&record).Error
 	})
+	if err != nil {
+		return err
+	}
+	outcome.publish()
+	return nil
 }
 
 // ResetDueSubscriptions resets subscriptions whose next_reset_time has passed.
@@ -1701,20 +1842,49 @@ func PostConsumeUserSubscriptionDelta(userSubscriptionId int, delta int64) error
 	if delta == 0 {
 		return nil
 	}
-	return DB.Transaction(func(tx *gorm.DB) error {
-		var sub UserSubscription
-		if err := lockForUpdate(tx).
-			Where("id = ?", userSubscriptionId).
-			First(&sub).Error; err != nil {
-			return err
-		}
-		newUsed := max(sub.AmountUsed+delta, 0)
-		if sub.AmountTotal > 0 && newUsed > sub.AmountTotal {
-			return fmt.Errorf("subscription used exceeds total, used=%d total=%d", newUsed, sub.AmountTotal)
-		}
-		sub.AmountUsed = newUsed
-		return tx.Save(&sub).Error
+	var outcome spentSubscriptionOutcome
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		var err error
+		outcome, err = postConsumeUserSubscriptionDeltaTx(tx, userSubscriptionId, delta)
+		return err
 	})
+	if err != nil {
+		return err
+	}
+	outcome.publish()
+	return nil
+}
+
+// postConsumeUserSubscriptionDeltaTx is PostConsumeUserSubscriptionDelta inside
+// the caller's transaction; the caller publishes the outcome after the commit.
+func postConsumeUserSubscriptionDeltaTx(tx *gorm.DB, userSubscriptionId int, delta int64) (outcome spentSubscriptionOutcome, err error) {
+	var sub UserSubscription
+	if err := lockForUpdate(tx).
+		Where("id = ?", userSubscriptionId).
+		First(&sub).Error; err != nil {
+		return outcome, err
+	}
+	if delta < 0 && sub.Status == SubscriptionStatusExhausted {
+		return returnSpentSubscriptionUnitsTx(tx, &sub, -delta)
+	}
+	newUsed := max(sub.AmountUsed+delta, 0)
+	if sub.AmountTotal > 0 && newUsed > sub.AmountTotal {
+		return outcome, fmt.Errorf("subscription used exceeds total, used=%d total=%d", newUsed, sub.AmountTotal)
+	}
+	sub.AmountUsed = newUsed
+	return outcome, tx.Save(&sub).Error
+}
+
+// returnSpentSubscriptionUnitsTx puts units that come back to a subscription
+// with no end date after it ended (a refund, a settlement below the
+// reservation) on the user's balance: the ended row stays as it is.
+func returnSpentSubscriptionUnitsTx(tx *gorm.DB, sub *UserSubscription, units int64) (outcome spentSubscriptionOutcome, err error) {
+	// No request reserved more than the subscription ever held.
+	outcome = spentSubscriptionOutcome{userId: sub.UserId, planId: sub.PlanId, returned: int(min(units, sub.AmountTotal))}
+	if outcome.returned <= 0 {
+		return spentSubscriptionOutcome{}, nil
+	}
+	return outcome, creditTopUpQuota(tx, sub.UserId, outcome.returned, nil)
 }
 
 // SettleUserSubscriptionDelta applies a post-request settlement delta and
@@ -1723,19 +1893,31 @@ func PostConsumeUserSubscriptionDelta(userSubscriptionId int, delta int64) error
 // a positive delta that exceeds the remaining allowance fills the subscription
 // to AmountTotal and logs the uncovered part so subsequent requests do not keep
 // passing small pre-consumes on an unexhausted plan.
+//
+// A subscription with no end date ends here once the settlement leaves no unit
+// on it, also when delta is 0 (the reservation was exact); on any other row a
+// delta of 0 changes nothing. Units that come back after that end go to the
+// user's balance and are not counted in applied.
 func SettleUserSubscriptionDelta(userSubscriptionId int, delta int64) (applied int64, err error) {
 	if userSubscriptionId <= 0 {
 		return 0, errors.New("invalid userSubscriptionId")
 	}
-	if delta == 0 {
-		return 0, nil
-	}
+	var outcome spentSubscriptionOutcome
 	err = DB.Transaction(func(tx *gorm.DB) error {
 		var sub UserSubscription
 		if err := lockForUpdate(tx).
 			Where("id = ?", userSubscriptionId).
 			First(&sub).Error; err != nil {
 			return err
+		}
+		if delta < 0 && sub.Status == SubscriptionStatusExhausted {
+			var err error
+			outcome, err = returnSpentSubscriptionUnitsTx(tx, &sub, -delta)
+			return err
+		}
+		endsWhenSpent := sub.Status == "active" && sub.EndTime == 0 && sub.AmountTotal > 0
+		if delta == 0 && !endsWhenSpent {
+			return nil
 		}
 		charge := delta
 		if charge > 0 {
@@ -1748,11 +1930,22 @@ func SettleUserSubscriptionDelta(userSubscriptionId int, delta int64) (applied i
 		newUsed := max(sub.AmountUsed+charge, 0)
 		applied = newUsed - sub.AmountUsed
 		sub.AmountUsed = newUsed
+		if endsWhenSpent && newUsed >= sub.AmountTotal {
+			var ended bool
+			var err error
+			if outcome, ended, err = endSpentSubscriptionTx(tx, &sub, 0, common.GetTimestamp()); err != nil || ended {
+				return err
+			}
+		}
+		if delta == 0 {
+			return nil
+		}
 		return tx.Save(&sub).Error
 	})
 	if err != nil {
 		return 0, err
 	}
+	outcome.publish()
 	if delta > 0 && applied < delta {
 		common.SysLog(common.LogText("subscription %d exhausted at settlement, %d quota of the final delta uncovered", userSubscriptionId, delta-applied))
 	}

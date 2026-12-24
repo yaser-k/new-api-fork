@@ -51,6 +51,14 @@ func (s *BillingSession) Settle(actualQuota int) error {
 	}
 	delta := actualQuota - s.preConsumedQuota
 	if delta == 0 {
+		// Nothing to adjust, but a subscription with no end date ends at the
+		// settlement that spends its last unit, and the reservation was exact.
+		if sub, ok := s.funding.(*SubscriptionFunding); ok && sub.endsWhenSpent {
+			if err := sub.Settle(0); err != nil {
+				common.SysLog(common.LogText("error ending a spent subscription at settlement (userId=%d, subscriptionId=%d): %s",
+					s.relayInfo.UserId, sub.subscriptionId, err.Error()))
+			}
+		}
 		s.settled = true
 		return nil
 	}
@@ -423,6 +431,9 @@ func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preCons
 		return session, nil
 	}
 
+	// Set when the subscription attempt was refused after it ended a subscription
+	// with no end date, whose remainder is in the balance since.
+	subscriptionRemainderReturned := false
 	trySubscription := func() (*BillingSession, *types.NewAPIError) {
 		subConsume := int64(preConsumedQuota)
 		if subConsume <= 0 {
@@ -441,6 +452,7 @@ func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preCons
 		// 必须传 subConsume 而非 preConsumedQuota，保证 SubscriptionFunding.amount、
 		// preConsume 参数和 FinalPreConsumedQuota 三者一致，避免订阅多扣费。
 		if apiErr := session.preConsume(c, int(subConsume)); apiErr != nil {
+			subscriptionRemainderReturned = session.funding.(*SubscriptionFunding).remainderReturned
 			return nil, apiErr
 		}
 		return session, nil
@@ -455,7 +467,13 @@ func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preCons
 		session, err := tryWallet()
 		if err != nil {
 			if err.GetErrorCode() == types.ErrorCodeInsufficientUserQuota {
-				return trySubscription()
+				session, subErr := trySubscription()
+				// The balance grew by what an ended subscription held: it is
+				// asked once more, as it comes first for this user.
+				if subErr != nil && subscriptionRemainderReturned {
+					return tryWallet()
+				}
+				return session, subErr
 			}
 			return nil, err
 		}
