@@ -16,15 +16,18 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useMemo } from 'react'
 
 import { handleServerError } from '@/lib/handle-server-error'
+import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { getTopupInfo } from '../api'
 import {
   generatePresetAmounts,
   mergePresetAmounts,
   getMinTopupAmount,
+  getTopupQuotaStep,
+  scaleTopupMinimums,
 } from '../lib'
 import type {
   TopupInfo,
@@ -166,9 +169,25 @@ function parseDiscountMap(data: unknown): Record<number, number> {
 }
 
 export function useTopupInfo() {
-  const [topupInfo, setTopupInfo] = useState<TopupInfo | null>(null)
-  const [presetAmounts, setPresetAmounts] = useState<PresetAmount[]>([])
+  const [answeredInfo, setAnsweredInfo] = useState<TopupInfo | null>(null)
   const [loading, setLoading] = useState(true)
+  const quotaStep = useSystemConfigStore((state) =>
+    getTopupQuotaStep(state.config.siteCurrency)
+  )
+  const topupInfo = useMemo(
+    () => (answeredInfo ? scaleTopupMinimums(answeredInfo, quotaStep) : null),
+    [answeredInfo, quotaStep]
+  )
+  const presetAmounts = useMemo<PresetAmount[]>(() => {
+    if (!topupInfo) return []
+    if (topupInfo.amount_options.length > 0) {
+      return mergePresetAmounts(
+        topupInfo.amount_options,
+        topupInfo.discount || {}
+      )
+    }
+    return generatePresetAmounts(getMinTopupAmount(topupInfo))
+  }, [topupInfo])
 
   const fetchTopupInfo = useCallback(async () => {
     try {
@@ -195,19 +214,7 @@ export function useTopupInfo() {
         ),
       }
 
-      setTopupInfo(processedData)
-
-      if (processedData.amount_options.length > 0) {
-        const customPresets = mergePresetAmounts(
-          processedData.amount_options,
-          processedData.discount || {}
-        )
-        setPresetAmounts(customPresets)
-      } else {
-        const minTopup = getMinTopupAmount(processedData)
-        const defaultPresets = generatePresetAmounts(minTopup)
-        setPresetAmounts(defaultPresets)
-      }
+      setAnsweredInfo(processedData)
     } catch (err) {
       handleServerError(err)
     } finally {

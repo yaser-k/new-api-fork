@@ -25,7 +25,7 @@ import {
   Outlet,
   RouterProvider,
 } from '@tanstack/react-router'
-import { act, render, screen } from '@testing-library/react'
+import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
@@ -284,21 +284,68 @@ describe('pricing page currency switch', () => {
     expect(await screen.findByText('$2')).toBeVisible()
   })
 
-  test.each([
-    { type: 'USD' as const, balance: '$1.5' },
-    { type: 'TOKENS' as const, balance: '750k' },
-  ])(
-    'on a $type site shows no switch and ignores the currency link',
-    async ({ type, balance }) => {
-      showSite(type)
+  test('on a USD site shows no switch and ignores the currency link', async () => {
+    showSite('USD')
 
-      await renderAt('/pricing?currency=USD')
+    await renderAt('/pricing?currency=USD')
 
-      expect(await screen.findByText('$2')).toBeVisible()
-      expect(
-        screen.queryByRole('group', { name: 'Currency' })
-      ).not.toBeInTheDocument()
-      expect(formatQuotaWithCurrency(750_000)).toBe(balance)
-    }
-  )
+    expect(await screen.findByText('$2')).toBeVisible()
+    expect(
+      screen.queryByRole('group', { name: 'Currency' })
+    ).not.toBeInTheDocument()
+    expect(formatQuotaWithCurrency(750_000)).toBe('$1.5')
+  })
+})
+
+// The model costs $2 per 1M input tokens; one US dollar is 500,000 quota.
+describe('pricing on a site that counts balance in quota', () => {
+  beforeEach(() => showSite('TOKENS'))
+
+  test('lists the quota 1K tokens use, with no currency switch and no top-up price view', async () => {
+    await renderAt('/pricing?currency=USD&rechargePrice=true')
+
+    expect(await screen.findByText('1,000 units')).toBeVisible()
+    expect(screen.queryByText('$2')).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('group', { name: 'Currency' })
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('group', { name: 'Price display mode' })
+    ).not.toBeInTheDocument()
+    expect(
+      within(screen.getByRole('group', { name: 'Token unit' })).getByRole(
+        'button',
+        { name: '/1K', pressed: true }
+      )
+    ).toBeVisible()
+    expect(formatQuotaWithCurrency(750_000)).toBe('750,000')
+  })
+
+  test('the per 1M tokens view can be chosen and left again', async () => {
+    await renderAt('/pricing')
+    await screen.findByText('1,000 units')
+
+    await userEvent.click(screen.getByRole('button', { name: '/1M' }))
+
+    expect(await screen.findByText('1,000,000 units')).toBeVisible()
+
+    await userEvent.click(screen.getByRole('button', { name: '/1K' }))
+
+    expect(await screen.findByText('1,000 units')).toBeVisible()
+  })
+
+  test('a link with tokenUnit=M opens the per 1M tokens view', async () => {
+    await renderAt('/pricing?tokenUnit=M')
+
+    expect(await screen.findByText('1,000,000 units')).toBeVisible()
+  })
+
+  test('the model details page lists the quota 1K tokens use', async () => {
+    await renderAt('/pricing/example-model')
+
+    expect((await screen.findAllByText('1,000 units')).length).toBeGreaterThan(
+      0
+    )
+    expect(screen.queryByText('$2')).not.toBeInTheDocument()
+  })
 })
