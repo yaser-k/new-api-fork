@@ -146,7 +146,8 @@ func (s *Stream) sendResponsesResults(c *gin.Context, results []relayconvert.Res
 
 func (s *Stream) sendResponsesEvent(c *gin.Context, event relayconvert.ChatToResponsesStreamEvent) *types.NewAPIError {
 	event.Payload.Type = event.Type
-	data, err := common.Marshal(event.Payload)
+	// The client sees its copy of the usage, not the server's own accounting.
+	data, err := common.Marshal(event.Payload.ForClient())
 	if err != nil {
 		return types.NewOpenAIError(err, types.ErrorCodeJsonMarshalFailed, http.StatusInternalServerError, types.ErrOptionWithSkipRetry())
 	}
