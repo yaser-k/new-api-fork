@@ -81,6 +81,8 @@ export type PricingModel = {
   supported_endpoint_types?: string[]
   key?: string
   group_ratio?: Record<string, number>
+  /** Groups the viewer may use; absent when the server does not send them. */
+  own_groups?: string[]
   /** Billing mode (e.g. "tiered_expr") used to flag dynamic pricing */
   billing_mode?: string
   /** Raw expression describing dynamic / tiered billing */
@@ -146,6 +148,8 @@ export type PricingData = {
   vendors: PricingVendor[]
   group_ratio: Record<string, number>
   usable_group: Record<string, { desc: string; ratio: number }>
+  /** The groups of usable_group the viewer may use; older servers omit it. */
+  own_groups?: string[]
   supported_endpoint: Record<string, string>
   auto_groups: string[]
   model_order?: ModelOrder
