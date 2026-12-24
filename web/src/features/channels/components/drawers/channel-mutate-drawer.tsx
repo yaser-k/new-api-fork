@@ -3396,14 +3396,14 @@ export function ChannelMutateDrawer({
                     rows={4}
                     dir='ltr'
                     className='font-mono text-xs'
-                    placeholder='{"markup": 1.1, "cap": false, "readers": [{"path": "cost.amount", "require": {"cost.currency": "USD"}}]}'
+                    placeholder='{"markup": 1.1, "markup_by_group": {"default": 1.2}, "cap": false, "readers": [{"path": "cost.amount", "require": {"cost.currency": "USD"}}]}'
                     {...field}
                     disabled={sensitiveLocked}
                   />
                 </FormControl>
                 <FormDescription>
                   {t(
-                    'Charge a request the cost its upstream reports in the answer, in US dollars, times the markup, in place of the table price. Each reader names the JSON path of the cost and may require other members to equal given values. With cap on, the charge never exceeds the table price. Leave empty to charge the table price.'
+                    'Charge a request the cost its upstream reports in the answer, in US dollars, times the markup, in place of the table price. markup_by_group gives a group a markup of its own; without markup, a group it does not name is charged the table price. Each reader names the JSON path of the cost and may require other members to equal given values. With cap on, the charge never exceeds the table price. Leave empty to charge the table price.'
                   )}
                 </FormDescription>
                 <FormMessage />
