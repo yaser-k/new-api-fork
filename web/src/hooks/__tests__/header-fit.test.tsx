@@ -27,6 +27,7 @@ const ROOMY: HeaderWidths = {
   brandBox: 200,
   brandContent: 80,
   gap: 8,
+  free: 0,
   groupBox: 700,
   groupContent: 700,
   groupSlack: 0,
@@ -55,11 +56,13 @@ describe('whether a top bar holds its links in a row', () => {
   })
 
   // Collapsed, the menu button (28) stands where the row (500) was, so the
-  // row would add 472.
+  // row would add 472. The brand's box holds the brand and no more, and the
+  // room is what the row leaves empty.
   test('a collapsed bar stays collapsed while the row needs more than the room', () => {
     const widths = {
       ...ROOMY,
-      brandBox: 551,
+      brandBox: 80,
+      free: 471,
       groupBox: 228,
       groupContent: 228,
       linksPlace: 28,
@@ -70,7 +73,8 @@ describe('whether a top bar holds its links in a row', () => {
   test('a collapsed bar opens once the room covers the row with a pixel to spare', () => {
     const widths = {
       ...ROOMY,
-      brandBox: 553,
+      brandBox: 80,
+      free: 473,
       groupBox: 228,
       groupContent: 228,
       linksPlace: 28,
@@ -82,13 +86,27 @@ describe('whether a top bar holds its links in a row', () => {
     const open = { ...ROOMY, brandBox: 80 }
     const collapsed = {
       ...ROOMY,
-      brandBox: 552,
+      brandBox: 80,
+      free: 472,
       groupBox: 228,
       groupContent: 228,
       linksPlace: 28,
     }
     expect(fitHeader(open, false).collapsed).toBe(false)
     expect(fitHeader(collapsed, true).collapsed).toBe(true)
+  })
+
+  test("room counts the same in the brand's box and beside it", () => {
+    const collapsed = {
+      ...ROOMY,
+      groupBox: 228,
+      groupContent: 228,
+      linksPlace: 28,
+    }
+    const inBox = { ...collapsed, brandBox: 553 }
+    const beside = { ...collapsed, brandBox: 80, free: 473 }
+    expect(fitHeader(inBox, true).collapsed).toBe(false)
+    expect(fitHeader(beside, true).collapsed).toBe(false)
   })
 
   test('the brand needs the width of what it holds, rounded up', () => {
@@ -172,9 +190,10 @@ const NARROW: Record<string, Box> = {
 }
 
 // 600 wide and collapsed: the menu button stands for the row, the search box
-// is whole again and the brand's box has the rest.
+// is whole again, the brand's box holds the name and no more, and the rest
+// of the row is empty.
 const NARROW_COLLAPSED: Record<string, Box> = {
-  brand: { left: 0, width: 364 },
+  brand: { left: 0, width: 80 },
   name: { left: 0, width: 80 },
   group: { left: 372, width: 228 },
   place: { left: 372, width: 28 },
@@ -244,7 +263,6 @@ describe('a top bar that reads its own widths', () => {
 
     resize({
       ...NARROW_COLLAPSED,
-      brand: { left: 0, width: 464 },
       group: { left: 472, width: 228 },
       place: { left: 472, width: 28 },
       search: { left: 508, width: 192 },

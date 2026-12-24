@@ -26,6 +26,8 @@ export type HeaderWidths = {
   brandContent: number
   /** The gap between the brand and the links and controls. */
   gap: number
+  /** The room the row leaves empty before the links and controls. */
+  free: number
   /** The box of the links and controls. */
   groupBox: number
   /** What that box holds, as it is drawn now. */
@@ -50,16 +52,18 @@ export type HeaderFit = {
 /**
  * Whether a top bar can hold its links in a row.
  *
- * The room is what the brand's box does not use and what the controls can
- * give up, less what sticks out and what the row would add to the place it
- * has now. A collapsed bar opens again only with a pixel to spare, so a width
- * on the edge does not flip it back and forth.
+ * The room is what the brand's box does not use, what the row leaves empty
+ * and what the controls can give up, less what sticks out and what the row
+ * of links would add to the place it has now. A collapsed bar opens again
+ * only with a pixel to spare, so a width on the edge does not flip it back
+ * and forth.
  */
 export function fitHeader(widths: HeaderWidths, collapsed: boolean): HeaderFit {
   const linksExtra = widths.links - widths.linksPlace
   const room =
     widths.brandBox -
     widths.brandContent +
+    widths.free +
     widths.groupBox -
     widths.groupContent +
     widths.groupSlack -
@@ -88,6 +92,17 @@ function contentWidth(box: Element): number {
   return end > start ? end - start : 0
 }
 
+/** The room left empty between `box` and the box before it, beyond `gap`. */
+function roomBefore(box: Element, gap: number): number {
+  const before = box.previousElementSibling
+  if (!before) return 0
+  const first = before.getBoundingClientRect()
+  const second = box.getBoundingClientRect()
+  const apart =
+    Math.max(first.left, second.left) - Math.min(first.right, second.right)
+  return Math.max(0, apart - gap)
+}
+
 /** What the children of `box` that may shrink still hold above their least width. */
 function shrinkRoom(box: Element): number {
   let room = 0
@@ -107,7 +122,11 @@ type PartRef = (element: HTMLElement | null) => void
 
 /** Ref callbacks for the parts of the bar that are measured. */
 export type HeaderPartRefs = {
-  /** The brand's box, the one part of the bar that takes the room left over. */
+  /**
+   * The brand's box. It takes the room left over while the links are in a
+   * row, and only what it holds while they are in the menu, so that what it
+   * holds is the same in both states.
+   */
   brandRef: PartRef
   /** The box of the links and controls. */
   groupRef: PartRef
@@ -146,11 +165,13 @@ export function useHeaderFit(): HeaderPartRefs & { fit: HeaderFit } {
         return
       }
       const linksWidth = links?.getBoundingClientRect().width ?? 0
+      const gap = Number.parseFloat(getComputedStyle(row).columnGap) || 0
       const next = fitHeader(
         {
           brandBox: brand.getBoundingClientRect().width,
           brandContent: contentWidth(brand),
-          gap: Number.parseFloat(getComputedStyle(row).columnGap) || 0,
+          gap,
+          free: roomBefore(group, gap),
           groupBox: group.getBoundingClientRect().width,
           groupContent: contentWidth(group),
           groupSlack: shrinkRoom(group),

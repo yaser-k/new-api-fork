@@ -288,7 +288,10 @@ export function PublicHeader(props: PublicHeaderProps) {
             {/* Logo */}
             <div
               ref={brandRef}
-              className='@container/system-brand flex min-w-0 flex-1 items-center gap-1 lg:min-w-[var(--header-brand)]'
+              className={cn(
+                '@container/system-brand flex min-w-0 flex-1 items-center gap-1 lg:min-w-[var(--header-brand)]',
+                fit.collapsed && 'lg:flex-none'
+              )}
             >
               <Link
                 to={homeUrl}

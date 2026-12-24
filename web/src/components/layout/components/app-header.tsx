@@ -28,6 +28,7 @@ import { useHeaderDirection } from '@/hooks/use-header-direction'
 import { useHeaderFit } from '@/hooks/use-header-fit'
 import { useNotifications } from '@/hooks/use-notifications'
 import { useTopNavLinks } from '@/hooks/use-top-nav-links'
+import { cn } from '@/lib/utils'
 
 import { defaultTopNavLinks } from '../config/top-nav.config'
 import type { TopNavLink } from '../types'
@@ -122,7 +123,10 @@ export function AppHeader({
       <div
         ref={brandRef}
         style={{ '--header-brand': `${fit.brandWidth}px` } as CSSProperties}
-        className='@container/system-brand flex min-w-0 flex-1 items-center gap-1 lg:min-w-[var(--header-brand)]'
+        className={cn(
+          '@container/system-brand flex min-w-0 flex-1 items-center gap-1 lg:min-w-[var(--header-brand)]',
+          fit.collapsed && 'lg:flex-none'
+        )}
       >
         <SystemBrand variant='inline' />
         <SystemUpdateAction presentation='version' />

@@ -180,6 +180,20 @@ describe('console bar', () => {
     expect(linkRow()).toHaveAttribute('inert')
   })
 
+  test('the brand box takes the room left over only while the links are in a row', async () => {
+    const view = await renderBar(appHeader)
+    const brand = await screen.findByRole('link', { name: 'Go to home' })
+    expect(brand.parentElement).toHaveClass('flex-1')
+    expect(brand.parentElement).not.toHaveClass('lg:flex-none')
+
+    view.unmount()
+    setFit({ collapsed: true })
+    await renderBar(appHeader)
+
+    const collapsed = await screen.findByRole('link', { name: 'Go to home' })
+    expect(collapsed.parentElement).toHaveClass('lg:flex-none')
+  })
+
   test('on a wide screen the brand is not squeezed and its box takes the measured least width', async () => {
     await renderBar(appHeader)
 
@@ -245,6 +259,17 @@ describe('public bar', () => {
         .closest('nav')
         ?.parentElement?.style.getPropertyValue('--header-brand')
     ).toBe('96px')
+  })
+
+  test('the brand box takes the room left over only while the links are in a row', async () => {
+    const view = await renderBar(publicHeader)
+    expect((await publicBrand()).parentElement).not.toHaveClass('lg:flex-none')
+
+    view.unmount()
+    setFit({ collapsed: true })
+    await renderBar(publicHeader)
+
+    expect((await publicBrand()).parentElement).toHaveClass('lg:flex-none')
   })
 
   test('between 1024 and 1279 px every link of the row carries the tighter side padding', async () => {
