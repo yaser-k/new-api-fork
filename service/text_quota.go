@@ -236,10 +236,11 @@ func composeTieredTextQuota(relayInfo *relaycommon.RelayInfo, summary textQuotaS
 // reported is charged as cost x markup x the quota of one US dollar, rounded
 // as a computed text quota and never below 1: no ratio, price, expression or
 // surcharge of the table enters it, so the summary's are cleared and the log
-// row shows none. With the cap on, a marked-up cost above the table charge
-// leaves the table charge. Without a usable cost the table charge stays. The
-// returned record is what the administrator's log row says; nil means that
-// the setting is off.
+// row shows none. The markup is that of the group the request was answered
+// in, the one its log row records. With the cap on, a marked-up cost above
+// the table charge leaves the table charge. Without a markup for the group,
+// or without a usable cost, the table charge stays. The returned record is
+// what the administrator's log row says; nil means that the setting is off.
 func settleUpstreamCost(relayInfo *relaycommon.RelayInfo, summary *textQuotaSummary) map[string]any {
 	if !relayInfo.HasChannelMeta() {
 		return nil
@@ -247,6 +248,10 @@ func settleUpstreamCost(relayInfo *relaycommon.RelayInfo, summary *textQuotaSumm
 	billing := relayInfo.ChannelOtherSettings.ChargesUpstreamCost()
 	if billing == nil {
 		return nil
+	}
+	markup, ok := billing.MarkupFor(relayInfo.UsingGroup)
+	if !ok {
+		return map[string]any{"reason": relaycommon.UpstreamCostGroupNotNamed}
 	}
 	reading := relayInfo.UpstreamCost
 	if reading == nil {
@@ -256,10 +261,10 @@ func settleUpstreamCost(relayInfo *relaycommon.RelayInfo, summary *textQuotaSumm
 		return map[string]any{"reason": reading.Reason}
 	}
 	quota, clamp := common.QuotaFromDecimalChecked(reading.Cost.
-		Mul(decimal.NewFromFloat(billing.Markup)).
+		Mul(decimal.NewFromFloat(markup)).
 		Mul(decimal.NewFromFloat(common.QuotaPerUnit)))
 	quota = max(quota, 1)
-	record := map[string]any{"cost_usd": reading.Cost.String(), "markup": billing.Markup, "capped": false}
+	record := map[string]any{"cost_usd": reading.Cost.String(), "markup": markup, "capped": false}
 	if billing.Cap && quota > summary.Quota {
 		record["capped"] = true
 		return record

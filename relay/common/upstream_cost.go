@@ -9,9 +9,11 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-// Why an answer gave no usable cost on a channel with upstream_cost_billing,
-// as the administrator's log row says it.
+// Why a request was charged the table charge on a channel with
+// upstream_cost_billing, as the administrator's log row says it: its group has
+// no markup, or its answer gave no usable cost.
 const (
+	UpstreamCostGroupNotNamed     = "group_not_named"
 	UpstreamCostNoReaderMatched   = "no_reader_matched"
 	UpstreamCostRequirementFailed = "requirement_failed"
 	UpstreamCostValueUnparsable   = "value_unparsable"

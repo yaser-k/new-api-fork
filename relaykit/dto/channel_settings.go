@@ -167,16 +167,21 @@ type ChannelOtherSettings struct {
 	// such answers are billed on the estimate.
 	InterruptedAnswer InterruptedAnswerPolicy `json:"interrupted_answer,omitempty"`
 	// UpstreamCostBilling charges a request the cost its upstream reports in
-	// the answer, times a markup, in place of the table charge. Unset, every
-	// request is charged the table charge.
+	// the answer, times the markup of its group, in place of the table charge.
+	// Unset, every request is charged the table charge.
 	UpstreamCostBilling *UpstreamCostBilling `json:"upstream_cost_billing,omitempty"`
 }
 
 // UpstreamCostBilling is the upstream_cost_billing channel setting, for an
 // upstream that reports with every answer what that request cost.
 type UpstreamCostBilling struct {
-	// Markup multiplies the reported cost: a finite number above 0.
-	Markup float64 `json:"markup"`
+	// Markup multiplies the reported cost for a group MarkupByGroup does not
+	// name: a finite number above 0. It may be left out when MarkupByGroup
+	// names a group; a group with no markup is charged the table charge.
+	Markup float64 `json:"markup,omitempty"`
+	// MarkupByGroup gives the groups it names a markup of their own, each a
+	// finite number above 0. A name is compared as it is written.
+	MarkupByGroup map[string]float64 `json:"markup_by_group,omitempty"`
 	// Readers say where an answer carries its cost. They are tried in order
 	// on a buffered answer and on every data line of a stream.
 	Readers []UpstreamCostReader `json:"readers"`
@@ -220,12 +225,16 @@ func parseUpstreamCostBilling(data []byte) (UpstreamCostBilling, error) {
 		return billing, fmt.Errorf("upstream_cost_billing must be an object")
 	}
 	var markup *float64
+	var markupByGroup map[string]*float64
 	var readers []map[string]json.RawMessage
+	_, hasMarkup := members["markup"]
 	for member, value := range members {
 		var err error
 		switch member {
 		case "markup":
 			err = kitutil.Unmarshal(value, &markup)
+		case "markup_by_group":
+			err = kitutil.Unmarshal(value, &markupByGroup)
 		case "readers":
 			err = kitutil.Unmarshal(value, &readers)
 		case "cap":
@@ -237,10 +246,24 @@ func parseUpstreamCostBilling(data []byte) (UpstreamCostBilling, error) {
 			return billing, fmt.Errorf("invalid upstream_cost_billing.%s: %w", member, err)
 		}
 	}
-	if markup == nil || *markup <= 0 || math.IsInf(*markup, 0) {
-		return billing, fmt.Errorf("upstream_cost_billing.markup must be a finite number above 0")
+	for group, groupMarkup := range markupByGroup {
+		if group == "" || strings.TrimSpace(group) != group {
+			return billing, fmt.Errorf("upstream_cost_billing.markup_by_group has an empty group name or one with a space around it")
+		}
+		if groupMarkup == nil || *groupMarkup <= 0 || math.IsInf(*groupMarkup, 0) {
+			return billing, fmt.Errorf("upstream_cost_billing.markup_by_group.%s must be a finite number above 0", group)
+		}
+		if billing.MarkupByGroup == nil {
+			billing.MarkupByGroup = make(map[string]float64, len(markupByGroup))
+		}
+		billing.MarkupByGroup[group] = *groupMarkup
 	}
-	billing.Markup = *markup
+	if hasMarkup || len(billing.MarkupByGroup) == 0 {
+		if markup == nil || *markup <= 0 || math.IsInf(*markup, 0) {
+			return billing, fmt.Errorf("upstream_cost_billing.markup must be a finite number above 0")
+		}
+		billing.Markup = *markup
+	}
 	if len(readers) == 0 {
 		return billing, fmt.Errorf("upstream_cost_billing.readers must list at least one reader")
 	}
@@ -295,11 +318,25 @@ func (s *ChannelOtherSettings) ChargesUpstreamCost() *UpstreamCostBilling {
 		return nil
 	}
 	billing := s.UpstreamCostBilling
-	if billing.malformed != nil || len(billing.Readers) == 0 ||
-		billing.Markup <= 0 || math.IsNaN(billing.Markup) || math.IsInf(billing.Markup, 0) {
+	if billing.malformed != nil || len(billing.Readers) == 0 {
+		return nil
+	}
+	if len(billing.MarkupByGroup) == 0 &&
+		(billing.Markup <= 0 || math.IsNaN(billing.Markup) || math.IsInf(billing.Markup, 0)) {
 		return nil
 	}
 	return billing
+}
+
+// MarkupFor returns the markup of a request answered in the given group: the
+// group's own in MarkupByGroup, else Markup. False means that the setting has
+// none for the group, which is then charged the table charge.
+func (b *UpstreamCostBilling) MarkupFor(group string) (float64, bool) {
+	markup, named := b.MarkupByGroup[group]
+	if !named {
+		markup = b.Markup
+	}
+	return markup, markup > 0 && !math.IsInf(markup, 0)
 }
 
 // InterruptedAnswerError is the interrupted_answer value that turns the
