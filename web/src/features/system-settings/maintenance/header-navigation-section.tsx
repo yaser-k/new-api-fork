@@ -33,7 +33,7 @@ import {
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
-import { getContactLinkKind } from '@/lib/nav-modules'
+import { getNavLinkKind } from '@/lib/nav-modules'
 
 import {
   SettingsControlChildren,
@@ -68,7 +68,7 @@ const headerNavSchema = z.object({
 // item needs one.
 const headerNavFormSchema = headerNavSchema.superRefine((values, ctx) => {
   const link = values.contactLink.trim()
-  if (link && !getContactLinkKind(link)) {
+  if (link && !getNavLinkKind(link)) {
     ctx.addIssue({
       code: 'custom',
       path: ['contactLink'],

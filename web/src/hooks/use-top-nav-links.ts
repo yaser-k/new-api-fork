@@ -21,7 +21,7 @@ import { useTranslation } from 'react-i18next'
 
 import { useStatus } from '@/hooks/use-status'
 import {
-  getContactLinkKind,
+  getNavLinkKind,
   parseHeaderNavModulesFromStatus,
 } from '@/lib/nav-modules'
 import { useAuthStore } from '@/stores/auth-store'
@@ -110,7 +110,7 @@ export function useTopNavLinks(): TopNavLink[] {
   const contact = modules?.contact
   if (contact?.enabled) {
     const href = contact.link.trim()
-    const kind = getContactLinkKind(href)
+    const kind = getNavLinkKind(href)
     if (kind === 'path') {
       links.push({ title: t('Contact'), href, reloadDocument: true })
     } else if (kind === 'url') {
