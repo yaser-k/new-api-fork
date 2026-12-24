@@ -232,6 +232,21 @@ it('keeps remaining and used amounts at opposite inline edges in right-to-left l
   expect(quotaGridCell(trigger, '120')).not.toHaveClass('text-right')
 })
 
+it('names the quota column and its detail in units on a site that counts balance in quota', async () => {
+  useSystemConfigStore.getState().setConfig({
+    currency: { ...DEFAULT_CURRENCY_CONFIG, quotaDisplayType: 'TOKENS' },
+  })
+  renderQuota()
+
+  expect(
+    screen.getByRole('columnheader', { name: 'Quota (units)' })
+  ).toBeInTheDocument()
+  await userEvent.click(screen.getByRole('button'))
+  expect(
+    await screen.findByRole('dialog', { name: 'Quota (units)' })
+  ).toBeInTheDocument()
+})
+
 it('isolates a negative token amount left to right so its minus sign stays in front in right-to-left layouts', async () => {
   useSystemConfigStore.getState().setConfig({
     currency: { ...DEFAULT_CURRENCY_CONFIG, quotaDisplayType: 'TOKENS' },
