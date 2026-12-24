@@ -278,3 +278,100 @@ func TestServerLogLanguage(t *testing.T) {
 	common.SetLogLanguage("fa")
 	assert.Equal(t, "channel #7 has 2 unfinished tasks", common.LogText(line, 7, 2))
 }
+
+// An operator replaces the text of a shipped message in one language. The
+// replacement is written like the shipped text, with the same fields; other
+// languages and other messages keep their shipped text, and an empty value
+// brings every shipped text back.
+func TestTextOverridesReplaceShippedMessages(t *testing.T) {
+	require.NoError(t, Init())
+	t.Cleanup(func() { LoadTextOverridesFromJSONString("") })
+	data := map[string]any{"Prompt": "Low", "Quota": "12"}
+	shippedEn := Translate(LangEn, MsgNotifyQuotaLowBark, data)
+	shippedFa := Translate(LangFa, MsgNotifyQuotaLowBark, data)
+	shippedTitle := Translate(LangEn, MsgNotifyQuotaLowTitle)
+
+	value := `{"en": {"notify.quota_low_bark": "{{.Prompt}}: {{.Quota}} left. Buy more soon", "auth.user_banned": "Account closed"}}`
+	require.NoError(t, ValidateTextOverridesJSON(value))
+	LoadTextOverridesFromJSONString(value)
+
+	assert.Equal(t, "Low: 12 left. Buy more soon", Translate(LangEn, MsgNotifyQuotaLowBark, data))
+	assert.Equal(t, "Account closed", Translate(LangEn, MsgAuthUserBanned))
+	assert.Equal(t, shippedFa, Translate(LangFa, MsgNotifyQuotaLowBark, data))
+	assert.Equal(t, shippedTitle, Translate(LangEn, MsgNotifyQuotaLowTitle))
+	// A reader who stated a regional form of the language gets the same text.
+	assert.Equal(t, "Account closed", Translate("en-GB", MsgAuthUserBanned))
+	// A caller that gives no value for a field of the replacement gets the
+	// shipped text, never a half-written one.
+	assert.NotContains(t, Translate(LangEn, MsgNotifyQuotaLowBark), "Buy more soon")
+
+	LoadTextOverridesFromJSONString("{}")
+	assert.Equal(t, shippedEn, Translate(LangEn, MsgNotifyQuotaLowBark, data))
+	assert.NotEqual(t, "Account closed", Translate(LangEn, MsgAuthUserBanned))
+}
+
+func TestTextOverridesAreCheckedBeforeSaving(t *testing.T) {
+	require.NoError(t, Init())
+	entries := func(count int, text string) string {
+		texts := make(map[string]string, count)
+		for i := range count {
+			texts["key "+strconv.Itoa(i)] = text
+		}
+		value, err := common.Marshal(map[string]map[string]string{LangEn: texts})
+		require.NoError(t, err)
+		return string(value)
+	}
+	longest := strings.Repeat("é", 2000)
+	one := func(lang, key, text string) string {
+		value, err := common.Marshal(map[string]map[string]string{lang: {key: text}})
+		require.NoError(t, err)
+		return string(value)
+	}
+
+	for _, tc := range []struct {
+		name    string
+		value   string
+		wantErr string
+	}{
+		{name: "an empty value clears the setting", value: ""},
+		{name: "an empty object clears the setting", value: "{}"},
+		{name: "a text with the fields of the shipped message", value: one(LangFa, MsgNotifyQuotaLowEmail, "{{.Prompt}} {{.Quota}} <a href='{{.Link}}'>{{.Link}}</a>")},
+		{name: "a text that leaves a field out", value: one(LangZhCN, MsgNotifyQuotaLowEmail, "{{.Prompt}}")},
+		{name: "a text of 2000 characters", value: one(LangEn, MsgAuthUserBanned, longest)},
+		{name: "a text of 2001 characters", value: one(LangEn, MsgAuthUserBanned, longest+"é"), wantErr: "2000"},
+		{name: "a language the server does not write", value: one("fr", MsgAuthUserBanned, "Compte fermé"), wantErr: `"fr"`},
+		{name: "a message the server does not ship", value: one(LangEn, "auth.user_baned", "Account closed"), wantErr: `"auth.user_baned"`},
+		{name: "a field the shipped message does not have", value: one(LangEn, MsgNotifyQuotaLowBark, "{{.Prompt}} {{.Qouta}}"), wantErr: `"notify.quota_low_bark"`},
+		{name: "a text that is not a valid template", value: one(LangEn, MsgNotifyQuotaLowBark, "{{.Prompt"), wantErr: `"notify.quota_low_bark"`},
+		{name: "an empty text", value: one(LangEn, MsgAuthUserBanned, " "), wantErr: `"auth.user_banned"`},
+		{name: "more texts than one language may replace", value: entries(201, "text"), wantErr: "200"},
+		{name: "a value that is not an object of objects", value: `{"en":"text"}`, wantErr: "JSON object"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidateTextOverridesJSON(tc.value)
+			if tc.wantErr == "" {
+				assert.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.wantErr)
+		})
+	}
+}
+
+// A stored value is loaded as it is found. An entry that would not pass the
+// check (written straight into the database, or shipped fields that changed in
+// a later version) is left out, and the others still apply.
+func TestTextOverridesLoadSkipsEntriesThatDoNotRender(t *testing.T) {
+	require.NoError(t, Init())
+	t.Cleanup(func() { LoadTextOverridesFromJSONString("") })
+
+	LoadTextOverridesFromJSONString(`{"en": {"auth.user_banned": "Account closed", "notify.quota_low_bark": "{{.Nothing}}", "no.such.message": "x"}, "fr": {"auth.user_banned": "Compte fermé"}}`)
+
+	assert.Equal(t, "Account closed", Translate(LangEn, MsgAuthUserBanned))
+	assert.Contains(t, Translate(LangEn, MsgNotifyQuotaLowBark, map[string]any{"Prompt": "Low", "Quota": "12"}), "Low")
+	assert.Equal(t, "no.such.message", Translate(LangEn, "no.such.message"))
+
+	LoadTextOverridesFromJSONString(`not json`)
+	assert.NotEqual(t, "Account closed", Translate(LangEn, MsgAuthUserBanned))
+}
