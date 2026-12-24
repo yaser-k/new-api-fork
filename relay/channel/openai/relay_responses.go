@@ -35,13 +35,14 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
 	}
 
+	info.ObserveUpstreamCost(string(responseBody))
 	info.ObserveResponseModel(responsesResponse.Model)
 	responseBody = rewriteSGLangResponsesCreatedAt(info, responseBody, "created_at", responsesResponse.CreatedAt)
 
 	// The client's copy loses the tool call text tail of a message that a
-	// function call follows, and the channel's response_drop_fields; usage
-	// and vendor tool counts read the upstream's body. A text that cannot be
-	// rewritten leaves the body as it came.
+	// function call follows, and the channel's response_drop_fields; usage,
+	// the upstream's cost and vendor tool counts read the upstream's body. A
+	// text that cannot be rewritten leaves the body as it came.
 	clientBody := responseBody
 	if tails := responsesToolCallTextTails(info); len(tails) > 0 {
 		edited, rewritten := responseBody, true
@@ -109,8 +110,8 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	var channelFailure *types.NewAPIError
 	tailFilter := newResponsesToolCallTailFilter(responsesToolCallTextTails(info))
 	// send writes one event to the client without the channel's
-	// response_drop_fields. Usage, the outcome and the tail filter have read
-	// the event as the upstream wrote it.
+	// response_drop_fields. Usage, the upstream's cost, the outcome and the
+	// tail filter have read the event as the upstream wrote it.
 	send := func(eventType string, data string) error {
 		return helper.ResponseChunkData(c, dto.ResponsesStreamResponse{Type: eventType}, info.DropResponseFields(data))
 	}
@@ -124,6 +125,9 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			sr.Error(err)
 			return
 		}
+		// An event one of the channel's cost readers matched is an event of
+		// the format, and is sent like any other.
+		info.ObserveUpstreamCost(data)
 		if streamResponse.Response != nil {
 			data = string(rewriteSGLangResponsesCreatedAt(info, []byte(data), "response.created_at", streamResponse.Response.CreatedAt))
 		}
