@@ -48,6 +48,8 @@ func InitOptionMap() {
 	common.OptionMap["WeChatAuthEnabled"] = strconv.FormatBool(common.WeChatAuthEnabled)
 	common.OptionMap["TurnstileCheckEnabled"] = strconv.FormatBool(common.TurnstileCheckEnabled)
 	common.OptionMap["RegisterEnabled"] = strconv.FormatBool(common.RegisterEnabled)
+	common.OptionMap["InvitationRegisterEnabled"] = strconv.FormatBool(common.InvitationRegisterEnabled)
+	common.OptionMap["InvitationValidHours"] = strconv.Itoa(common.InvitationValidHours)
 	common.OptionMap["AutomaticDisableChannelEnabled"] = strconv.FormatBool(common.AutomaticDisableChannelEnabled)
 	common.OptionMap["AutomaticEnableChannelEnabled"] = strconv.FormatBool(common.AutomaticEnableChannelEnabled)
 	common.OptionMap["LogConsumeEnabled"] = strconv.FormatBool(common.LogConsumeEnabled)
@@ -60,11 +62,25 @@ func InitOptionMap() {
 	common.OptionMap[setting.TaskPluginMarketplaceSourcesKey] = setting.TaskPluginMarketplaceSources2JsonString()
 	common.OptionMap[setting.TaskPluginDisabledFactoryKeysKey] = "[]"
 	jsplugin.DefaultRegistry.SetDisabledFactoryKeys(nil)
+	common.OptionMap[setting.TaskPluginModelsKey] = "{}"
+	jsplugin.DefaultRegistry.SetAddedModels(nil)
 	common.OptionMap["DataExportEnabled"] = strconv.FormatBool(common.DataExportEnabled)
 	common.OptionMap["ChannelDisableThreshold"] = strconv.FormatFloat(common.ChannelDisableThreshold, 'f', -1, 64)
 	common.OptionMap["EmailDomainRestrictionEnabled"] = strconv.FormatBool(common.EmailDomainRestrictionEnabled)
 	common.OptionMap["EmailAliasRestrictionEnabled"] = strconv.FormatBool(common.EmailAliasRestrictionEnabled)
 	common.OptionMap["EmailDomainWhitelist"] = strings.Join(common.EmailDomainWhitelist, ",")
+	common.OptionMap["RegisterPhoneRequiredEnabled"] = strconv.FormatBool(common.RegisterPhoneRequiredEnabled)
+	common.OptionMap["PhoneCountryCode"] = common.PhoneCountryCode
+	common.OptionMap["PhoneTrunkPrefix"] = common.PhoneTrunkPrefix
+	common.OptionMap["PhoneNationalNumberPattern"] = common.PhoneNationalNumberPattern
+	common.OptionMap["RegisterPhoneHint"] = common.RegisterPhoneHint
+	common.OptionMap["RegisterPhonePlaceholder"] = common.RegisterPhonePlaceholder
+	common.OptionMap["PhoneVerificationEnabled"] = strconv.FormatBool(common.PhoneVerificationEnabled)
+	common.OptionMap["PhoneVerificationSendURL"] = common.PhoneVerificationSendURL
+	common.OptionMap["PhoneVerificationSendSecret"] = ""
+	for key, value := range phoneVerificationIntOptions() {
+		common.OptionMap[key] = strconv.Itoa(*value)
+	}
 	common.OptionMap["SMTPServer"] = ""
 	common.OptionMap["EmailProvider"] = "smtp"
 	common.OptionMap["ResendApiKey"] = ""
@@ -77,6 +93,7 @@ func InitOptionMap() {
 	common.OptionMap["SMTPStartTLSEnabled"] = strconv.FormatBool(common.SMTPStartTLSEnabled)
 	common.OptionMap["SMTPInsecureSkipVerify"] = strconv.FormatBool(common.SMTPInsecureSkipVerify)
 	common.OptionMap["SMTPForceAuthLogin"] = strconv.FormatBool(common.SMTPForceAuthLogin)
+	common.OptionMap[common.EmailFrameOption] = ""
 	common.OptionMap["Notice"] = ""
 	common.OptionMap["About"] = ""
 	common.OptionMap["HomePageContent"] = ""
@@ -165,6 +182,7 @@ func InitOptionMap() {
 	common.OptionMap["AudioRatio"] = ratio_setting.AudioRatio2JSONString()
 	common.OptionMap["AudioCompletionRatio"] = ratio_setting.AudioCompletionRatio2JSONString()
 	common.OptionMap["TopUpLink"] = common.TopUpLink
+	common.OptionMap["TopUpDisabledMessage"] = common.TopUpDisabledMessage
 	//common.OptionMap["ChatLink"] = common.ChatLink
 	//common.OptionMap["ChatLink2"] = common.ChatLink2
 	common.OptionMap["QuotaPerUnit"] = strconv.FormatFloat(common.QuotaPerUnit, 'f', -1, 64)
@@ -181,6 +199,7 @@ func InitOptionMap() {
 	common.OptionMap["SelfUseModeEnabled"] = strconv.FormatBool(operation_setting.SelfUseModeEnabled)
 	common.OptionMap["ModelRequestRateLimitEnabled"] = strconv.FormatBool(setting.ModelRequestRateLimitEnabled)
 	common.OptionMap["AutomaticDisableKeywords"] = operation_setting.AutomaticDisableKeywordsToString()
+	common.OptionMap["AutomaticRetryKeywords"] = operation_setting.AutomaticRetryKeywordsToString()
 	common.OptionMap["AutomaticDisableStatusCodes"] = operation_setting.AutomaticDisableStatusCodesToString()
 	common.OptionMap["AutomaticRetryStatusCodes"] = operation_setting.AutomaticRetryStatusCodesToString()
 	common.OptionMap["ExposeRatioEnabled"] = strconv.FormatBool(ratio_setting.IsExposeRatioEnabled())
@@ -267,11 +286,21 @@ func validateOptionValue(key string, value string) error {
 			return common.ValidateResendConfiguration(settings["ResendApiKey"], settings["ResendFrom"])
 		}
 	}
+	if key == common.EmailFrameOption {
+		_, err := common.ParseEmailFrames(value)
+		return err
+	}
 	if key == "ResendKeyConfigured" {
 		return common.NewMessage("Resend key configuration status is read-only")
 	}
 	if key == operation_setting.ToolPriceOptionKey {
 		return operation_setting.ValidateToolPricesJSON(value)
+	}
+	if key == operation_setting.ModelRetirementOptionKey {
+		return operation_setting.ValidateModelRetirementsJSON(value)
+	}
+	if key == operation_setting.PricingGroupLabelsOptionKey {
+		return operation_setting.ValidatePricingGroupLabelsJSON(value)
 	}
 	if key == operation_setting.ChannelTestConcurrencyOptionKey {
 		return operation_setting.ValidateChannelTestConcurrency(value)
@@ -437,10 +466,16 @@ func updateOptionMap(key string, value string) (err error) {
 			common.TurnstileCheckEnabled = boolValue
 		case "RegisterEnabled":
 			common.RegisterEnabled = boolValue
+		case "InvitationRegisterEnabled":
+			common.InvitationRegisterEnabled = boolValue
 		case "EmailDomainRestrictionEnabled":
 			common.EmailDomainRestrictionEnabled = boolValue
 		case "EmailAliasRestrictionEnabled":
 			common.EmailAliasRestrictionEnabled = boolValue
+		case "RegisterPhoneRequiredEnabled":
+			common.RegisterPhoneRequiredEnabled = boolValue
+		case "PhoneVerificationEnabled":
+			common.PhoneVerificationEnabled = boolValue
 		case "AutomaticDisableChannelEnabled":
 			common.AutomaticDisableChannelEnabled = boolValue
 		case "AutomaticEnableChannelEnabled":
@@ -507,9 +542,38 @@ func updateOptionMap(key string, value string) (err error) {
 	if key == setting.TaskPluginDisabledFactoryKeysKey {
 		jsplugin.DefaultRegistry.SetDisabledFactoryKeys(setting.ParseTaskPluginDisabledFactoryKeys(value))
 	}
+	if key == setting.TaskPluginModelsKey {
+		// The option API refuses a value that does not parse; a stored one
+		// that no longer does adds no model.
+		models, parseErr := setting.ParseTaskPluginModels(value)
+		if parseErr != nil {
+			models = nil
+		}
+		jsplugin.DefaultRegistry.SetAddedModels(models)
+	}
 	switch key {
 	case "EmailDomainWhitelist":
 		common.EmailDomainWhitelist = strings.Split(value, ",")
+	case "PhoneCountryCode":
+		common.PhoneCountryCode = value
+	case "PhoneTrunkPrefix":
+		common.PhoneTrunkPrefix = value
+	case "PhoneNationalNumberPattern":
+		common.PhoneNationalNumberPattern = value
+	case "RegisterPhoneHint":
+		common.RegisterPhoneHint = value
+	case "RegisterPhonePlaceholder":
+		common.RegisterPhonePlaceholder = value
+	case "PhoneVerificationSendURL":
+		common.PhoneVerificationSendURL = value
+	case "PhoneVerificationSendSecret":
+		common.PhoneVerificationSendSecret = value
+	case "PhoneVerificationCodeLength", "PhoneVerificationCodeValidMinutes", "PhoneVerificationMaxAttempts",
+		"PhoneVerificationResendSeconds", "PhoneVerificationNumberDailyLimit", "PhoneVerificationAddressHourlyLimit",
+		"PhoneVerificationDailyLimit":
+		if intValue, parseErr := strconv.Atoi(value); parseErr == nil {
+			*phoneVerificationIntOptions()[key] = intValue
+		}
 	case "SMTPServer":
 		common.SMTPServer = value
 	case "SMTPPort":
@@ -645,6 +709,8 @@ func updateOptionMap(key string, value string) (err error) {
 		common.TurnstileSiteKey = value
 	case "TurnstileSecretKey":
 		common.TurnstileSecretKey = value
+	case "InvitationValidHours":
+		common.InvitationValidHours, _ = strconv.Atoi(value)
 	case "QuotaForNewUser":
 		common.QuotaForNewUser, _ = strconv.Atoi(value)
 	case "QuotaForInviter":
@@ -693,6 +759,8 @@ func updateOptionMap(key string, value string) (err error) {
 		err = ratio_setting.UpdateAudioCompletionRatioByJSONString(value)
 	case "TopUpLink":
 		common.TopUpLink = value
+	case "TopUpDisabledMessage":
+		common.TopUpDisabledMessage = value
 	//case "ChatLink":
 	//	common.ChatLink = value
 	//case "ChatLink2":
@@ -703,6 +771,8 @@ func updateOptionMap(key string, value string) (err error) {
 		common.QuotaPerUnit, _ = strconv.ParseFloat(value, 64)
 	case "AutomaticDisableKeywords":
 		operation_setting.AutomaticDisableKeywordsFromString(value)
+	case "AutomaticRetryKeywords":
+		operation_setting.AutomaticRetryKeywordsFromString(value)
 	case "AutomaticDisableStatusCodes":
 		err = operation_setting.AutomaticDisableStatusCodesFromString(value)
 	case "AutomaticRetryStatusCodes":
@@ -721,6 +791,10 @@ func updateOptionMap(key string, value string) (err error) {
 func handleConfigUpdate(key, value string) bool {
 	if key == operation_setting.ToolPriceOptionKey {
 		operation_setting.LoadToolPricesFromJSONString(value)
+		return true
+	}
+	if key == operation_setting.ModelRetirementOptionKey {
+		operation_setting.LoadModelRetirementsFromJSONString(value)
 		return true
 	}
 

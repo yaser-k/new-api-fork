@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html"
 	"net/http"
 	"net/url"
 	"strings"
@@ -53,6 +54,7 @@ func GetStatus(c *gin.Context) {
 		"version":                     common.Version,
 		"start_time":                  common.StartTime,
 		"email_verification":          common.EmailVerificationEnabled,
+		"register_phone_required":     common.RegisterPhoneRequiredEnabled,
 		"github_oauth":                common.GitHubOAuthEnabled,
 		"github_client_id":            common.GitHubClientId,
 		"discord_oauth":               system_setting.GetDiscordSettings().Enabled,
@@ -79,6 +81,16 @@ func GetStatus(c *gin.Context) {
 		"quota_display_type":            operation_setting.GetQuotaDisplayType(),
 		"custom_currency_symbol":        operation_setting.GetGeneralSetting().CustomCurrencySymbol,
 		"custom_currency_exchange_rate": operation_setting.GetGeneralSetting().CustomCurrencyExchangeRate,
+		"interface_languages":           operation_setting.GetInterfaceSetting().Languages,
+		"default_interface_language":    operation_setting.GetInterfaceSetting().DefaultLanguage,
+		"custom_currency_symbols":       operation_setting.GetInterfaceSetting().CurrencySymbols,
+		"keep_header_ltr":               operation_setting.GetInterfaceSetting().KeepHeaderLTR,
+		"interface_text_overrides":      operation_setting.GetInterfaceSetting().TextOverrides,
+		"payment_currency_names":        operation_setting.GetInterfaceSetting().PaymentCurrencyNames,
+		"plan_price_by_topup_price":     operation_setting.GetInterfaceSetting().PlanPriceByTopupPrice,
+		"payment_tax_percent":           operation_setting.GetInterfaceSetting().PaymentTaxPercent,
+		"buyer_name_required":           operation_setting.GetPaymentSetting().BuyerNameRequired,
+		"purchase_help_link":            operation_setting.GetInterfaceSetting().PurchaseHelpLink,
 		"enable_batch_update":           common.BatchUpdateEnabled,
 		"enable_drawing":                common.DrawingEnabled,
 		"enable_task":                   common.TaskEnabled,
@@ -90,6 +102,7 @@ func GetStatus(c *gin.Context) {
 		"demo_site_enabled":             operation_setting.DemoSiteEnabled,
 		"self_use_mode_enabled":         operation_setting.SelfUseModeEnabled,
 		"register_enabled":              common.RegisterEnabled,
+		"invitation_register_enabled":   common.InvitationRegisterEnabled,
 		"password_login_enabled":        common.PasswordLoginEnabled,
 		"password_register_enabled":     common.PasswordRegisterEnabled,
 		"default_use_auto_group":        setting.DefaultUseAutoGroup,
@@ -132,6 +145,20 @@ func GetStatus(c *gin.Context) {
 	}
 
 	// 根据启用状态注入可选内容
+	if common.RegisterPhoneHint != "" {
+		data["register_phone_hint"] = common.RegisterPhoneHint
+	}
+	if common.RegisterPhonePlaceholder != "" {
+		data["register_phone_placeholder"] = common.RegisterPhonePlaceholder
+	}
+	// With the switch off the answer is as before. The send address and the
+	// secret never appear here.
+	if common.PhoneVerificationEnabled {
+		data["phone_verification"] = true
+		data["register_phone_verification"] = common.RegisterPhoneRequiredEnabled
+		data["phone_code_length"] = common.PhoneVerificationCodeLength
+		data["phone_code_resend_seconds"] = common.PhoneVerificationResendSeconds
+	}
 	if cs.ApiInfoEnabled {
 		data["api_info"] = console_setting.GetApiInfo()
 	}
@@ -235,6 +262,9 @@ func WaitForAccountEmails(ctx context.Context) error {
 // Keep both the account lookup and provider latency out of the HTTP response.
 // Never pass a pooled Gin context or the original request to the worker.
 func dispatchAccountEmail(c *gin.Context, email string, deliver func(email, lang, requestID string)) {
+	// The mail is written in the interface language the page sends, before
+	// the browser's; a reset mail still prefers the account's saved language.
+	i18n.StatePageLang(c, c.Query("language"))
 	lang, requestID := i18n.StatedLang(c), c.GetString(common.RequestIdKey)
 	if !accountEmailSlots.TryAcquire(1) {
 		common.ApiErrorStatus(c, http.StatusServiceUnavailable, common.NewMessage("Please try again later."))
@@ -284,19 +314,98 @@ func deliverRegistrationEmail(email, lang, requestID string) {
 		return
 	}
 	common.OptionMapRWMutex.RLock()
-	systemName := map[string]any{"SystemName": common.SystemName}
+	systemName, serverAddress := common.SystemName, system_setting.ServerAddress
 	common.OptionMapRWMutex.RUnlock()
 	code := common.GenerateVerificationCode(6)
-	subject := i18n.Translate(lang, i18n.MsgEmailVerificationSubject, systemName)
-	content := fmt.Sprintf("<p>%s</p><p>%s</p><p>%s</p>",
-		i18n.Translate(lang, i18n.MsgEmailVerificationGreeting, systemName),
-		i18n.Translate(lang, i18n.MsgEmailVerificationCode, map[string]any{"Code": code}),
-		i18n.Translate(lang, i18n.MsgEmailVerificationValidity, map[string]any{"Minutes": common.VerificationValidMinutes}))
+	// The code only registers an account; the greeting names the site by the
+	// host of the server address, else by the system name.
+	site := html.EscapeString(systemName)
+	if address, err := url.Parse(serverAddress); err == nil && address.Host != "" {
+		site = i18n.EmailLTR(address.Host)
+	}
+	subject := i18n.Translate(lang, i18n.MsgEmailVerificationSubject, map[string]any{"SystemName": systemName})
+	content := i18n.EmailBody(lang,
+		i18n.Translate(lang, i18n.MsgEmailVerificationGreeting, map[string]any{"Site": site}),
+		i18n.Translate(lang, i18n.MsgEmailVerificationCode),
+		i18n.EmailCode(code),
+		i18n.Translate(lang, i18n.MsgEmailVerificationValidity, map[string]any{"Minutes": common.VerificationValidMinutes}),
+		i18n.Translate(lang, i18n.MsgEmailVerificationSecurity, map[string]any{"SystemName": html.EscapeString(systemName)}))
 	common.RegisterVerificationCodeWithKey(email, code, common.EmailVerificationPurpose)
 	if err := common.SendEmail(subject, email, content); err != nil {
 		// A later delivery may already have replaced this code.
 		common.ConsumeCodeWithKey(email, code, common.EmailVerificationPurpose)
 		common.SysError(common.LogText("Registration email delivery failed (request %s, error %T)", requestID, err))
+	}
+}
+
+// SendPhoneVerification sends the registration code to a number, under the
+// same registration switches as the sign-up it is for: the public switches,
+// or an invitation that is still open. A number another account holds is
+// refused with its own message, before a text is sent; the email code, by
+// contrast, gives an address in use the same answer as a free one.
+func SendPhoneVerification(c *gin.Context) {
+	if !common.PhoneVerificationEnabled || !common.RegisterPhoneRequiredEnabled {
+		common.ApiError(c, model.ErrPhoneVerificationDisabled)
+		return
+	}
+	var request struct {
+		Phone       string `json:"phone"`
+		InviteToken string `json:"invite_token"`
+		Language    string `json:"language"`
+	}
+	if err := common.DecodeJson(c.Request.Body, &request); err != nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if request.InviteToken != "" {
+		if openInvitation(c, request.InviteToken) == nil {
+			return
+		}
+	} else if _, err := passwordRegistrationPolicy(); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	phone, err := model.CurrentPhoneNumberFormat().Normalize(request.Phone)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if err := model.EnsurePhoneNumberAvailable(phone, 0); err != nil {
+		if errors.Is(err, model.ErrPhoneNumberTaken) {
+			common.ApiError(c, err)
+			return
+		}
+		common.SysLog(common.LogText("phone number availability check failed: %v", err))
+		common.ApiErrorT(c, "Database error, please contact the administrator")
+		return
+	}
+	sent, err := service.SendPhoneCode(c.Request.Context(), model.PhoneCodePurposeRegister, model.PhoneCodePurposeRegister, phone, phoneCodeClient(c, request.Language))
+	if err != nil {
+		writePhoneCodeError(c, err)
+		return
+	}
+	common.ApiSuccess(c, sent)
+}
+
+// phoneCodeClient is the requester of a phone code: its address and the
+// interface language it states, with the browser's language as a fallback.
+func phoneCodeClient(c *gin.Context, language string) service.PhoneCodeClient {
+	header, _, _ := strings.Cut(c.GetHeader("Accept-Language"), ",")
+	header, _, _ = strings.Cut(header, ";")
+	return service.PhoneCodeClient{Address: c.ClientIP(), Language: language, HeaderLanguage: strings.TrimSpace(header)}
+}
+
+// writePhoneCodeError answers a refused phone code with its message.
+func writePhoneCodeError(c *gin.Context, err error) {
+	var wait *model.PhoneCodeWaitError
+	var message *common.Message
+	switch {
+	case errors.As(err, &wait):
+		common.ApiError(c, wait.Message())
+	case errors.As(err, &message):
+		common.ApiError(c, err)
+	default:
+		writeSecurityOperationError(c, err)
 	}
 }
 
@@ -336,12 +445,11 @@ func deliverPasswordResetEmail(email, lang, requestID string) {
 	}
 	code := common.GenerateVerificationCode(0)
 	link := fmt.Sprintf("%s/user/reset?email=%s&token=%s", serverAddress, url.QueryEscape(storedEmail), url.QueryEscape(code))
-	linkParams := map[string]any{"Link": link}
 	subject := i18n.Translate(lang, i18n.MsgEmailPasswordResetSubject, systemName)
-	content := fmt.Sprintf("<p>%s</p><p>%s</p><p>%s </p><p>%s</p>",
+	content := i18n.EmailBody(lang,
 		i18n.Translate(lang, i18n.MsgEmailPasswordResetGreeting, systemName),
-		i18n.Translate(lang, i18n.MsgEmailPasswordResetLink, linkParams),
-		i18n.Translate(lang, i18n.MsgEmailPasswordResetLinkFallback, linkParams),
+		i18n.Translate(lang, i18n.MsgEmailPasswordResetLink, map[string]any{"Link": link}),
+		i18n.Translate(lang, i18n.MsgEmailPasswordResetLinkFallback, map[string]any{"Link": i18n.EmailLTR(link)}),
 		i18n.Translate(lang, i18n.MsgEmailPasswordResetValidity, map[string]any{"Minutes": common.VerificationValidMinutes}))
 	// Keep the mailbox spelling on file for delivery, including legacy mixed-case local parts.
 	common.RegisterVerificationCodeWithKey(storedEmail, code, common.PasswordResetPurpose)

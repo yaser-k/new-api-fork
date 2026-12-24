@@ -172,6 +172,10 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			perfmetrics.RecordRelayResult(c.Request.Context(), relayInfo, resultErr)
 		}
 		if recovered != nil {
+			// The refund below acts on newAPIError only, which a panic does not
+			// set. Release the pre-consumed quota as a failed request does; the
+			// billing session refunds at most once and never after settling.
+			relay.RefundFailedRequestBilling(c, relayInfo, resultErr)
 			panic(recovered)
 		}
 	}()
@@ -198,6 +202,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	}
 	relayInfo.RetryIndex = 0
 	relayInfo.LastError = nil
+	// The previous attempt's error row is recorded as retried when another
+	// attempt starts, and as the request's final row otherwise.
+	var failedAttemptLog *model.ErrorLog
 
 	for ; retryParam.GetRetry() <= common.RetryTimes; retryParam.IncreaseRetry() {
 		relayInfo.StreamStatus = nil
@@ -227,6 +234,8 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			break
 		}
 		c.Request.Body = io.NopCloser(bodyStorage)
+		failedAttemptLog.Record(c, true)
+		failedAttemptLog = nil
 
 		// The request plugins' reply checks read the answer this attempt
 		// writes; without a reply instance nothing changes.
@@ -245,6 +254,12 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 		if newAPIError == nil {
 			service.MarkRequestPolicySuccess(c, relayInfo.StreamStatus)
+			if failure := relayInfo.ChannelStreamFailure; failure != nil {
+				// The failure already reached the client inside its stream, so it is reported
+				// without another answer or a retry, and the session leaves this channel.
+				service.ClearCurrentChannelAffinityCache(c)
+				processChannelError(c, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, common.GetContextKeyString(c, constant.ContextKeyChannelKey), channel.GetAutoBan()), failure, relayInfo)
+			}
 			relayInfo.LastError = nil
 			return
 		}
@@ -254,12 +269,13 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 		decision := service.DecideRelayRetry(c, newAPIError, common.RetryTimes-retryParam.GetRetry())
 		service.RecordPolicyFailure(c, channel.Id, newAPIError, decision)
-		processChannelError(c, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, common.GetContextKeyString(c, constant.ContextKeyChannelKey), channel.GetAutoBan()), newAPIError, relayInfo)
+		failedAttemptLog = service.ProcessAttemptChannelError(c, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, common.GetContextKeyString(c, constant.ContextKeyChannelKey), channel.GetAutoBan()), newAPIError, relayInfo)
 
 		if decision.Action != "retry" {
 			break
 		}
 	}
+	failedAttemptLog.Record(c, false)
 
 	useChannel := c.GetStringSlice("use_channel")
 	if len(useChannel) > 1 {
@@ -645,6 +661,9 @@ func executeTaskSubmissionWith(
 		RequestPath: common.NormalizeRelayPath(c.Request.URL.Path),
 		Retry:       common.GetPointer(0),
 	}
+	// The previous attempt's error row is recorded as retried when another
+	// attempt starts, and as the request's final row otherwise.
+	var failedAttemptLog *model.ErrorLog
 
 	for ; retryParam.GetRetry() <= common.RetryTimes; retryParam.IncreaseRetry() {
 		relayInfo.RetryIndex = retryParam.GetRetry()
@@ -691,6 +710,8 @@ func executeTaskSubmissionWith(
 			break
 		}
 		c.Request.Body = io.NopCloser(bodyStorage)
+		failedAttemptLog.Record(c, true)
+		failedAttemptLog = nil
 
 		stage = "submit"
 		result, taskErr = submit(c, relayInfo)
@@ -709,7 +730,7 @@ func executeTaskSubmissionWith(
 		decision := decideTaskRetry(c, taskErr, common.RetryTimes-retryParam.GetRetry())
 		service.RecordPolicyFailure(c, channel.Id, taskAPIError, decision)
 		if !taskErr.LocalError {
-			processChannelError(c,
+			failedAttemptLog = service.ProcessAttemptChannelError(c,
 				*types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey,
 					common.GetContextKeyString(c, constant.ContextKeyChannelKey), channel.GetAutoBan()),
 				taskAPIError,
@@ -726,6 +747,7 @@ func executeTaskSubmissionWith(
 			break
 		}
 	}
+	failedAttemptLog.Record(c, false)
 
 	useChannel := c.GetStringSlice("use_channel")
 	if len(useChannel) > 1 {

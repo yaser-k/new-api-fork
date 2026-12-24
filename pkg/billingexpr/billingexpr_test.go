@@ -4,6 +4,7 @@ import (
 	"math"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
@@ -382,6 +383,101 @@ func TestRequestProbeNonUnitFallbackIsNotTraced(t *testing.T) {
 	require.NoError(t, err)
 	assert.InDelta(t, 15, cost, 1e-6)
 	assert.Empty(t, trace.RequestRules)
+}
+
+func TestChannelProbeSelectsTheServingChannelBranch(t *testing.T) {
+	const branches = `channel() == 3 ? tier("route_b", p * 0.72 + c * 2.64) : tier("base", p * 0.6 + c * 2.2)`
+	snap := &billingexpr.BillingSnapshot{
+		BillingMode:   "tiered_expr",
+		ExprString:    branches,
+		ExprHash:      billingexpr.ExprHashString(branches),
+		GroupRatio:    1,
+		EstimatedTier: "base",
+		QuotaPerUnit:  500_000,
+	}
+	params := billingexpr.TokenParams{P: 1000, C: 500, Len: 1000}
+	for _, tc := range []struct {
+		name    string
+		request billingexpr.RequestInput
+		quota   int
+		tier    string
+	}{
+		// route_b: 1000*0.72 + 500*2.64 = 2040; base: 1000*0.6 + 500*2.2 = 1700.
+		{"serving channel matches", billingexpr.RequestInput{ChannelID: 3}, 1020, "route_b"},
+		{"another channel", billingexpr.RequestInput{ChannelID: 5}, 850, "base"},
+		{"no channel known reads 0", billingexpr.RequestInput{}, 850, "base"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := billingexpr.ComputeTieredQuotaWithRequest(snap, params, tc.request)
+			require.NoError(t, err)
+			assert.Equal(t, tc.quota, result.ActualQuotaAfterGroup)
+			assert.Equal(t, tc.tier, result.MatchedTier)
+			assert.Equal(t, tc.tier != "base", result.CrossedTier)
+		})
+	}
+
+	cost, trace, err := billingexpr.RunExpr(`tier("base", p) * (channel() == 0 ? 2 : 1)`, billingexpr.TokenParams{P: 10})
+	require.NoError(t, err)
+	assert.InDelta(t, 20, cost, 1e-9)
+	assert.Equal(t, []billingexpr.RequestRuleTrace{{Cond: `channel() == 0`, Multiplier: 2, Matched: true}}, trace.RequestRules)
+}
+
+func TestChannelProbeRequestRuleIsTraced(t *testing.T) {
+	const rule = `(tier("base", p * 0.6 + c * 2.2)) * (channel() == 3 ? 1.2 : 1)`
+	for _, tc := range []struct {
+		name    string
+		channel int
+		cost    float64
+		matched bool
+	}{
+		{"matched", 3, 1700 * 1.2, true},
+		{"unmatched", 5, 1700, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cost, trace, err := billingexpr.RunExprWithRequest(rule, billingexpr.TokenParams{P: 1000, C: 500}, billingexpr.RequestInput{ChannelID: tc.channel})
+			require.NoError(t, err)
+			assert.InDelta(t, tc.cost, cost, 1e-6)
+			assert.Equal(t, "base", trace.MatchedTier)
+			assert.Equal(t, []billingexpr.RequestRuleTrace{{Cond: `channel() == 3`, Multiplier: 1.2, Matched: tc.matched}}, trace.RequestRules)
+		})
+	}
+}
+
+// An expression that does not read channel() prices every leaf kind exactly as
+// before, whichever channel serves the request. The quotas are those the
+// expressions produced before channel() existed.
+func TestExpressionsWithoutChannelIgnoreTheServingChannel(t *testing.T) {
+	two := 2
+	for _, tc := range []struct {
+		name    string
+		expr    string
+		params  billingexpr.TokenParams
+		request billingexpr.RequestInput
+		quota   int
+	}{
+		{"token", `tier("base", p * 2.5 + c * 15)`, billingexpr.TokenParams{P: 1234, C: 567, Len: 1234}, billingexpr.RequestInput{}, 8693},
+		{"cached", `len <= 200000 ? tier("standard", p * 3 + c * 15 + cr * 0.3 + cc * 3.75 + cc1h * 6) : tier("long", p * 6 + c * 22.5)`, billingexpr.TokenParams{P: 1001, C: 333, Len: 3000, CR: 777, CC: 555, CC1h: 111}, billingexpr.RequestInput{}, 8234},
+		{"image tokens", `tier("base", p * 2 + c * 8 + img * 2.5 + img_cr * 0.5)`, billingexpr.TokenParams{P: 301, C: 99, Len: 1000, Img: 401, ImgCR: 199}, billingexpr.RequestInput{}, 1872},
+		{"image count", `tier("image", fixed(0.04)) * image_count`, billingexpr.TokenParams{}, billingexpr.RequestInput{ImageCount: &two}, 60000},
+		{"request priced with rule", `(len <= 32000 ? tier("short", fixed(0.01)) : tier("long", p * 2 + c * 8)) * (param("fast") == true ? 2 : 1)`, billingexpr.TokenParams{P: 100, Len: 100}, billingexpr.RequestInput{Body: []byte(`{"fast":true}`)}, 15000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snap := &billingexpr.BillingSnapshot{
+				BillingMode:  "tiered_expr",
+				ExprString:   tc.expr,
+				ExprHash:     billingexpr.ExprHashString(tc.expr),
+				GroupRatio:   1.5,
+				QuotaPerUnit: 500_000,
+			}
+			for _, channel := range []int{0, 3, 5} {
+				request := tc.request
+				request.ChannelID = channel
+				result, err := billingexpr.ComputeTieredQuotaWithRequest(snap, tc.params, request)
+				require.NoError(t, err)
+				assert.Equal(t, tc.quota, result.ActualQuotaAfterGroup, "channel %d", channel)
+			}
+		})
+	}
 }
 
 func TestRequestProbeInternalTraceFunctionIsReserved(t *testing.T) {
@@ -1194,5 +1290,120 @@ func TestFrontendSimulationContract(t *testing.T) {
 				assert.Equal(t, tc.Matched[i], rule.Matched)
 			}
 		})
+	}
+}
+
+// displayedTier is the part of a displayed tier the pricing page shows.
+type displayedTier struct {
+	label     string
+	condition string
+	prices    map[string]float64
+	fixed     *float64
+	perImage  bool
+}
+
+func displayedTiers(tiers []billingexpr.DisplayTier) []displayedTier {
+	var out []displayedTier
+	for _, tier := range tiers {
+		condition := tier.ConditionText
+		if condition == "" {
+			for i, part := range tier.Conditions {
+				if i > 0 {
+					condition += " && "
+				}
+				condition += part.Var + " " + part.Op + " " + billingexpr.FormatJSNumber(part.Value)
+			}
+		}
+		out = append(out, displayedTier{label: tier.Label, condition: condition, prices: tier.Prices, fixed: tier.FixedPrice, perImage: tier.ImageCount})
+	}
+	return out
+}
+
+// The display reader lists the prices of the expression shapes the pricing
+// page lists, in expression order, and nothing for any other expression.
+func TestReadDisplayListsThePagesShapes(t *testing.T) {
+	fixed := func(value float64) *float64 { return &value }
+	for _, tc := range []struct {
+		name       string
+		expression string
+		tiers      []displayedTier
+		rules      []billingexpr.RequestRuleTrace
+	}{
+		{
+			name:       "tiers by input length",
+			expression: `len <= 200000 ? tier("short", p * 1.25 + c * 10 + cr * 0.125) : tier("long", 2.5 * p + c * 15)`,
+			tiers: []displayedTier{
+				{label: "short", condition: "len <= 200000", prices: map[string]float64{"p": 1.25, "c": 10, "cr": 0.125}},
+				{label: "long", prices: map[string]float64{"p": 2.5, "c": 15}},
+			},
+		},
+		{
+			name:       "audio and text requests",
+			expression: `ai > 0 || ao > 0 ? tier("audio", max(len - ai, 0) * 2 + ai * 4 + ao * 8) : tier("text", p * 2 + c * 6)`,
+			tiers: []displayedTier{
+				{label: "audio", condition: "Audio requests", prices: map[string]float64{"p": 2, "ai": 4, "ao": 8}},
+				{label: "text", condition: "Text-only requests", prices: map[string]float64{"p": 2, "c": 6}},
+			},
+		},
+		{
+			name:       "price per image",
+			expression: `image_count * tier("base", fixed(0.04))`,
+			tiers:      []displayedTier{{label: "base", prices: map[string]float64{}, fixed: fixed(0.04), perImage: true}},
+		},
+		{
+			name:       "request multiplier",
+			expression: `tier("base", p * 2 + c * 8) * (param("service_tier") == "priority" ? 1.5 : 1)`,
+			tiers:      []displayedTier{{label: "base", prices: map[string]float64{"p": 2, "c": 8}}},
+			rules:      []billingexpr.RequestRuleTrace{{Cond: `param("service_tier") == "priority"`, Multiplier: 1.5}},
+		},
+		{
+			name:       "tiers by time of day",
+			expression: `hour("UTC") >= 22 ? tier("night", p * 1 + c * 4) : (len > 1000 ? tier("day_long", p * 3) : tier("day", p * 2))`,
+			tiers: []displayedTier{
+				{label: "night", condition: `(hour("UTC") >= 22)`, prices: map[string]float64{"p": 1, "c": 4}},
+				{label: "day_long", condition: `!(hour("UTC") >= 22) && len > 1000`, prices: map[string]float64{"p": 3}},
+				{label: "day", condition: `!(hour("UTC") >= 22)`, prices: map[string]float64{"p": 2}},
+			},
+		},
+		{
+			name:       "price the page cannot list",
+			expression: `tier("base", max(p * 2, 1000))`,
+		},
+		{
+			name:       "expression that does not compile",
+			expression: `tier("base", p * `,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			display := billingexpr.ReadDisplay(tc.expression)
+			assert.Equal(t, tc.tiers, displayedTiers(display.Tiers))
+			assert.Equal(t, tc.rules, display.RequestRules)
+		})
+	}
+}
+
+// Time tiers in effect follow the time of the request; other tiers always are.
+func TestReadDisplayCurrentTimeTiers(t *testing.T) {
+	display := billingexpr.ReadDisplay(`hour("UTC") >= 22 ? tier("night", p * 1) : tier("day", p * 2)`)
+	require.True(t, display.TimePricing)
+	night := display.CurrentTiers(time.Date(2026, 1, 5, 23, 0, 0, 0, time.UTC))
+	require.Len(t, night, 1)
+	assert.Equal(t, "night", night[0].Label)
+	day := display.CurrentTiers(time.Date(2026, 1, 5, 10, 0, 0, 0, time.UTC))
+	require.Len(t, day, 1)
+	assert.Equal(t, "day", day[0].Label)
+
+	chain := billingexpr.ReadDisplay(`len <= 1000 ? tier("short", p * 1) : tier("long", p * 2)`)
+	assert.False(t, chain.TimePricing)
+	assert.Len(t, chain.CurrentTiers(time.Now()), 2)
+}
+
+// Numbers written into condition text read as the web console writes them.
+func TestFormatJSNumber(t *testing.T) {
+	for value, want := range map[float64]string{
+		200000: "200000", 1.5: "1.5", 0.000001: "0.000001", 1e-7: "1e-7",
+		1e21: "1e+21", 123456789012: "123456789012", math.Copysign(0, -1): "0", -2.5: "-2.5",
+	} {
+		assert.Equal(t, want, billingexpr.FormatJSNumber(value), value)
 	}
 }

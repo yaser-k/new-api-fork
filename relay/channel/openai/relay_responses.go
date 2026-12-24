@@ -38,8 +38,37 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	info.ObserveResponseModel(responsesResponse.Model)
 	responseBody = rewriteSGLangResponsesCreatedAt(info, responseBody, "created_at", responsesResponse.CreatedAt)
 
+	// The client's copy loses the tool call text tail of a message that a
+	// function call follows; usage and vendor tool counts read the upstream's
+	// body. A text that cannot be rewritten leaves the body as it came.
+	clientBody := responseBody
+	if tails := responsesToolCallTextTails(info); len(tails) > 0 {
+		edited, rewritten := responseBody, true
+		output := responsesResponse.Output
+		for i := 0; rewritten && i+1 < len(output); i++ {
+			if output[i].Type != "message" || output[i+1].Type != dto.BuildInCallFunctionCall {
+				continue
+			}
+			for j, part := range output[i].Content {
+				if part.Type != "output_text" {
+					continue
+				}
+				text, ok := stripToolCallTextTail(part.Text, tails)
+				if !ok {
+					continue
+				}
+				if edited, rewritten = replaceJSONText(edited, fmt.Sprintf("output.%d.content.%d.text", i, j), part.Text, text); !rewritten {
+					break
+				}
+			}
+		}
+		if rewritten {
+			clientBody = edited
+		}
+	}
+
 	// 写入新的 response body
-	service.IOCopyBytesGracefully(c, resp, responseBody)
+	service.IOCopyBytesGracefully(c, resp, clientBody)
 
 	// compute usage
 	usage := &dto.Usage{}
@@ -75,6 +104,8 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	defer service.CloseResponseBodyGracefully(resp)
 
 	accumulator := service.NewResponsesUsageAccumulator(info)
+	var channelFailure *types.NewAPIError
+	tailFilter := newResponsesToolCallTailFilter(responsesToolCallTextTails(info))
 
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 
@@ -89,9 +120,21 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			data = string(rewriteSGLangResponsesCreatedAt(info, []byte(data), "response.created_at", streamResponse.Response.CreatedAt))
 		}
 		accumulator.Observe(&streamResponse, common.StringToByteSlice(data))
-		if err := helper.ResponseChunkData(c, streamResponse, data); err != nil {
-			sr.Stop(err)
-			return
+		if channelFailure == nil {
+			channelFailure = service.ResponsesChannelFailure(&streamResponse)
+		}
+		if tailFilter == nil {
+			if err := helper.ResponseChunkData(c, streamResponse, data); err != nil {
+				sr.Stop(err)
+				return
+			}
+		} else {
+			for _, event := range tailFilter.Events(&streamResponse, data) {
+				if err := helper.ResponseChunkData(c, dto.ResponsesStreamResponse{Type: event.Type}, event.Data); err != nil {
+					sr.Stop(err)
+					return
+				}
+			}
 		}
 		if (streamResponse.Type == "response.completed" || streamResponse.Type == "response.done") &&
 			streamResponse.Response != nil && info.StreamStatus.ResponseOutcome() == string(relaycommon.ResponseOutcomeCompleted) {
@@ -99,9 +142,32 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		}
 	})
 
+	// Events still held when the upstream ended, failed or was cut go out as
+	// they came.
+	if tailFilter != nil {
+		for _, event := range tailFilter.Release() {
+			if err := helper.ResponseChunkData(c, dto.ResponsesStreamResponse{Type: event.Type}, event.Data); err != nil {
+				break
+			}
+		}
+	}
+
 	common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, info.StreamStatus)
 	info.StreamStatus.RequireTerminal()
+	info.ChannelStreamFailure = nil
+	if info.StreamStatus.ResponseFailed() {
+		info.ChannelStreamFailure = channelFailure
+	}
 	return accumulator.Finish(), nil
+}
+
+// responsesToolCallTextTails returns the channel's tool_call_text_tail_strip
+// literals for the upstream model of a Responses request.
+func responsesToolCallTextTails(info *relaycommon.RelayInfo) []string {
+	if !info.HasChannelMeta() {
+		return nil
+	}
+	return info.ChannelOtherSettings.ToolCallTextTails(info.UpstreamModelName)
 }
 
 func rewriteSGLangResponsesCreatedAt(info *relaycommon.RelayInfo, payload []byte, path string, createdAt dto.IntValue) []byte {

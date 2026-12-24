@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -30,6 +31,10 @@ type ModelRequest struct {
 	Model string `json:"model"`
 	Group string `json:"group,omitempty"`
 }
+
+// selectChannelForRequest is the distributor's channel selector, a variable
+// so tests can observe whether a request reached channel selection.
+var selectChannelForRequest = service.SelectChannelForRequest
 
 func Distribute() func(c *gin.Context) {
 	return func(c *gin.Context) {
@@ -50,6 +55,12 @@ func Distribute() func(c *gin.Context) {
 		if err != nil {
 			abortWithOpenAiMessage(c, invalidRequestStatus(err), i18n.T(c, i18n.MsgDistributorInvalidRequest, map[string]any{"Error": err.Error()}))
 			return
+		}
+		if shouldSelectChannel {
+			if retiredName, retirement, retired := lookupModelRetirement(modelRequest.Model); retired {
+				abortWithModelRetired(c, retiredName, retirement)
+				return
+			}
 		}
 		_, pinned, _ := constraints.ResolvedPin()
 		if !pinned {
@@ -109,7 +120,7 @@ func Distribute() func(c *gin.Context) {
 				}
 			}
 			if channel == nil {
-				channel, _, selectErr = service.SelectChannelForRequest(c, modelRequest.Model, &service.RetryParam{
+				channel, _, selectErr = selectChannelForRequest(c, modelRequest.Model, &service.RetryParam{
 					Ctx:         c,
 					ModelName:   modelRequest.Model,
 					TokenGroup:  usingGroup,
@@ -134,7 +145,9 @@ func Distribute() func(c *gin.Context) {
 		common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now())
 		SetupContextForSelectedChannel(c, channel, modelRequest.Model)
 		c.Next()
-		if channel != nil && c.Writer != nil && c.Writer.Status() < http.StatusBadRequest {
+		// A stream the upstream ended failed keeps the 200 it started with; it binds no session.
+		streamStatus, _ := common.GetContextKeyType[*relaycommon.StreamStatus](c, constant.ContextKeyResponseStreamStatus)
+		if channel != nil && c.Writer != nil && c.Writer.Status() < http.StatusBadRequest && !streamStatus.ResponseFailed() {
 			service.RecordChannelAffinity(c, channel.Id)
 		}
 	}

@@ -780,7 +780,12 @@ it('confirms both email addresses after identity verification and freezes the su
   await waitFor(() => expect(onSuccess).toHaveBeenCalledOnce())
   expect(post).toHaveBeenCalledWith(
     '/api/oauth/email/bind',
-    { flow_token: 'email-flow', new_code: '123456', old_code: '654321' },
+    {
+      flow_token: 'email-flow',
+      new_code: '123456',
+      old_code: '654321',
+      language: 'en',
+    },
     expect.objectContaining({ singleUseAuthorization: true })
   )
 })
@@ -808,6 +813,18 @@ it('translates the delete confirmation as a sentence and preserves the literal u
     screen.getByRole('textbox', { name: `Type ${username} to confirm` })
   ).toBeVisible()
   expect(screen.getByRole('button', { name: 'Delete Account' })).toBeDisabled()
+})
+
+// Usernames are not limited to Latin letters, so the confirmation field takes
+// its direction from what is typed instead of forcing left to right.
+it('lays out a Persian username typed into the delete confirmation right to left', async () => {
+  const user = userEvent.setup()
+  render(<DeleteAccountDialog open username='کاربر' onOpenChange={vi.fn()} />)
+
+  const field = screen.getByRole('textbox')
+  await user.type(field, 'کاربر')
+
+  expect(field.matches(':dir(rtl)')).toBe(true)
 })
 
 it('shows complete translated 2FA step descriptions and updates every step on language change', async () => {

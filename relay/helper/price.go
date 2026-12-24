@@ -6,12 +6,14 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -62,10 +64,21 @@ func HandleGroupRatio(ctx *gin.Context, relayInfo *relaycommon.RelayInfo) hostty
 	return groupRatioInfo
 }
 
+// ImageEditsPriceKey names the price row of an image model's edits route,
+// <model>#EDITS, when the upstream prices edits apart from generations. The
+// row is a per-call price, a ratio or a billing expression like any model
+// row; keyed edits prices are <model>#EDITS#<KEY>.
+const ImageEditsPriceKey = "EDITS"
+
 func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens int, meta *types.TokenCountMeta) (hosttypes.PriceData, error) {
 	if info != nil {
 		if matched := resolveBillingModelName(info.GetOriginModelName()); matched != "" && matched != info.OriginModelName {
 			info.BillingModelName = matched
+		}
+		if info.RelayMode == relayconstant.RelayModeImagesEdits {
+			if edits := info.GetBillingModelName() + "#" + ImageEditsPriceKey; HasPriceOrRatioEntry(edits) {
+				info.BillingModelName = edits
+			}
 		}
 	}
 	billingModelName := info.GetBillingModelName()
@@ -393,12 +406,22 @@ func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, billing
 		}
 	}
 
+	// channel() prices the channel selected for this attempt; before the retry
+	// loop that is the first attempt's. The frozen input keeps no channel, so
+	// settlement reads the channel that answered.
+	attemptInput := requestInput
+	attemptInput.ChannelID = common.GetContextKeyInt(c, constant.ContextKeyChannelId)
 	rawCost, trace, err := billingexpr.RunExprByHashWithRequest(exprStr, exprHash, billingexpr.TokenParams{
 		P:   float64(promptTokens),
 		C:   0,
 		Len: float64(promptTokens),
-	}, requestInput)
+	}, attemptInput)
 	if err != nil {
+		// The error quotes the expression and reaches the client. A model with
+		// a public price expression keeps it in the server log only.
+		if withheld := model.WithheldBillingExprError(c, billingModelName, "", err); withheld != nil {
+			return hosttypes.PriceData{}, withheld
+		}
 		return hosttypes.PriceData{}, fmt.Errorf("model %s tiered expr run failed: %w", billingModelName, err)
 	}
 

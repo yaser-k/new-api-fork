@@ -36,6 +36,7 @@ import { Button } from '@/components/ui/button'
 import {
   Form,
   FormControl,
+  FormDescription,
   FormField,
   FormItem,
   FormLabel,
@@ -49,7 +50,9 @@ import { OAuthProviders } from '@/features/auth/components/oauth-providers'
 import { registerFormSchema } from '@/features/auth/constants'
 import { useAuthRedirect } from '@/features/auth/hooks/use-auth-redirect'
 import { useEmailVerification } from '@/features/auth/hooks/use-email-verification'
+import { usePhoneVerification } from '@/features/auth/hooks/use-phone-verification'
 import { useTurnstile } from '@/features/auth/hooks/use-turnstile'
+import { readPhoneCodeDigits } from '@/features/auth/lib/phone-code'
 import {
   getAffiliateCode,
   saveAffiliateCode,
@@ -62,11 +65,16 @@ import { cn } from '@/lib/utils'
 
 export function SignUpForm({
   className,
+  invitation,
   ...props
-}: React.HTMLAttributes<HTMLFormElement>) {
+}: React.HTMLAttributes<HTMLFormElement> & {
+  /** Set when an invitation link opened the page; the account gets its email. */
+  invitation?: { token: string; email: string }
+}) {
   const { t } = useTranslation()
   const [isLoading, setIsLoading] = useState(false)
   const [verificationCode, setVerificationCode] = useState('')
+  const [phoneCode, setPhoneCode] = useState('')
   const [agreedToLegal, setAgreedToLegal] = useState(false)
   const [wechatCode, setWeChatCode] = useState('')
   const [isWeChatDialogOpen, setIsWeChatDialogOpen] = useState(false)
@@ -94,6 +102,7 @@ export function SignUpForm({
     defaultValues: {
       username: '',
       email: '',
+      phone: '',
       password: '',
       confirmPassword: '',
     },
@@ -105,14 +114,19 @@ export function SignUpForm({
   })
 
   const emailValue = form.watch('email')
+  // An invitation opens the sign-up whatever the registration switches say,
+  // and its mailed link already proved the invited address.
   const registrationEnabled =
-    status?.register_enabled ?? status?.data?.register_enabled ?? true
+    !!invitation ||
+    (status?.register_enabled ?? status?.data?.register_enabled ?? true)
   const passwordRegisterEnabled =
-    status?.password_register_enabled ??
-    status?.data?.password_register_enabled ??
-    true
+    !!invitation ||
+    (status?.password_register_enabled ??
+      status?.data?.password_register_enabled ??
+      true)
   const emailVerificationRequired =
-    status?.email_verification ?? status?.data?.email_verification ?? false
+    !invitation &&
+    (status?.email_verification ?? status?.data?.email_verification ?? false)
   const hasUserAgreement = Boolean(status?.user_agreement_enabled)
   const hasPrivacyPolicy = Boolean(status?.privacy_policy_enabled)
   const requiresLegalConsent = hasUserAgreement || hasPrivacyPolicy
@@ -121,6 +135,21 @@ export function SignUpForm({
     status?.data?.oauth_register_enabled ??
     true
   const hasWeChatLogin = Boolean(status?.wechat_login)
+  // The server reads the number and is the authority; the accepted format
+  // stays on the server, and the administrator may add a line of their own.
+  const phoneRequired = Boolean(status?.register_phone_required)
+  const phoneHint = status?.register_phone_hint
+  // The administrator's example inside the field; none when it is not set.
+  const phonePlaceholder = status?.register_phone_placeholder
+  // With phone verification on, the number is proved by a code sent to it.
+  const phoneVerificationRequired =
+    phoneRequired && Boolean(status?.register_phone_verification)
+  const phoneVerification = usePhoneVerification({
+    resendSeconds: status?.phone_code_resend_seconds,
+    inviteToken: invitation?.token,
+    consumeTurnstileToken,
+  })
+  const phoneValue = useWatch({ control: form.control, name: 'phone' })
 
   const wechatQrCodeUrl = useMemo(() => {
     return (
@@ -177,6 +206,15 @@ export function SignUpForm({
       }
     }
 
+    if (phoneRequired && !data.phone?.trim()) {
+      form.setError('phone', { message: 'Phone number is required' })
+      return
+    }
+    if (phoneVerificationRequired && !readPhoneCodeDigits(phoneCode)) {
+      toast.error(t('Enter the code sent to your phone number'))
+      return
+    }
+
     const turnstileToken = consumeTurnstileToken()
     if (turnstileToken === null) return
 
@@ -186,9 +224,14 @@ export function SignUpForm({
         username: data.username,
         password: data.password,
         email: data.email || undefined,
+        phone: phoneRequired ? data.phone : undefined,
         verification_code: verificationCode || undefined,
+        phone_verification_code: phoneVerificationRequired
+          ? readPhoneCodeDigits(phoneCode)
+          : undefined,
         aff_code: getAffiliateCode(),
         turnstile: turnstileToken,
+        invite_token: invitation?.token,
       })
 
       if (res?.success) {
@@ -267,11 +310,32 @@ export function SignUpForm({
   } else if (isSendingCode) {
     verificationCodeAction = <Loader2 className='h-4 w-4 animate-spin' />
   }
+  let phoneCodeAction: ReactNode = t('Send code')
+  if (phoneVerification.isActive) {
+    phoneCodeAction = t('Resend ({{seconds}}s)', {
+      seconds: phoneVerification.secondsLeft,
+    })
+  } else if (phoneVerification.isSending) {
+    phoneCodeAction = <Loader2 className='h-4 w-4 animate-spin' />
+  }
 
   let passwordFields: ReactNode
   if (passwordRegisterEnabled) {
     passwordFields = (
       <>
+        {invitation && (
+          <div className='grid gap-2'>
+            <Label htmlFor='invitation-email'>{t('Email')}</Label>
+            <Input
+              id='invitation-email'
+              type='email'
+              dir='ltr'
+              value={invitation.email}
+              readOnly
+            />
+          </div>
+        )}
+
         {/* Username Field */}
         <FormField
           control={form.control}
@@ -304,6 +368,7 @@ export function SignUpForm({
               <PasswordStrength
                 id='sign-up-password-strength'
                 value={passwordValue}
+                lengthRuleInStatusLine
               />
               <FormMessage />
             </FormItem>
@@ -344,13 +409,12 @@ export function SignUpForm({
               name='email'
               render={({ field }) => (
                 <FormItem>
-                  <FormLabel>
-                    {t('Email (required for verification)')}
-                  </FormLabel>
+                  <FormLabel>{t('Email')}</FormLabel>
                   <FormControl>
                     <Input
                       placeholder={t('name@example.com')}
                       type='email'
+                      dir='ltr'
                       {...field}
                     />
                   </FormControl>
@@ -363,7 +427,7 @@ export function SignUpForm({
             <div className='flex items-end gap-2'>
               <div className='flex-1'>
                 <Input
-                  placeholder={t('Verification code')}
+                  placeholder={t('Email verification code')}
                   value={verificationCode}
                   onChange={(e) => setVerificationCode(e.target.value)}
                 />
@@ -384,6 +448,71 @@ export function SignUpForm({
               </Button>
             </div>
           </>
+        )}
+
+        {phoneRequired && (
+          <FormField
+            control={form.control}
+            name='phone'
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{t('Mobile number')}</FormLabel>
+                <div className='flex items-end gap-2'>
+                  <FormControl>
+                    <Input
+                      type='tel'
+                      inputMode='tel'
+                      autoComplete='tel'
+                      dir='ltr'
+                      placeholder={phonePlaceholder || undefined}
+                      className='flex-1'
+                      {...field}
+                    />
+                  </FormControl>
+                  {phoneVerificationRequired && (
+                    <Button
+                      variant='outline'
+                      type='button'
+                      disabled={
+                        isLoading ||
+                        phoneVerification.isSending ||
+                        phoneVerification.isActive ||
+                        !phoneValue?.trim() ||
+                        !turnstileReady
+                      }
+                      onClick={() =>
+                        void phoneVerification.sendCode(phoneValue || '')
+                      }
+                    >
+                      {phoneCodeAction}
+                    </Button>
+                  )}
+                </div>
+                {phoneHint ? (
+                  <FormDescription>{phoneHint}</FormDescription>
+                ) : null}
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+        )}
+
+        {/* The placeholder names the field, which has no visible label. */}
+        {phoneVerificationRequired && (
+          <Input
+            id='sign-up-phone-code'
+            name='sign-up-phone-code'
+            dir='ltr'
+            inputMode='numeric'
+            autoComplete='one-time-code'
+            placeholder={t('Mobile number verification code')}
+            aria-label={t('Mobile number verification code')}
+            maxLength={
+              status?.phone_code_length ? status.phone_code_length * 2 : 20
+            }
+            value={phoneCode}
+            onChange={(event) => setPhoneCode(event.target.value)}
+          />
         )}
 
         {/* Turnstile */}
@@ -438,7 +567,8 @@ export function SignUpForm({
           </Button>
         )}
 
-        {oauthRegisterEnabled && (
+        {/* A third-party sign-in cannot create an account while a phone number is required. */}
+        {oauthRegisterEnabled && !invitation && !phoneRequired && (
           <OAuthProviders
             status={status}
             disabled={isLoading || (requiresLegalConsent && !agreedToLegal)}
@@ -458,7 +588,7 @@ export function SignUpForm({
             'Scan the QR code to follow the official account and reply with “验证码” to receive your verification code.'
           )}
           contentClassName='max-w-sm'
-          headerClassName='text-left'
+          headerClassName='text-start'
           contentHeight='auto'
           bodyClassName='space-y-4'
           footer={

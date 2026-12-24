@@ -46,6 +46,7 @@ type textQuotaSummary struct {
 	CacheCreationTokens12h int
 	ImageTokens            int
 	AudioTokens            int
+	VideoSeconds           float64 // input video seconds, set only when the expression prices vid_sec
 	ModelName              string
 	TokenName              string
 	UseTimeSeconds         int64
@@ -66,15 +67,22 @@ type textQuotaSummary struct {
 	ToolSurchargeItems     []ToolSurchargeItem
 	ToolCallSurchargeQuota decimal.Decimal
 	FixedPriceBilling      bool
+	// BillingExemptReason is set when the upstream does not bill this
+	// response (constant.ContextKeyBillingExemptReason); it settles at zero.
+	BillingExemptReason string
+	// UpstreamCostBilling is set when the charge is the cost the upstream
+	// reported times the channel's markup, in place of the table charge.
+	UpstreamCostBilling bool
 }
 
 // hasBillableUsage reports whether this request should incur any charge.
 // Claude reports cache tokens separately from ordinary input and output.
 // A request can carry zero ordinary tokens yet still be billable via cache or a tool-call
 // surcharge (e.g. /v1/alpha/search returns no usage but bills one web_search
-// call), so token count alone is not sufficient to decide.
+// call), so token count alone is not sufficient to decide. Input video seconds
+// an expression prices are billable on their own.
 func (s *textQuotaSummary) hasBillableUsage() bool {
-	return s.FixedPriceBilling || s.TotalTokens > 0 ||
+	return s.FixedPriceBilling || s.UpstreamCostBilling || s.TotalTokens > 0 || s.VideoSeconds > 0 ||
 		(s.IsClaudeUsageSemantic && (s.CacheTokens > 0 || s.CacheCreationTokens > 0 ||
 			s.CacheCreationTokens5m > 0 || s.CacheCreationTokens1h > 0)) ||
 		!s.ToolCallSurchargeQuota.IsZero()
@@ -223,6 +231,68 @@ func composeTieredTextQuota(relayInfo *relaycommon.RelayInfo, summary textQuotaS
 	return total
 }
 
+// settleUpstreamCost applies the upstream_cost_billing setting of the channel
+// that answered, after the table charge is known. A usable cost the upstream
+// reported is charged as cost x markup x the quota of one US dollar, rounded
+// as a computed text quota and never below 1: no ratio, price, expression or
+// surcharge of the table enters it, so the summary's are cleared and the log
+// row shows none. The markup is that of the group the request was answered
+// in, the one its log row records. With the cap on, a marked-up cost above
+// the table charge leaves the table charge. Without a markup for the group,
+// or without a usable cost, the table charge stays. The returned record is
+// what the administrator's log row says; nil means that the setting is off.
+func settleUpstreamCost(relayInfo *relaycommon.RelayInfo, summary *textQuotaSummary) map[string]any {
+	if !relayInfo.HasChannelMeta() {
+		return nil
+	}
+	billing := relayInfo.ChannelOtherSettings.ChargesUpstreamCost()
+	if billing == nil {
+		return nil
+	}
+	markup, ok := billing.MarkupFor(relayInfo.UsingGroup)
+	if !ok {
+		return map[string]any{"reason": relaycommon.UpstreamCostGroupNotNamed}
+	}
+	reading := relayInfo.UpstreamCost
+	if reading == nil {
+		return map[string]any{"reason": relaycommon.UpstreamCostNoReaderMatched}
+	}
+	if reading.Reason != "" {
+		return map[string]any{"reason": reading.Reason}
+	}
+	quota, clamp := common.QuotaFromDecimalChecked(reading.Cost.
+		Mul(decimal.NewFromFloat(markup)).
+		Mul(decimal.NewFromFloat(common.QuotaPerUnit)))
+	quota = max(quota, 1)
+	record := map[string]any{"cost_usd": reading.Cost.String(), "markup": markup, "capped": false}
+	if billing.Cap && quota > summary.Quota {
+		record["capped"] = true
+		return record
+	}
+	noteQuotaClamp(relayInfo, clamp)
+	*summary = textQuotaSummary{
+		PromptTokens:           summary.PromptTokens,
+		CompletionTokens:       summary.CompletionTokens,
+		TotalTokens:            summary.TotalTokens,
+		CacheTokens:            summary.CacheTokens,
+		CacheCreationTokens:    summary.CacheCreationTokens,
+		CacheCreationTokens5m:  summary.CacheCreationTokens5m,
+		CacheCreationTokens1h:  summary.CacheCreationTokens1h,
+		CacheCreationTokens12h: summary.CacheCreationTokens12h,
+		ImageTokens:            summary.ImageTokens,
+		AudioTokens:            summary.AudioTokens,
+		ModelName:              summary.ModelName,
+		TokenName:              summary.TokenName,
+		UseTimeSeconds:         summary.UseTimeSeconds,
+		GroupRatio:             1,
+		Quota:                  quota,
+		IsClaudeUsageSemantic:  summary.IsClaudeUsageSemantic,
+		UsageSemantic:          summary.UsageSemantic,
+		UpstreamCostBilling:    true,
+	}
+	return record
+}
+
 // calculateTextQuotaSummary expects a usage already remapped by
 // effectiveBillingUsage; PostTextConsumeQuota performs that remap once and shares
 // the result with tiered billing, affinity observation and logging.
@@ -242,6 +312,7 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 		CacheCreationRatio1h:  relayInfo.PriceData.CacheCreation1hRatio,
 		CacheCreationRatio12h: relayInfo.PriceData.CacheCreation12hRatio,
 		UsageSemantic:         usageSemanticFromUsage(relayInfo, usage),
+		BillingExemptReason:   common.GetContextKeyString(ctx, constant.ContextKeyBillingExemptReason),
 	}
 	summary.IsClaudeUsageSemantic = summary.UsageSemantic == "anthropic"
 
@@ -262,6 +333,10 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 	summary.CacheCreationTokens1h = usage.ClaudeCacheCreation1hTokens
 	summary.ImageTokens = usage.PromptTokensDetails.ImageTokens
 	summary.AudioTokens = usage.PromptTokensDetails.AudioTokens
+	if snap := relayInfo.TieredBillingSnapshot; snap != nil && snap.BillingMode == "tiered_expr" &&
+		billingexpr.UsedVarsByHash(snap.ExprString, snap.ExprHash)["vid_sec"] {
+		summary.VideoSeconds = billableVideoSeconds(usage)
+	}
 	legacyClaudeDerived := isLegacyClaudeDerivedOpenAIUsage(relayInfo, usage)
 	if !summary.IsClaudeUsageSemantic && !legacyClaudeDerived {
 		summary.CacheCreationTokens12h = usage.PromptTokensDetails.CacheWrite12hTokens()
@@ -378,7 +453,7 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 		noteQuotaClamp(relayInfo, clamp)
 	}
 
-	if !summary.hasBillableUsage() {
+	if !summary.hasBillableUsage() || summary.BillingExemptReason != "" {
 		summary.Quota = 0
 	} else if !ratio.IsZero() && summary.Quota == 0 {
 		summary.Quota = 1
@@ -420,7 +495,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	if billingUsage == nil && snap != nil && billingexpr.UsesFixedPricingByHash(snap.ExprString, snap.ExprHash) {
 		billingUsage = &dto.Usage{PromptTokens: summary.PromptTokens, CompletionTokens: summary.CompletionTokens, TotalTokens: summary.TotalTokens}
 	}
-	if billingUsage != nil {
+	if billingUsage != nil && summary.BillingExemptReason == "" {
 		var tieredUsedVars map[string]bool
 		if snap := relayInfo.TieredBillingSnapshot; snap != nil {
 			tieredUsedVars = billingexpr.UsedVarsByHash(snap.ExprString, snap.ExprHash)
@@ -437,6 +512,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 			}
 		}
 	}
+	upstreamCost := settleUpstreamCost(relayInfo, &summary)
 
 	for _, item := range summary.ToolSurchargeItems {
 		q := decimal.NewFromFloat(item.Price).
@@ -455,7 +531,10 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		extraContent = append(extraContent, common.NewMessage("Audio input cost {{quota}}", map[string]any{"quota": logger.FormatQuota(common.QuotaFromDecimal(q))}))
 	}
 
-	if !summary.hasBillableUsage() {
+	if summary.BillingExemptReason != "" {
+		extraContent = append(extraContent, common.NewMessage("Upstream did not bill this request, so nothing was charged: {{reason}}", map[string]any{"reason": summary.BillingExemptReason}))
+		model.UpdateUserUsedQuotaAndRequestCount(relayInfo.UserId, 0)
+	} else if !summary.hasBillableUsage() {
 		extraContent = append(extraContent, common.NewMessage("Upstream returned no usage, so nothing was charged (possibly an upstream timeout)"))
 		logger.LogError(ctx, common.LogText("total tokens is 0, cannot consume quota, userId %d, channelId %d, tokenId %d, model %s， pre-consumed quota %d", relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId, summary.ModelName, relayInfo.FinalPreConsumedQuota))
 	} else {
@@ -490,9 +569,21 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	} else {
 		other = GenerateTextOtherInfo(ctx, relayInfo, summary.ModelRatio, summary.GroupRatio, summary.CompletionRatio, summary.CacheTokens, summary.CacheRatio, summary.ModelPrice, relayInfo.PriceData.GroupRatioInfo.GroupSpecialRatio)
 	}
+	if upstreamCost != nil {
+		other.SetAdmin("upstream_cost", upstreamCost)
+	}
+	if summary.UpstreamCostBilling {
+		// The caller's row reads as one priced by an expression he is not
+		// shown: a dynamic price without a tier, and no group ratio applied.
+		other.SetPublic("billing_mode", "tiered_expr")
+		other.SetPublic("user_group_ratio", -1)
+	}
 	appendUsageBillingPathForLog(other, common.GetContextKeyBool(ctx, constant.ContextKeyLocalCountTokens), originUsage)
 	if adminRejectReason != "" {
 		other.SetAdmin("reject_reason", adminRejectReason)
+	}
+	if summary.BillingExemptReason != "" {
+		other.SetPublic("billing_exempt_reason", summary.BillingExemptReason)
 	}
 	if summary.ImageTokens != 0 {
 		other.SetPublic("image", true)
@@ -535,7 +626,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		// prompt/cache fields here, otherwise old upstream payloads may be double-counted.
 		other.SetPublic("input_tokens_total", billingUsage.InputTokens)
 	}
-	if tieredBillingApplied {
+	if tieredBillingApplied && !summary.UpstreamCostBilling {
 		InjectTieredBillingInfo(other, relayInfo, tieredResult)
 
 	}

@@ -19,6 +19,7 @@ import (
 
 	"github.com/MoeForge/moego/ojson"
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
 )
 
 func sendStreamData(c *gin.Context, info *relaycommon.RelayInfo, data string, forceFormat bool, thinkToContent bool) error {
@@ -122,34 +123,114 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	var secondLastStreamData string // 保留倒数第二个stream data；部分兼容网关把完整usage放在倒数第二个事件
 	seenStreamToolCalls := make(map[string]struct{})
 	var streamFunctionCallNames []string
+	// sawOutput records an output frame whatever the client's format: the
+	// text collector above reads chat completions requests only, so it stays
+	// empty for a Claude- or Gemini-format client.
+	var sawOutput bool
+
+	// OpenAI format forwards every frame the moment it is read. The one
+	// exception is a usage-only chunk (usage present, choices empty) when the
+	// client's own stream_options did not ask for usage: the gateway requested
+	// that chunk itself (ForceStreamOption), so it is billed but not delivered.
+	// Frames that carry choices are always delivered, including a terminal
+	// finish_reason/tool_calls frame with piggybacked usage. Claude/Gemini
+	// conversions keep the lag-by-one path because HandleFinalResponse needs
+	// the unsent terminal frame for their closing events.
+	directForward := info.RelayFormat == types.RelayFormatOpenAI
+	// pendingFrame is the frame the Claude/Gemini conversions hand on one
+	// behind. It is lastStreamData unless the channel's tool call text tail
+	// filter changed or added frames; billing reads lastStreamData.
+	var pendingFrame string
+	tailFilter := newToolCallTailFilter(info.ChannelOtherSettings.ToolCallTextTails(info.UpstreamModelName))
+
+	if info.RelayFormat == types.RelayFormatClaude {
+		// Frames are converted one behind, so every frame converted in the
+		// loop has a successor; HandleFinalResponse clears this for the last.
+		info.EnsureClaudeConvertInfo().MoreFramesPending = true
+	}
 
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
-		if lastStreamData != "" {
-			if err := HandleStreamFormat(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
-				common.SysLog(common.LogText("error handling stream format: %s", err.Error()))
-				sr.Error(err)
+		// A line that one of the channel's cost readers matched and that is
+		// no chat completion chunk is the upstream's own receipt: it is read
+		// and never forwarded.
+		if info.ObserveUpstreamCost(data) && !gjson.Get(data, "choices").Exists() && !gjson.Get(data, "usage").Exists() {
+			return
+		}
+		// An upstream error frame is handed on; it keeps connection details
+		// out as the release's error responses do.
+		if strings.Contains(data, `"error"`) {
+			data = common.PublicErrorFieldsJSON(data)
+		}
+		frames := []string{data}
+		if tailFilter != nil {
+			frames = tailFilter.Frames(data)
+		}
+		if !directForward {
+			for _, frame := range frames {
+				if pendingFrame != "" {
+					if err := HandleStreamFormat(c, info, pendingFrame, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
+						common.SysLog(common.LogText("error handling stream format: %s", err.Error()))
+						sr.Error(err)
+					}
+				}
+				pendingFrame = frame
 			}
 		}
-		if len(data) > 0 {
-			if lastStreamData != "" {
-				secondLastStreamData = lastStreamData
-			}
+		if lastStreamData != "" {
+			secondLastStreamData = lastStreamData
+		}
 
-			lastStreamData = data
-			observeStreamChoices(info, data, seenStreamToolCalls, &streamFunctionCallNames)
-			if err := processTokenData(info, data, &responseTextBuilder, &toolCount); err != nil {
-				logger.LogError(c, common.LogText("error processing stream token data: %s", err.Error()))
+		lastStreamData = data
+		if !sawOutput {
+			sawOutput = hasOpenAIStreamOutput(data)
+		}
+		observeStreamChoices(info, data, seenStreamToolCalls, &streamFunctionCallNames)
+		if err := processTokenData(info, data, &responseTextBuilder, &toolCount); err != nil {
+			logger.LogError(c, common.LogText("error processing stream token data: %s", err.Error()))
+			sr.Error(err)
+		}
+		if !directForward {
+			return
+		}
+		for _, frame := range frames {
+			if !info.ShouldIncludeUsage {
+				var chunk dto.ChatCompletionsStreamResponse
+				if err := common.UnmarshalJsonStr(frame, &chunk); err == nil && chunk.Usage != nil && len(chunk.Choices) == 0 {
+					continue
+				}
+			}
+			if err := HandleStreamFormat(c, info, frame, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
+				common.SysLog(common.LogText("error handling stream format: %s", err.Error()))
 				sr.Error(err)
+				return
 			}
 		}
 	}, helper.WithFirstResponsePredicate(hasOpenAIStreamOutput))
 
+	// Text still held when the upstream ended, failed or was cut goes out
+	// before the closing frames.
+	if tailFilter != nil {
+		for _, frame := range tailFilter.Release("") {
+			if directForward {
+				if err := HandleStreamFormat(c, info, frame, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
+					common.SysLog(common.LogText("error handling stream format: %s", err.Error()))
+				}
+				continue
+			}
+			if pendingFrame != "" {
+				if err := HandleStreamFormat(c, info, pendingFrame, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
+					common.SysLog(common.LogText("error handling stream format: %s", err.Error()))
+				}
+			}
+			pendingFrame = frame
+		}
+	}
+
 	info.StreamStatus.RequireTerminal()
 
 	// 处理最后的响应
-	shouldSendLastResp := true
 	if err := handleLastResponse(lastStreamData, &responseId, &createAt, &systemFingerprint, &model, &usage,
-		&containStreamUsage, info, &shouldSendLastResp); err != nil {
+		&containStreamUsage); err != nil {
 		logger.LogError(c, common.LogText("error handling last response: %s, lastStreamData: [%s]", err.Error(), lastStreamData))
 	}
 
@@ -176,26 +257,78 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		}
 	}
 
-	if info.RelayFormat == types.RelayFormatOpenAI {
-		if shouldSendLastResp {
-			_ = sendStreamData(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent)
-		}
+	// An upstream that closes the body after only role or usage frames generated
+	// nothing: no text, reasoning or tool call delta, no finish_reason and no
+	// completion tokens. Fail the attempt so the controller can retry it instead
+	// of billing the prompt. A stream that delivered output and then hit EOF
+	// without [DONE] is still a success, and a stream without any data frame is
+	// not failed here: it bills nothing below, or the channel's no-output
+	// switch fails it.
+	if lastStreamData != "" && info.StreamStatus.EndReason == relaycommon.StreamEndReasonEOF &&
+		info.StreamStatus.ResponseOutcome() == string(relaycommon.ResponseOutcomeUnknown) &&
+		!sawOutput && responseTextBuilder.Len() == 0 && toolCount == 0 && usage.CompletionTokens == 0 {
+		return nil, types.NewOpenAIError(fmt.Errorf("upstream stream ended without generating any output"), types.ErrorCodeEmptyResponse, http.StatusInternalServerError)
 	}
 
-	if !containStreamUsage {
+	// Without any upstream data frame nothing was generated, so the usage stays zero.
+	if !containStreamUsage && lastStreamData != "" {
 		usage = service.ResponseText2Usage(c, responseTextBuilder.String(), info.UpstreamModelName, info.GetEstimatePromptTokens())
 		usage.CompletionTokens += toolCount * 7
 	}
 
 	applyUsagePostProcessing(info, usage, common.StringToByteSlice(usageFrame))
 
-	for _, name := range streamFunctionCallNames {
-		info.CountBillableToolCall(dto.BuildInCallFunctionCall, name)
+	interrupted := helper.UpstreamStreamInterrupted(c, info)
+	// A channel whose interrupted_answer is "error" bills nothing, tool calls
+	// included, for an answer the upstream cut after it began. A stream
+	// without a single event stays with the no-output switch.
+	notCharged := interrupted && info.ChannelOtherSettings.FailsInterruptedAnswers() && !info.StreamStatus.EndedWithoutEvent()
+
+	if !notCharged {
+		for _, name := range streamFunctionCallNames {
+			info.CountBillableToolCall(dto.BuildInCallFunctionCall, name)
+		}
 	}
 
-	HandleFinalResponse(c, info, lastStreamData, responseId, createAt, model, systemFingerprint, usage, containStreamUsage)
+	if interrupted {
+		// Deliver the frame a Claude-format client still waits for. Keeping
+		// MoreFramesPending set stops the converter from ending the message.
+		if info.RelayFormat == types.RelayFormatClaude && pendingFrame != "" {
+			if err := HandleStreamFormat(c, info, pendingFrame, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
+				common.SysLog(common.LogText("error handling stream format: %s", err.Error()))
+			}
+		}
+		helper.SendStreamInterrupted(c, info)
+		if notCharged {
+			// The log row's stream status carries the reason next to the
+			// interruption.
+			info.StreamStatus.RecordError(interruptedAnswerNotCharged)
+			return &dto.Usage{}, nil
+		}
+		return usage, nil
+	}
+
+	HandleFinalResponse(c, info, pendingFrame, responseId, createAt, model, systemFingerprint, usage, containStreamUsage)
 
 	return usage, nil
+}
+
+// interruptedAnswerNotCharged says in the log row why a stream the upstream
+// cut was billed nothing.
+const interruptedAnswerNotCharged = "not charged: the channel's interrupted_answer setting does not bill an answer the upstream cut short"
+
+// unfinishedWithoutUsage reports whether a buffered answer has choices, none
+// of them with a finish reason, and no token count.
+func unfinishedWithoutUsage(response *dto.OpenAITextResponse) bool {
+	if len(response.Choices) == 0 || response.Usage.PromptTokens != 0 || response.Usage.CompletionTokens != 0 || response.Usage.TotalTokens != 0 {
+		return false
+	}
+	for _, choice := range response.Choices {
+		if choice.FinishReason != "" {
+			return false
+		}
+	}
+	return true
 }
 
 // observeStreamChoices collects billable function call names and records the
@@ -283,6 +416,19 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 	if oaiError := simpleResponse.GetOpenAIError(); oaiError != nil && oaiError.Type != "" {
 		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
 	}
+	info.ObserveUpstreamCost(string(responseBody))
+
+	// On a channel whose interrupted_answer is "error", an answer the
+	// upstream stopped before any choice finished, without counting it, fails
+	// before anything is written, so the reservation is refunded and another
+	// channel can answer.
+	if info.ChannelOtherSettings.FailsInterruptedAnswers() && unfinishedWithoutUsage(&simpleResponse) {
+		return nil, types.WithOpenAIError(types.OpenAIError{
+			Message: "the upstream ended the answer without a finish reason or usage",
+			Type:    string(types.ErrorTypeUpstreamError),
+			Code:    string(types.ErrorCodeBadResponse),
+		}, http.StatusBadGateway)
+	}
 
 	info.ObserveResponseModel(simpleResponse.Model)
 	for _, choice := range simpleResponse.Choices {
@@ -324,6 +470,34 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 	}
 
 	applyUsagePostProcessing(info, &simpleResponse.Usage, responseBody)
+
+	// After usage, which counts the upstream's text, and before any conversion.
+	// A content that cannot be rewritten leaves the answer as it came.
+	if tails := info.ChannelOtherSettings.ToolCallTextTails(info.UpstreamModelName); len(tails) > 0 {
+		edited, rewritten := responseBody, true
+		stripped := make(map[int]string)
+		for i := range simpleResponse.Choices {
+			message := &simpleResponse.Choices[i].Message
+			text, isText := message.Content.(string)
+			if !isText || len(message.ParseToolCalls()) == 0 {
+				continue
+			}
+			content, ok := stripToolCallTextTail(text, tails)
+			if !ok {
+				continue
+			}
+			if edited, rewritten = replaceJSONText(edited, fmt.Sprintf("choices.%d.message.content", i), text, content); !rewritten {
+				break
+			}
+			stripped[i] = content
+		}
+		if rewritten {
+			responseBody = edited
+			for i, content := range stripped {
+				simpleResponse.Choices[i].Message.SetStringContent(content)
+			}
+		}
+	}
 
 	switch info.RelayFormat {
 	case types.RelayFormatOpenAI:

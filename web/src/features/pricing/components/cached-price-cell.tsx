@@ -28,9 +28,14 @@ import {
   getDynamicPricingSummary,
   isUnconfiguredTaskUsageModel,
 } from '../lib/dynamic-price'
+import {
+  getSummaryGroupPrice,
+  groupPriceTimeCondition,
+  hasGroupPrices,
+} from '../lib/group-prices'
 import { isTokenBasedModel } from '../lib/model-helpers'
 import { withBasePricing } from '../lib/plugin-pricing'
-import { formatPrice, stripTrailingZeros } from '../lib/price'
+import { formatPrice } from '../lib/price'
 import type { PricingModel } from '../types'
 import type { ModelPriceCellOptions } from './model-price-cell'
 
@@ -51,7 +56,9 @@ export function CachedPriceCell(props: {
 
   const model = useMemo(() => withBasePricing(props.model), [props.model])
   const currency = useSystemConfigStore((state) => state.config.currency)
-  const billingTime = useBillingTime(model.billing_expr)
+  const billingTime = useBillingTime(
+    model.billing_expr ?? groupPriceTimeCondition(model)
+  )
   const dynamicSummary = useMemo(
     () =>
       getDynamicPricingSummary(model, {
@@ -61,6 +68,7 @@ export function CachedPriceCell(props: {
         priceRate,
         usdExchangeRate,
         groupRatioMultiplier: getDynamicDisplayGroupRatio(model, selectedGroup),
+        group: selectedGroup,
       }),
     // Currency is read indirectly by the price formatter.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -107,8 +115,8 @@ export function CachedPriceCell(props: {
                   : t('Cache Read')}
               </span>
             )}
-            <span className='font-mono text-sm tabular-nums'>
-              {stripTrailingZeros(entry.formatted)}
+            <span className='font-mono text-sm whitespace-nowrap tabular-nums'>
+              {entry.formatted}
             </span>
           </div>
         ))}
@@ -125,25 +133,28 @@ export function CachedPriceCell(props: {
 
   const isTokenBased = isTokenBasedModel(model)
 
-  if (!isTokenBased || model.cache_ratio == null) {
+  const hasCachePrice = hasGroupPrices(model)
+    ? getSummaryGroupPrice(model, selectedGroup)?.cache_read != null
+    : model.cache_ratio != null
+  if (!isTokenBased || !hasCachePrice) {
     return <span className='text-muted-foreground/30 text-xs'>—</span>
   }
 
-  const cachedPrice = stripTrailingZeros(
-    formatPrice(
-      model,
-      'cache',
-      tokenUnit,
-      showRechargePrice,
-      priceRate,
-      usdExchangeRate,
-      selectedGroup
-    )
+  const cachedPrice = formatPrice(
+    model,
+    'cache',
+    tokenUnit,
+    showRechargePrice,
+    priceRate,
+    usdExchangeRate,
+    selectedGroup
   )
 
   return (
     <div className='max-w-full min-w-0'>
-      <span className='font-mono text-sm tabular-nums'>{cachedPrice}</span>
+      <span className='font-mono text-sm whitespace-nowrap tabular-nums'>
+        {cachedPrice}
+      </span>
       <div className='text-muted-foreground/50 text-[10px]'>
         / {tokenUnitLabel}
       </div>

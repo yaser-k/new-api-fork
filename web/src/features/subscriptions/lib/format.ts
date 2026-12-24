@@ -18,14 +18,55 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { TFunction } from 'i18next'
 
-import dayjs from '@/lib/dayjs'
+import { withPaymentCurrencyName } from '@/lib/currency'
+import { formatDisplayDate, formatFixed, formatNumber } from '@/lib/format'
+import type { PaymentDisplayConfig } from '@/stores/system-config-store'
 
 import type { SubscriptionPlan } from '../types'
 
+/** A plan's price as a buyer reads it. */
+export interface PlanPrice {
+  /** The price, in the currency it is shown in */
+  amount: number
+  /** Fraction digits that currency's amounts are counted to */
+  fractionDigits: number
+  /** Writes an amount of that currency the way the price is written */
+  format: (amount: number) => string
+}
+
+/**
+ * A plan's price as a buyer reads it: in US dollars, or, on a site that prices
+ * plans by the top-up price, the whole amount to pay followed by the name of
+ * the payment currency (`currencyName`, '' for none).
+ */
+export function getPlanPrice(
+  priceAmount: number,
+  payment: PaymentDisplayConfig,
+  currencyName: string,
+  locale?: Intl.LocalesArgument
+): PlanPrice {
+  if (!payment.planPriceByTopupPrice) {
+    return {
+      amount: priceAmount,
+      fractionDigits: 2,
+      format: (amount) => `$${formatFixed(amount, 2, locale)}`,
+    }
+  }
+  return {
+    amount: Math.round(priceAmount * payment.topupPrice),
+    fractionDigits: 0,
+    format: (amount) =>
+      withPaymentCurrencyName(formatNumber(amount, locale), currencyName),
+  }
+}
+
+/** Pass the interface locale (toIntlLocale) so the number uses its digits. */
 export function formatDuration(
   plan: Partial<SubscriptionPlan>,
-  t: TFunction
+  t: TFunction,
+  locale?: Intl.LocalesArgument
 ): string {
+  const count = (value: number) => formatFixed(value, 0, locale)
   const unit = plan?.duration_unit || 'month'
   const value = plan?.duration_value || 1
   const unitLabels: Record<string, string> = {
@@ -37,32 +78,46 @@ export function formatDuration(
   }
   if (unit === 'custom') {
     const seconds = plan?.custom_seconds || 0
-    if (seconds >= 86400) return `${Math.floor(seconds / 86400)} ${t('days')}`
-    if (seconds >= 3600) return `${Math.floor(seconds / 3600)} ${t('hours')}`
-    return `${seconds} ${t('seconds')}`
+    if (seconds >= 86400) {
+      return `${count(Math.floor(seconds / 86400))} ${t('days')}`
+    }
+    if (seconds >= 3600) {
+      return `${count(Math.floor(seconds / 3600))} ${t('hours')}`
+    }
+    return `${count(seconds)} ${t('seconds')}`
   }
-  return `${value} ${unitLabels[unit] || unit}`
+  return `${count(value)} ${unitLabels[unit] || unit}`
 }
 
+/** Pass the interface locale (toIntlLocale) so the number uses its digits. */
 export function formatResetPeriod(
   plan: Partial<SubscriptionPlan>,
-  t: TFunction
+  t: TFunction,
+  locale?: Intl.LocalesArgument
 ): string {
+  const count = (value: number) => formatFixed(value, 0, locale)
   const period = plan?.quota_reset_period || 'never'
   if (period === 'daily') return t('Daily')
   if (period === 'weekly') return t('Weekly')
   if (period === 'monthly') return t('Monthly')
   if (period === 'custom') {
     const seconds = Number(plan?.quota_reset_custom_seconds || 0)
-    if (seconds >= 86400) return `${Math.floor(seconds / 86400)} ${t('days')}`
-    if (seconds >= 3600) return `${Math.floor(seconds / 3600)} ${t('hours')}`
-    if (seconds >= 60) return `${Math.floor(seconds / 60)} ${t('minutes')}`
-    return `${seconds} ${t('seconds')}`
+    if (seconds >= 86400) {
+      return `${count(Math.floor(seconds / 86400))} ${t('days')}`
+    }
+    if (seconds >= 3600) {
+      return `${count(Math.floor(seconds / 3600))} ${t('hours')}`
+    }
+    if (seconds >= 60) {
+      return `${count(Math.floor(seconds / 60))} ${t('minutes')}`
+    }
+    return `${count(seconds)} ${t('seconds')}`
   }
   return t('No Reset')
 }
 
-export function formatTimestamp(ts: number): string {
+/** Solar Hijri for a Persian locale from `toIntlLocale`, see `formatDisplayDate` */
+export function formatTimestamp(ts: number, locale?: string): string {
   if (!ts) return '-'
-  return dayjs(ts * 1000).format('YYYY-MM-DD HH:mm:ss')
+  return formatDisplayDate(ts * 1000, 'YYYY-MM-DD HH:mm:ss', locale)
 }

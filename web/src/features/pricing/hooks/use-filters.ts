@@ -20,18 +20,29 @@ import { useSearch } from '@tanstack/react-router'
 import { useMemo, useCallback, useState } from 'react'
 
 import { useDebounce } from '@/hooks/use-debounce'
+import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import {
   FILTER_ALL,
   SORT_OPTIONS,
   QUOTA_TYPES,
   ENDPOINT_TYPES,
-  DEFAULT_TOKEN_UNIT,
+  MODEL_STATUS_TAGS,
   VIEW_MODES,
   type ViewMode,
 } from '../constants'
-import { filterAndSortModels, extractAllTags } from '../lib/filters'
-import type { ModelOrder, PricingModel, TokenUnit } from '../types'
+import {
+  filterAndSortModels,
+  extractAllTags,
+  toRetiredEntries,
+} from '../lib/filters'
+import { defaultTokenUnit } from '../lib/price'
+import type {
+  ModelOrder,
+  PricingModel,
+  RetiredModel,
+  TokenUnit,
+} from '../types'
 
 type FilterState = {
   search?: string
@@ -53,8 +64,20 @@ function normalizeViewMode(value: unknown): ViewMode {
   return VIEW_MODES.CARD
 }
 
-export function useFilters(models: PricingModel[], modelOrder?: ModelOrder) {
+export function useFilters(
+  liveModels: PricingModel[],
+  modelOrder?: ModelOrder,
+  retiredModels: RetiredModel[] = []
+) {
   const search = useSearch({ from: '/pricing/' })
+  // Retired models are listed with the live ones; the page opens on the live
+  // ones when there are retired models.
+  const models = useMemo(
+    () => [...liveModels, ...toRetiredEntries(retiredModels)],
+    [liveModels, retiredModels]
+  )
+  const defaultTag =
+    retiredModels.length > 0 ? MODEL_STATUS_TAGS.ACTIVE : FILTER_ALL
   const [filterState, setFilterState] = useState<FilterState>(() => ({
     search: search.search,
     sort: search.sort,
@@ -75,9 +98,14 @@ export function useFilters(models: PricingModel[], modelOrder?: ModelOrder) {
   const groupFilter = filterState.group || FILTER_ALL
   const quotaTypeFilter = filterState.quotaType || QUOTA_TYPES.ALL
   const endpointTypeFilter = filterState.endpointType || ENDPOINT_TYPES.ALL
-  const tagFilter = filterState.tag || FILTER_ALL
+  const tagFilter = filterState.tag || defaultTag
+  const defaultUnit = defaultTokenUnit(
+    useSystemConfigStore((state) => state.config.currency.quotaDisplayType)
+  )
   const tokenUnit: TokenUnit =
-    filterState.tokenUnit === 'K' ? 'K' : DEFAULT_TOKEN_UNIT
+    filterState.tokenUnit === 'K' || filterState.tokenUnit === 'M'
+      ? filterState.tokenUnit
+      : defaultUnit
   const viewMode = normalizeViewMode(filterState.view)
   const showRechargePrice = filterState.rechargePrice === true
 
@@ -123,13 +151,13 @@ export function useFilters(models: PricingModel[], modelOrder?: ModelOrder) {
     [updateFilters]
   )
   const setTagFilter = useCallback(
-    (v: string) => updateFilters({ tag: v === FILTER_ALL ? undefined : v }),
-    [updateFilters]
+    (v: string) => updateFilters({ tag: v === defaultTag ? undefined : v }),
+    [updateFilters, defaultTag]
   )
   const setTokenUnit = useCallback(
     (v: TokenUnit) =>
-      updateFilters({ tokenUnit: v === DEFAULT_TOKEN_UNIT ? undefined : v }),
-    [updateFilters]
+      updateFilters({ tokenUnit: v === defaultUnit ? undefined : v }),
+    [updateFilters, defaultUnit]
   )
   const setViewMode = useCallback(
     (v: ViewMode) =>
@@ -142,9 +170,9 @@ export function useFilters(models: PricingModel[], modelOrder?: ModelOrder) {
   )
 
   const availableTags = useMemo(() => {
-    if (!models || models.length === 0) return []
-    return extractAllTags(models)
-  }, [models])
+    if (!liveModels || liveModels.length === 0) return []
+    return extractAllTags(liveModels)
+  }, [liveModels])
 
   const filteredModels = useMemo(() => {
     if (!models || models.length === 0) return []
@@ -177,8 +205,15 @@ export function useFilters(models: PricingModel[], modelOrder?: ModelOrder) {
       groupFilter !== FILTER_ALL ||
       quotaTypeFilter !== QUOTA_TYPES.ALL ||
       endpointTypeFilter !== ENDPOINT_TYPES.ALL ||
-      tagFilter !== FILTER_ALL,
-    [vendorFilter, groupFilter, quotaTypeFilter, endpointTypeFilter, tagFilter]
+      tagFilter !== defaultTag,
+    [
+      vendorFilter,
+      groupFilter,
+      quotaTypeFilter,
+      endpointTypeFilter,
+      tagFilter,
+      defaultTag,
+    ]
   )
 
   const activeFilterCount = useMemo(
@@ -187,8 +222,15 @@ export function useFilters(models: PricingModel[], modelOrder?: ModelOrder) {
       (groupFilter !== FILTER_ALL ? 1 : 0) +
       (quotaTypeFilter !== QUOTA_TYPES.ALL ? 1 : 0) +
       (endpointTypeFilter !== ENDPOINT_TYPES.ALL ? 1 : 0) +
-      (tagFilter !== FILTER_ALL ? 1 : 0),
-    [vendorFilter, groupFilter, quotaTypeFilter, endpointTypeFilter, tagFilter]
+      (tagFilter !== defaultTag ? 1 : 0),
+    [
+      vendorFilter,
+      groupFilter,
+      quotaTypeFilter,
+      endpointTypeFilter,
+      tagFilter,
+      defaultTag,
+    ]
   )
 
   const clearFilters = useCallback(() => {
@@ -226,6 +268,7 @@ export function useFilters(models: PricingModel[], modelOrder?: ModelOrder) {
     setTokenUnit,
     setViewMode,
     setShowRechargePrice,
+    models,
     filteredModels,
     hasActiveFilters,
     activeFilterCount,

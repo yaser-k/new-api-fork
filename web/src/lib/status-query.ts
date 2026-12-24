@@ -18,14 +18,21 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { queryOptions, type QueryClient } from '@tanstack/react-query'
 
+import {
+  applyInterfaceLanguageSettings,
+  toShippedLanguage,
+} from '@/i18n/interface-language-policy'
+import { applyTextOverrides } from '@/i18n/text-overrides'
 import { getStatus } from '@/lib/api'
 import { DEFAULT_SYSTEM_NAME, DEFAULT_LOGO } from '@/lib/constants'
 import {
   useSystemConfigStore,
   type CurrencyConfig,
   type CurrencyDisplayType,
+  type PaymentDisplayConfig,
   type SystemConfig,
   DEFAULT_CURRENCY_CONFIG,
+  DEFAULT_PAYMENT_DISPLAY_CONFIG,
 } from '@/stores/system-config-store'
 
 /**
@@ -55,6 +62,48 @@ function toNumber(value: unknown, fallback: number): number {
     if (!Number.isNaN(parsed)) return parsed
   }
   return fallback
+}
+
+/**
+ * The operator's purchase help link: an http or https address, or a path on
+ * this site. Any other value would be unsafe or useless in a link, so it is
+ * no link.
+ */
+function readHelpLink(value: unknown): string {
+  if (typeof value !== 'string') return ''
+  const link = value.trim()
+  if (/^\/(?![/\\])/.test(link)) return link
+  try {
+    const { protocol } = new URL(link)
+    return protocol === 'http:' || protocol === 'https:' ? link : ''
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * The operator's payment display setting (`interface_setting` on the backend)
+ * and the top-up price. Unset or malformed, amounts to pay show as without it.
+ */
+function readPaymentDisplay(data: StatusData): PaymentDisplayConfig {
+  const currencyNames: Record<string, string> = {}
+  const rawNames = data.payment_currency_names
+  if (rawNames && typeof rawNames === 'object' && !Array.isArray(rawNames)) {
+    for (const [lang, name] of Object.entries(rawNames)) {
+      const code = toShippedLanguage(lang)
+      if (code && typeof name === 'string' && name.trim()) {
+        currencyNames[code] = name.trim()
+      }
+    }
+  }
+  const taxPercent = toNumber(data.payment_tax_percent, 0)
+  return {
+    currencyNames,
+    planPriceByTopupPrice: data.plan_price_by_topup_price === true,
+    topupPrice: toNumber(data.price, DEFAULT_PAYMENT_DISPLAY_CONFIG.topupPrice),
+    taxPercent: Number.isFinite(taxPercent) && taxPercent > 0 ? taxPercent : 0,
+    helpLink: readHelpLink(data.purchase_help_link),
+  }
 }
 
 /**
@@ -99,7 +148,9 @@ export function mapStatusDataToConfig(
     displayTokenStatEnabled: data.display_token_stat_enabled as
       | boolean
       | undefined,
-    currency,
+    // The site's own values; the store derives what this viewer reads.
+    siteCurrency: currency,
+    payment: readPaymentDisplay(data),
   }
 }
 
@@ -144,6 +195,15 @@ async function fetchStatus(): Promise<StatusData | null> {
       }
     }
     writeCachedStatus(status)
+    try {
+      applyTextOverrides(status)
+      applyInterfaceLanguageSettings(status)
+    } catch (err) {
+      if (import.meta.env.DEV) {
+        // eslint-disable-next-line no-console
+        console.warn('[status] Failed to apply interface languages', err)
+      }
+    }
   }
 
   return status

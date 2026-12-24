@@ -111,6 +111,18 @@ export function isWaffoPancakePayment(paymentType: string): boolean {
   return paymentType === PAYMENT_TYPES.WAFFO_PANCAKE
 }
 
+/**
+ * Check if payment method is one of the site's Epay methods: every method
+ * that has no checkout of its own.
+ */
+export function isEpayPayment(paymentType: string): boolean {
+  return (
+    !isStripePayment(paymentType) &&
+    !isWaffoPayment(paymentType) &&
+    !isWaffoPancakePayment(paymentType)
+  )
+}
+
 export interface PaymentProcessors {
   regular: (topupAmount: number, paymentType: string) => Promise<boolean>
   waffo: (topupAmount: number, payMethodIndex: number) => Promise<boolean>

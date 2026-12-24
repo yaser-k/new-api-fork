@@ -43,11 +43,12 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 			return
 		}
 
+		outputProduced := stream.ResponseText.Len() > 0 || stream.ToolUseCount > 0
 		if claudeResponse.StopReason != "" {
-			maybeMarkClaudeRefusal(c, info, claudeResponse.StopReason)
+			maybeMarkClaudeRefusal(c, info, claudeResponse.StopReason, claudeResponse.StopDetails, claudeResponse.Usage, outputProduced)
 		}
 		if claudeResponse.Delta != nil && claudeResponse.Delta.StopReason != nil {
-			maybeMarkClaudeRefusal(c, info, *claudeResponse.Delta.StopReason)
+			maybeMarkClaudeRefusal(c, info, *claudeResponse.Delta.StopReason, claudeResponse.Delta.StopDetails, claudeResponse.Usage, outputProduced)
 		}
 		if claudeResponse.Type == "message_stop" {
 			info.StreamStatus.MarkCompleted()
@@ -145,7 +146,8 @@ func (s *Stream) sendResponsesResults(c *gin.Context, results []relayconvert.Res
 
 func (s *Stream) sendResponsesEvent(c *gin.Context, event relayconvert.ChatToResponsesStreamEvent) *types.NewAPIError {
 	event.Payload.Type = event.Type
-	data, err := common.Marshal(event.Payload)
+	// The client sees its copy of the usage, not the server's own accounting.
+	data, err := common.Marshal(event.Payload.ForClient())
 	if err != nil {
 		return types.NewOpenAIError(err, types.ErrorCodeJsonMarshalFailed, http.StatusInternalServerError, types.ErrOptionWithSkipRetry())
 	}

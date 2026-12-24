@@ -21,6 +21,8 @@ import { RouterProvider, createRouter } from '@tanstack/react-router'
 import { StrictMode } from 'react'
 import ReactDOM from 'react-dom/client'
 
+import { applyInterfaceLanguageSettings } from '@/i18n/interface-language-policy'
+import { applyTextOverrides } from '@/i18n/text-overrides'
 import { installBuildMetadata } from '@/lib/build-metadata'
 import { applyFaviconToDom } from '@/lib/dom-utils'
 import '@/lib/dayjs'
@@ -80,6 +82,8 @@ if (!rootElement) {
     }
     // Cache-first
     const cached = readCachedStatus()
+    applyTextOverrides(cached)
+    applyInterfaceLanguageSettings(cached)
     if (cached?.system_name) apply(cached.system_name as string)
     if (cached?.logo) applyFaviconToDom(cached.logo as string)
 

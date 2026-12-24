@@ -24,6 +24,7 @@ export type VerificationMethod =
   | 'password'
   | 'oauth'
   | 'session'
+  | 'phone'
 export type SecurityProofScope =
   | 'channel.key.read'
   | 'passkey.register'
@@ -122,10 +123,20 @@ export type VerificationInput =
   | { method: 'passkey'; rpID?: string }
   | { method: 'oauth'; provider: string }
   | { method: 'session' }
+  | { method: 'phone'; code: string }
 
 export type RequestVerificationOptions = VerificationOperation & {
   title?: string
   description?: string
+}
+
+/** The phone stage of a sign-in: a code was sent to the account's number. */
+export interface LoginPhoneChallenge {
+  /** The last digits of the number, the only part the server shows */
+  last_digits: string
+  code_length: number
+  /** Seconds before another code can be sent */
+  resend_after: number
 }
 
 export interface LoginChallenge {
@@ -133,6 +144,9 @@ export interface LoginChallenge {
   flow_token: string
   expires_at: number
   methods: VerificationRequirements['methods']
+  /** A code to the account's phone number follows this step */
+  phone_pending?: boolean
+  phone?: LoginPhoneChallenge
 }
 
 export interface RequestLoginVerificationOptions {

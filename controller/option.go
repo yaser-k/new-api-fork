@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -86,7 +87,7 @@ func GetOptions(c *gin.Context) {
 	optionValues := make(map[string]string)
 	common.OptionMapRWMutex.Lock()
 	for k, v := range common.OptionMap {
-		if k == "theme.frontend" || k == "billing_setting.billing_mode" || k == "billing_setting.billing_expr" || k == "ResendKeyConfigured" {
+		if k == "theme.frontend" || k == "billing_setting.billing_mode" || k == "billing_setting.billing_expr" || k == "ResendKeyConfigured" || k == "PhoneVerificationSendSecretConfigured" {
 			continue
 		}
 		value := common.Interface2String(v)
@@ -109,6 +110,11 @@ func GetOptions(c *gin.Context) {
 	}
 	options = append(options, &model.Option{
 		Key: "ResendKeyConfigured", Value: strconv.FormatBool(strings.TrimSpace(common.OptionMap["ResendApiKey"]) != ""),
+	})
+	// The phone code secret is write-only; the settings page learns only
+	// whether one is set.
+	options = append(options, &model.Option{
+		Key: "PhoneVerificationSendSecretConfigured", Value: strconv.FormatBool(common.OptionMap["PhoneVerificationSendSecret"] != ""),
 	})
 	common.OptionMapRWMutex.Unlock()
 	// Display the same effective expressions used by pricing and settlement,
@@ -250,6 +256,43 @@ func UpdateOption(c *gin.Context) {
 			common.ApiErrorT(c, "Cannot enable the email domain restriction. Enter the allowed email domains first.")
 			return
 		}
+	case "PhoneCountryCode", "PhoneTrunkPrefix", "PhoneNationalNumberPattern":
+		if err := model.ValidatePhoneNumberFormatOption(option.Key, option.Value.(string)); err != nil {
+			common.ApiError(c, err)
+			return
+		}
+	case "PhoneVerificationEnabled":
+		// Without both no code can be sent, and every unproved number would
+		// stop its account's sign-in.
+		if option.Value == "true" && (common.PhoneVerificationSendURL == "" || common.PhoneVerificationSendSecret == "") {
+			common.ApiErrorT(c, "Cannot enable phone number verification. Enter the code send address and the signing secret first.")
+			return
+		}
+	case "PhoneVerificationSendURL", "PhoneVerificationSendSecret", "PhoneVerificationCodeLength", "PhoneVerificationCodeValidMinutes",
+		"PhoneVerificationMaxAttempts", "PhoneVerificationResendSeconds", "PhoneVerificationNumberDailyLimit",
+		"PhoneVerificationAddressHourlyLimit", "PhoneVerificationDailyLimit":
+		option.Value = strings.TrimSpace(option.Value.(string))
+		if err := model.ValidatePhoneVerificationOption(option.Key, option.Value.(string)); err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		if (option.Key == "PhoneVerificationSendURL" || option.Key == "PhoneVerificationSendSecret") && option.Value == "" && common.PhoneVerificationEnabled {
+			common.ApiErrorT(c, "Turn phone number verification off before clearing the code send address or the signing secret.")
+			return
+		}
+	case "PhoneVerificationSendSecretConfigured":
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	case "RegisterPhoneHint":
+		if utf8.RuneCountInString(option.Value.(string)) > common.RegisterPhoneHintMaxLength {
+			common.ApiErrorT(c, "The phone number hint must be at most 200 characters")
+			return
+		}
+	case "RegisterPhonePlaceholder":
+		if utf8.RuneCountInString(option.Value.(string)) > common.RegisterPhonePlaceholderMaxLength {
+			common.ApiErrorT(c, "The phone number placeholder must be at most 50 characters")
+			return
+		}
 	case "WeChatAuthEnabled":
 		if option.Value == "true" && common.WeChatServerAddress == "" {
 			common.ApiErrorT(c, "Cannot enable WeChat login. Enter the WeChat login settings first.")
@@ -258,6 +301,12 @@ func UpdateOption(c *gin.Context) {
 	case "TurnstileCheckEnabled":
 		if option.Value == "true" && common.TurnstileSiteKey == "" {
 			common.ApiErrorT(c, "Cannot enable Turnstile verification. Enter the Turnstile settings first.")
+			return
+		}
+	case "InvitationValidHours":
+		hours, err := strconv.Atoi(option.Value.(string))
+		if err != nil || hours < 1 || hours > 720 {
+			common.ApiErrorT(c, "Invitation validity must be between 1 and 720 hours")
 			return
 		}
 	case "TelegramOAuthEnabled":
@@ -328,6 +377,11 @@ func UpdateOption(c *gin.Context) {
 			common.ApiError(c, err)
 			return
 		}
+	case setting.TaskPluginModelsKey:
+		if err = validateTaskPluginModels(option.Value.(string)); err != nil {
+			common.ApiError(c, err)
+			return
+		}
 	case "AutomaticDisableStatusCodes":
 		_, err = operation_setting.ParseHTTPStatusCodeRanges(option.Value.(string))
 		if err != nil {
@@ -337,6 +391,11 @@ func UpdateOption(c *gin.Context) {
 	case "AutomaticRetryStatusCodes":
 		_, err = operation_setting.ParseHTTPStatusCodeRanges(option.Value.(string))
 		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+	case billing_setting.ImagePriceMembersOption:
+		if err = billing_setting.ValidateImagePriceMembers(option.Value.(string)); err != nil {
 			common.ApiError(c, err)
 			return
 		}
@@ -386,6 +445,21 @@ func UpdateOption(c *gin.Context) {
 				common.ApiError(c, err)
 				return
 			}
+		}
+	case operation_setting.InterfaceTextOverridesOption:
+		if err = operation_setting.ValidateInterfaceTextOverrides(option.Value.(string)); err != nil {
+			common.ApiError(c, err)
+			return
+		}
+	case operation_setting.InterfacePaymentTaxPercentOption:
+		if err = operation_setting.ValidateInterfacePaymentTaxPercent(option.Value.(string)); err != nil {
+			common.ApiError(c, err)
+			return
+		}
+	case operation_setting.InterfacePurchaseHelpLinkOption:
+		if err = operation_setting.ValidateInterfacePurchaseHelpLink(option.Value.(string)); err != nil {
+			common.ApiError(c, err)
+			return
 		}
 	case "console_setting.api_info":
 		err = console_setting.ValidateConsoleSettings(option.Value.(string), "ApiInfo")

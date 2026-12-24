@@ -16,10 +16,24 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { formatBillingCurrencyFromUSD } from '@/lib/currency'
+import {
+  formatBillingCurrencyFromUSD,
+  isCurrencyDisplayEnabled,
+} from '@/lib/currency'
+import type { CurrencyDisplayType } from '@/stores/system-config-store'
 
-import { QUOTA_TYPE_VALUES, TOKEN_UNIT_DIVISORS } from '../constants'
+import {
+  DEFAULT_TOKEN_UNIT,
+  QUOTA_TYPE_VALUES,
+  TOKEN_UNIT_DIVISORS,
+} from '../constants'
 import type { PricingModel, TokenUnit, PriceType } from '../types'
+import {
+  getSummaryGroupPrice,
+  groupRequestPrice,
+  groupTokenPrice,
+  hasGroupPrices,
+} from './group-prices'
 import { getConfiguredGroupRatio, getDisplayGroupRatio } from './model-helpers'
 
 // ----------------------------------------------------------------------------
@@ -27,31 +41,12 @@ import { getConfiguredGroupRatio, getDisplayGroupRatio } from './model-helpers'
 // ----------------------------------------------------------------------------
 
 /**
- * Strip trailing zeros from formatted price string while preserving currency symbols
+ * The token unit prices are listed per until the viewer picks one. A site that
+ * counts balance in quota lists the quota 1K tokens use: per 1M tokens the
+ * counts run to seven digits and more.
  */
-export function stripTrailingZeros(formatted: string): string {
-  // Match currency symbol at start, number, and potential 'k' suffix
-  const match = formatted.match(/^([^\d-]*)([-\d,]+\.?\d*)(k?)$/)
-  if (!match) return formatted
-
-  const [, symbol, number, suffix] = match
-
-  // Remove commas for processing
-  const cleanNumber = number.replaceAll(',', '')
-
-  // Convert to number and back to remove trailing zeros
-  const parsed = Number.parseFloat(cleanNumber)
-  if (Number.isNaN(parsed)) return formatted
-
-  // Convert to string, which automatically removes trailing zeros
-  let result = parsed.toString()
-
-  // If the result is in scientific notation, format it properly
-  if (result.includes('e')) {
-    result = parsed.toFixed(20).replace(/\.?0+$/, '')
-  }
-
-  return `${symbol}${result}${suffix}`
+export function defaultTokenUnit(displayType: CurrencyDisplayType): TokenUnit {
+  return displayType === 'TOKENS' ? 'K' : DEFAULT_TOKEN_UNIT
 }
 
 /**
@@ -65,13 +60,13 @@ export function calculateTokenPrice(
   type: PriceType,
   ratio: number
 ): number {
-  const base = model.model_ratio * 2 * ratio
+  const base = (model.model_ratio ?? Number.NaN) * 2 * ratio
 
   switch (type) {
     case 'input':
       return base
     case 'output':
-      return base * model.completion_ratio
+      return base * (model.completion_ratio ?? Number.NaN)
     case 'cache':
       return hasRatio(model.cache_ratio)
         ? base * Number(model.cache_ratio)
@@ -134,7 +129,8 @@ function applyRechargeRate(
   priceRate: number,
   usdExchangeRate: number
 ): number {
-  if (!showWithRecharge) return price
+  // Quota use does not depend on what a top-up costs.
+  if (!showWithRecharge || !isCurrencyDisplayEnabled()) return price
   return (price * priceRate) / usdExchangeRate
 }
 
@@ -155,9 +151,13 @@ export function formatPrice(
     return '-'
   }
 
-  const displayGroupRatio = getDisplayGroupRatio(model, selectedGroup)
-
-  let priceInUSD = calculateTokenPrice(model, type, displayGroupRatio)
+  let priceInUSD = hasGroupPrices(model)
+    ? groupTokenPrice(getSummaryGroupPrice(model, selectedGroup), type)
+    : calculateTokenPrice(
+        model,
+        type,
+        getDisplayGroupRatio(model, selectedGroup)
+      )
   priceInUSD = applyRechargeRate(
     priceInUSD,
     showWithRecharge,
@@ -191,8 +191,13 @@ export function formatGroupPrice(
     return '-'
   }
 
-  const ratio = getConfiguredGroupRatio(groupRatio, group)
-  let priceInUSD = calculateTokenPrice(model, type, ratio)
+  let priceInUSD = hasGroupPrices(model)
+    ? groupTokenPrice(model.group_prices?.[group], type)
+    : calculateTokenPrice(
+        model,
+        type,
+        getConfiguredGroupRatio(groupRatio, group)
+      )
 
   priceInUSD = applyRechargeRate(
     priceInUSD,
@@ -224,8 +229,9 @@ export function formatFixedPrice(
     return '-'
   }
 
-  const ratio = getConfiguredGroupRatio(groupRatio, group)
-  let priceInUSD = (model.model_price || 0) * ratio
+  let priceInUSD = hasGroupPrices(model)
+    ? groupRequestPrice(model.group_prices?.[group])
+    : (model.model_price || 0) * getConfiguredGroupRatio(groupRatio, group)
 
   priceInUSD = applyRechargeRate(
     priceInUSD,
@@ -239,6 +245,22 @@ export function formatFixedPrice(
     digitsSmall: 4,
     abbreviate: false,
   })
+}
+
+/**
+ * Format a price the server lists for a group in USD, its group ratio already
+ * applied, such as a keyed price per image.
+ */
+export function formatListedGroupPrice(
+  priceInUSD: number,
+  showWithRecharge = false,
+  priceRate = 1,
+  usdExchangeRate = 1
+): string {
+  return formatBillingCurrencyFromUSD(
+    applyRechargeRate(priceInUSD, showWithRecharge, priceRate, usdExchangeRate),
+    { digitsLarge: 4, digitsSmall: 4, abbreviate: false }
+  )
 }
 
 /**
@@ -256,9 +278,9 @@ export function formatRequestPrice(
     return '-'
   }
 
-  const displayGroupRatio = getDisplayGroupRatio(model, selectedGroup)
-
-  let priceInUSD = (model.model_price || 0) * displayGroupRatio
+  let priceInUSD = hasGroupPrices(model)
+    ? groupRequestPrice(getSummaryGroupPrice(model, selectedGroup))
+    : (model.model_price || 0) * getDisplayGroupRatio(model, selectedGroup)
 
   priceInUSD = applyRechargeRate(
     priceInUSD,

@@ -33,10 +33,12 @@ import {
   within,
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import i18next from 'i18next'
 import { useState } from 'react'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import type { RequestPluginInstance } from '@/features/task-plugins/types'
+import ru from '@/i18n/locales/ru.json'
 import { api } from '@/lib/api'
 import { createAppQueryClient } from '@/lib/query-client'
 import { ROLE } from '@/lib/roles'
@@ -3193,6 +3195,39 @@ test('a New API channel binds upstream task plugins and publishes their models',
 })
 
 test.each([
+  { language: 'en', tab: 'Other Settings' },
+  { language: 'ru', tab: 'Другие настройки' },
+])(
+  'the last upstream model check time reads YYYY-MM-DD HH:mm:ss in the $language interface',
+  async ({ language, tab }) => {
+    editingChannel = {
+      ...editingChannel,
+      settings: JSON.stringify({
+        // Local time keeps the expected text independent of the time zone.
+        upstream_model_update_last_check_time:
+          new Date(2026, 9, 3, 9, 30).getTime() / 1000,
+      }),
+    }
+    i18next.addResourceBundle('ru', 'translation', ru.translation, true, true)
+    await act(() => i18next.changeLanguage(language))
+    try {
+      const user = userEvent.setup()
+      render(<ConfigurationHarness currentRow={editingChannel} />)
+      await user.click(
+        await screen.findByRole('tab', { name: new RegExp(tab) })
+      )
+
+      expect(
+        screen.getByText('2026-10-03 09:30:00', { exact: false })
+      ).toBeInTheDocument()
+    } finally {
+      await act(() => i18next.changeLanguage('en'))
+      i18next.removeResourceBundle('ru', 'translation')
+    }
+  }
+)
+
+test.each([
   {
     saved: undefined,
     shown: 'InvokeModel (legacy)',
@@ -3332,6 +3367,210 @@ test('a channel without Claude-format answers does not offer response fields to 
   expect(
     screen.queryByRole('textbox', { name: 'Response fields to remove' })
   ).not.toBeInTheDocument()
+})
+
+test('a channel shows its saved upstream cost billing and saves the edited setting', async () => {
+  editingChannel = {
+    ...editingChannel,
+    settings:
+      '{"upstream_cost_billing":{"markup":1.1,"readers":[{"path":"cost.amount","require":{"cost.state":"final"}}]}}',
+  }
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  const requestTab = screen.getByRole('tab', { name: /Request & Response/ })
+  expect(requestTab).toHaveAccessibleName(/Configured/)
+  await user.click(requestTab)
+  const setting = screen.getByRole('textbox', {
+    name: 'Upstream cost billing',
+  })
+  expect(JSON.parse((setting as HTMLTextAreaElement).value)).toEqual({
+    markup: 1.1,
+    readers: [{ path: 'cost.amount', require: { 'cost.state': 'final' } }],
+  })
+  fireEvent.change(setting, {
+    target: {
+      value: ' {"markup": 1.25, "cap": true, "readers": [{"path": "cost"}]} ',
+    },
+  })
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalled())
+  const payload = put.mock.calls[0]?.[1] as { settings: string }
+  expect(JSON.parse(payload.settings).upstream_cost_billing).toEqual({
+    markup: 1.25,
+    cap: true,
+    readers: [{ path: 'cost' }],
+  })
+})
+
+test('an upstream cost billing with a markup for each group is shown again and saved as typed', async () => {
+  editingChannel = {
+    ...editingChannel,
+    settings:
+      '{"upstream_cost_billing":{"markup_by_group":{"basic":1.5,"plus":1.4},"cap":true,"readers":[{"path":"cost.amount"}]}}',
+  }
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  const setting = screen.getByRole('textbox', {
+    name: 'Upstream cost billing',
+  })
+  expect(setting).toHaveAccessibleDescription(/markup_by_group/)
+  expect(JSON.parse((setting as HTMLTextAreaElement).value)).toEqual({
+    markup_by_group: { basic: 1.5, plus: 1.4 },
+    cap: true,
+    readers: [{ path: 'cost.amount' }],
+  })
+  fireEvent.change(setting, {
+    target: {
+      value:
+        '{"markup": 1.1, "markup_by_group": {"basic": 1.5, "Plus": 1.25}, "readers": [{"path": "cost"}]}',
+    },
+  })
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalled())
+  const payload = put.mock.calls[0]?.[1] as { settings: string }
+  expect(JSON.parse(payload.settings).upstream_cost_billing).toEqual({
+    markup: 1.1,
+    markup_by_group: { basic: 1.5, Plus: 1.25 },
+    readers: [{ path: 'cost' }],
+  })
+})
+
+test('clearing the upstream cost billing saves the settings without it', async () => {
+  editingChannel = {
+    ...editingChannel,
+    type: 14,
+    settings:
+      '{"upstream_cost_billing":{"markup":1.1,"readers":[{"path":"cost.amount"}]}}',
+  }
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  const requestTab = screen.getByRole('tab', { name: /Request & Response/ })
+  await user.click(requestTab)
+  fireEvent.change(
+    screen.getByRole('textbox', { name: 'Upstream cost billing' }),
+    { target: { value: '  \n' } }
+  )
+  expect(requestTab).not.toHaveAccessibleName(/Configured/)
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalled())
+  const payload = put.mock.calls[0]?.[1] as { settings: string }
+  expect(JSON.parse(payload.settings)).not.toHaveProperty(
+    'upstream_cost_billing'
+  )
+})
+
+test('an upstream cost billing that is no JSON object is not saved', async () => {
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  const setting = screen.getByRole('textbox', {
+    name: 'Upstream cost billing',
+  })
+  for (const value of ['{"markup": 1.1,', '[{"path":"cost"}]', '1.1']) {
+    fireEvent.change(setting, { target: { value } })
+    await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+    expect(await screen.findByText('Invalid JSON format')).toBeInTheDocument()
+    expect(setting).toHaveAttribute('aria-invalid', 'true')
+  }
+  expect(put).not.toHaveBeenCalled()
+})
+
+test('a channel type without the field keeps its saved upstream cost billing', async () => {
+  editingChannel = {
+    ...editingChannel,
+    type: 20,
+    settings:
+      '{"upstream_cost_billing":{"markup":1.1,"readers":[{"path":"cost.amount"}]}}',
+  }
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  expect(
+    screen.queryByRole('textbox', { name: 'Upstream cost billing' })
+  ).not.toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalled())
+  const payload = put.mock.calls[0]?.[1] as { settings: string }
+  expect(JSON.parse(payload.settings).upstream_cost_billing).toEqual({
+    markup: 1.1,
+    readers: [{ path: 'cost.amount' }],
+  })
+})
+
+test('a saved end-user identifier field loads, marks Request & Response and saves the chosen field', async () => {
+  editingChannel = {
+    ...editingChannel,
+    settings: '{"upstream_end_user_id_field":"safety_identifier"}',
+  }
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  const requestTab = screen.getByRole('tab', { name: /Request & Response/ })
+  expect(requestTab).toHaveAccessibleName(/Configured/)
+  await user.click(requestTab)
+  const select = screen.getByRole('combobox', {
+    name: 'Send end-user identifier',
+  })
+  expect(select).toHaveTextContent('safety_identifier')
+  await user.click(select)
+  await user.click(screen.getByRole('option', { name: 'metadata.user_id' }))
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalled())
+  const payload = put.mock.calls[0]?.[1] as { settings: string }
+  expect(JSON.parse(payload.settings)).toMatchObject({
+    upstream_end_user_id_field: 'metadata.user_id',
+  })
+})
+
+test('choosing no end-user identifier saves the settings without the field', async () => {
+  editingChannel = {
+    ...editingChannel,
+    type: 14,
+    settings: '{"upstream_end_user_id_field":"metadata.user_id"}',
+  }
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  const requestTab = screen.getByRole('tab', { name: /Request & Response/ })
+  await user.click(requestTab)
+  await user.click(
+    screen.getByRole('combobox', { name: 'Send end-user identifier' })
+  )
+  await user.click(screen.getByRole('option', { name: 'None' }))
+  expect(requestTab).not.toHaveAccessibleName(/Configured/)
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalled())
+  const payload = put.mock.calls[0]?.[1] as { settings: string }
+  expect(JSON.parse(payload.settings)).not.toHaveProperty(
+    'upstream_end_user_id_field'
+  )
 })
 
 const loginPlugin: TaskPluginOption = {

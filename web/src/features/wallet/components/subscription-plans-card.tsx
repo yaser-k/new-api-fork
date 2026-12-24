@@ -26,6 +26,7 @@ import {
   dotColorMap,
   textColorMap,
 } from '@/components/status-badge'
+import { PaymentTaxLines } from '@/components/payment-tax-lines'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader } from '@/components/ui/card'
 import { Progress } from '@/components/ui/progress'
@@ -51,23 +52,58 @@ import {
   updateBillingPreference,
 } from '@/features/subscriptions/api'
 import { SubscriptionPurchaseDialog } from '@/features/subscriptions/components/dialogs/subscription-purchase-dialog'
-import { formatDuration, formatResetPeriod } from '@/features/subscriptions/lib'
+import {
+  formatDuration,
+  getPlanPrice,
+  formatResetPeriod,
+} from '@/features/subscriptions/lib'
 import type {
   PlanRecord,
   UserSubscriptionRecord,
 } from '@/features/subscriptions/types'
-import { formatQuota } from '@/lib/format'
+import { usePaymentCurrencyName } from '@/hooks/use-payment-currency-name'
+import { usePurchaseHelpLink } from '@/hooks/use-purchase-help-link'
+import { toIntlLocale } from '@/i18n/languages'
+import {
+  appendPercentSign,
+  formatFixed,
+  formatQuota,
+  formatTimestampToDate,
+} from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
+import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import type { PaymentMethod, TopupInfo } from '../types'
+import { PurchaseHelpLink } from './purchase-help-link'
 
 interface SubscriptionPlansCardProps {
   topupInfo: TopupInfo | null
   onAvailabilityChange?: (available: boolean) => void
   userQuota?: number
   onPurchaseSuccess?: () => void | Promise<void>
+}
+
+// Remembers, in this browser, that the last visit found neither a plan to buy
+// nor a subscription of the user's.
+const NO_PLANS_SEEN_KEY = 'wallet:no-plans-seen'
+
+function readNoPlansSeen(): boolean {
+  try {
+    return window.localStorage.getItem(NO_PLANS_SEEN_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+function rememberNoPlansSeen(none: boolean): void {
+  try {
+    if (none) window.localStorage.setItem(NO_PLANS_SEEN_KEY, '1')
+    else window.localStorage.removeItem(NO_PLANS_SEEN_KEY)
+  } catch {
+    // Without storage the card holds its place on every visit, as before.
+  }
 }
 
 function getEpayMethods(payMethods: PaymentMethod[] = []): PaymentMethod[] {
@@ -100,7 +136,11 @@ export function SubscriptionPlansCard({
   userQuota,
   onPurchaseSuccess,
 }: SubscriptionPlansCardProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const helpLink = usePurchaseHelpLink()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const payment = useSystemConfigStore((state) => state.config.payment)
+  const paymentCurrencyName = usePaymentCurrencyName()
 
   const [plans, setPlans] = useState<PlanRecord[]>([])
   const [activeSubscriptions, setActiveSubscriptions] = useState<
@@ -112,6 +152,7 @@ export function SubscriptionPlansCard({
   const [billingPreference, setBillingPreference] =
     useState('subscription_first')
   const [loading, setLoading] = useState(true)
+  const [hadNoPlans] = useState(readNoPlansSeen)
   const [refreshing, setRefreshing] = useState(false)
 
   const [purchaseOpen, setPurchaseOpen] = useState(false)
@@ -212,6 +253,11 @@ export function SubscriptionPlansCard({
     onAvailabilityChange?.(isAvailable)
   }, [isAvailable, onAvailabilityChange])
 
+  const nothingToShow = plans.length === 0 && !hasAny
+  useEffect(() => {
+    if (!loading) rememberNoPlansSeen(nothingToShow)
+  }, [loading, nothingToShow])
+
   const planTitleMap = useMemo(() => {
     const map = new Map<number, string>()
     for (const p of plans) {
@@ -237,8 +283,15 @@ export function SubscriptionPlansCard({
   }
 
   if (loading) {
+    // The card sits above the top-up form. Where the last visit found nothing
+    // to show, holding its place would make the form jump once that is known.
+    if (hadNoPlans) return null
     return (
-      <Card data-card-hover='false' className='gap-0 overflow-hidden py-0'>
+      <Card
+        data-card-hover='false'
+        data-plans-loading='true'
+        className='gap-0 overflow-hidden py-0'
+      >
         <CardHeader className='border-b p-3 !pb-3 sm:p-5 sm:!pb-5'>
           <Skeleton className='h-6 w-32' />
         </CardHeader>
@@ -254,7 +307,7 @@ export function SubscriptionPlansCard({
     )
   }
 
-  if (plans.length === 0 && !hasAny) {
+  if (nothingToShow) {
     return null
   }
 
@@ -266,7 +319,8 @@ export function SubscriptionPlansCard({
         icon={<Crown className='h-4 w-4' />}
         iconTone='warning'
         disableHoverEffect
-        contentClassName='space-y-4 sm:space-y-5'
+        action={helpLink ? <PurchaseHelpLink /> : null}
+        contentClassName='@container space-y-4 sm:space-y-5'
       >
         {/* My subscriptions & billing preference */}
         <div className='rounded-xl border p-3 sm:p-4'>
@@ -285,7 +339,8 @@ export function SubscriptionPlansCard({
                 />
                 {hasActive ? (
                   <span className={cn(textColorMap.success)}>
-                    {activeSubscriptions.length} {t('active')}
+                    {formatFixed(activeSubscriptions.length, 0, locale)}{' '}
+                    {t('active')}
                   </span>
                 ) : (
                   <span className='text-muted-foreground'>
@@ -296,7 +351,11 @@ export function SubscriptionPlansCard({
                   <>
                     <span className='text-muted-foreground/30'>·</span>
                     <span className='text-muted-foreground'>
-                      {allSubscriptions.length - activeSubscriptions.length}{' '}
+                      {formatFixed(
+                        allSubscriptions.length - activeSubscriptions.length,
+                        0,
+                        locale
+                      )}{' '}
                       {t('expired')}
                     </span>
                   </>
@@ -397,7 +456,7 @@ export function SubscriptionPlansCard({
           {hasAny && (
             <>
               <Separator className='my-3' />
-              <div className='max-h-64 space-y-3 overflow-y-auto pr-1'>
+              <div className='max-h-64 space-y-3 overflow-y-auto pe-1'>
                 {allSubscriptions.map((sub) => {
                   const subscription = sub.subscription
                   const totalAmount = Number(subscription?.amount_total || 0)
@@ -470,14 +529,12 @@ export function SubscriptionPlansCard({
                       </div>
                       <div className='text-muted-foreground mt-1.5'>
                         {endTimeLabel}{' '}
-                        {new Date(
-                          (subscription?.end_time || 0) * 1000
-                        ).toLocaleString()}
+                        {formatTimestampToDate(subscription?.end_time, 'seconds', locale)}
                       </div>
                       {isActive && nextResetTime > 0 && (
                         <div className='text-muted-foreground mt-1'>
                           {t('Next reset')}:{' '}
-                          {new Date(nextResetTime * 1000).toLocaleString()}
+                          {formatTimestampToDate(nextResetTime, 'seconds', locale)}
                         </div>
                       )}
                       <div className='text-muted-foreground mt-1'>
@@ -487,21 +544,29 @@ export function SubscriptionPlansCard({
                             <TooltipTrigger
                               render={<span className='cursor-help' />}
                             >
-                              {formatQuota(usedAmount)}/
-                              {formatQuota(totalAmount)} · {t('Remaining')}{' '}
-                              {formatQuota(remainAmount)}
+                              {formatQuota(usedAmount, locale)}/
+                              {formatQuota(totalAmount, locale)} ·{' '}
+                              {t('Remaining')}{' '}
+                              {formatQuota(remainAmount, locale)}
                             </TooltipTrigger>
                             <TooltipContent>
-                              {t('Raw Quota')}: {usedAmount}/{totalAmount} ·{' '}
-                              {t('Remaining')} {remainAmount}
+                              {t('Raw Quota')}:{' '}
+                              {formatFixed(usedAmount, 0, locale)}/
+                              {formatFixed(totalAmount, 0, locale)} ·{' '}
+                              {t('Remaining')}{' '}
+                              {formatFixed(remainAmount, 0, locale)}
                             </TooltipContent>
                           </Tooltip>
                         ) : (
                           t('Unlimited')
                         )}
                         {totalAmount > 0 && (
-                          <span className='ml-2'>
-                            {t('Used')} {usagePercent}%
+                          <span className='ms-2'>
+                            {t('Used')}{' '}
+                            {appendPercentSign(
+                              formatFixed(usagePercent, 0, locale),
+                              locale
+                            )}
                           </span>
                         )}
                       </div>
@@ -524,26 +589,33 @@ export function SubscriptionPlansCard({
 
         {/* Available plans grid */}
         {plans.length > 0 ? (
-          <div className='grid grid-cols-1 gap-3 2xl:grid-cols-2 2xl:gap-4'>
+          <div className='grid grid-cols-1 gap-3 @2xl:grid-cols-2 @2xl:gap-4 @4xl:grid-cols-3'>
             {plans.map((p, index) => {
               const plan = p?.plan
               if (!plan) return null
               const totalAmount = Number(plan.total_amount || 0)
-              const price = Number(plan.price_amount || 0).toFixed(2)
+              const price = getPlanPrice(
+                Number(plan.price_amount || 0),
+                payment,
+                paymentCurrencyName,
+                locale
+              )
               const isPopular = index === 0 && plans.length > 1
               const limit = Number(plan.max_purchase_per_user || 0)
               const count = planPurchaseCountMap.get(plan.id) || 0
               const reached = limit > 0 && count >= limit
 
               const benefits = [
-                `${t('Validity Period')}: ${formatDuration(plan, t)}`,
-                formatResetPeriod(plan, t) !== t('No Reset')
-                  ? `${t('Quota Reset')}: ${formatResetPeriod(plan, t)}`
+                `${t('Validity Period')}: ${formatDuration(plan, t, locale)}`,
+                formatResetPeriod(plan, t, locale) !== t('No Reset')
+                  ? `${t('Quota Reset')}: ${formatResetPeriod(plan, t, locale)}`
                   : null,
                 totalAmount > 0
-                  ? `${t('Total Quota')}: ${formatQuota(totalAmount)}`
+                  ? `${t('Total Quota')}: ${formatQuota(totalAmount, locale)}`
                   : `${t('Total Quota')}: ${t('Unlimited')}`,
-                limit > 0 ? `${t('Purchase Limit')}: ${limit}` : null,
+                limit > 0
+                  ? `${t('Purchase Limit')}: ${formatFixed(limit, 0, locale)}`
+                  : null,
                 plan.upgrade_group
                   ? `${t('Upgrade Group')}: ${plan.upgrade_group}`
                   : null,
@@ -581,8 +653,14 @@ export function SubscriptionPlansCard({
 
                     <div className='py-2'>
                       <span className='text-primary text-2xl font-bold'>
-                        ${price}
+                        {price.format(price.amount)}
                       </span>
+                      <PaymentTaxLines
+                        amount={price.amount}
+                        format={price.format}
+                        fractionDigits={price.fractionDigits}
+                        className='mt-1.5'
+                      />
                     </div>
 
                     <div className='flex-1 space-y-1.5 pb-3'>
@@ -607,7 +685,9 @@ export function SubscriptionPlansCard({
                           </Button>
                         </TooltipTrigger>
                         <TooltipContent>
-                          {t('Purchase limit reached')} ({count}/{limit})
+                          {t('Purchase limit reached')} (
+                          {formatFixed(count, 0, locale)}/
+                          {formatFixed(limit, 0, locale)})
                         </TooltipContent>
                       </Tooltip>
                     ) : (

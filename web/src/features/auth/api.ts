@@ -18,6 +18,10 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import axios from 'axios'
 
+import {
+  convertDetectedLanguage,
+  currentInterfaceLanguage,
+} from '@/i18n/languages'
 import { api, refreshAuthentication, type RefreshOutcome } from '@/lib/api'
 import { AuthOperationError } from '@/lib/secure-verification'
 import {
@@ -71,6 +75,7 @@ export async function login(payload: LoginPayload): Promise<LoginResponse> {
       {
         username: payload.username,
         ...passwordFields,
+        ...(payload.language ? { language: payload.language } : {}),
       },
       { skipAuthRefresh: true }
     )
@@ -148,13 +153,23 @@ export async function logout(): Promise<ApiResponse> {
 // Password Management
 // ----------------------------------------------------------------------------
 
+// A request that sends an account mail states the interface language as
+// `language` when the browser's own first language is another one. When it is
+// the same, the request's Accept-Language already states it.
+function accountMailLanguage(): { language?: string } {
+  const language = currentInterfaceLanguage()
+  const browser = convertDetectedLanguage(globalThis.navigator?.language ?? '')
+  if (browser === language || browser.split('-')[0] === language) return {}
+  return { language }
+}
+
 // Send password reset email
 export async function sendPasswordResetEmail(
   email: string,
   turnstile?: string
 ): Promise<ApiResponse> {
   const res = await api.get('/api/reset_password', {
-    params: { email, turnstile },
+    params: { email, turnstile, ...accountMailLanguage() },
   })
   return res.data
 }
@@ -246,11 +261,13 @@ export async function telegramLogin(
 // Registration
 // ----------------------------------------------------------------------------
 
-// User registration
+// User registration. The new account keeps the interface language.
 export async function register(payload: RegisterPayload): Promise<ApiResponse> {
-  const res = await api.post(`/api/user/register`, payload, {
-    params: { turnstile: payload.turnstile ?? '' },
-  })
+  const res = await api.post(
+    `/api/user/register`,
+    { ...payload, language: currentInterfaceLanguage() },
+    { params: { turnstile: payload.turnstile ?? '' } }
+  )
   return res.data
 }
 
@@ -260,7 +277,18 @@ export async function sendEmailVerification(
   turnstile?: string
 ): Promise<ApiResponse> {
   const res = await api.get('/api/verification', {
-    params: { email, turnstile },
+    params: { email, turnstile, ...accountMailLanguage() },
+  })
+  return res.data
+}
+
+// Send the sign-up code to a phone number
+export async function sendPhoneVerification(
+  payload: { phone: string; invite_token?: string; language?: string },
+  turnstile?: string
+): Promise<ApiResponse<{ resend_after?: number; code_length?: number }>> {
+  const res = await api.post('/api/verification/phone', payload, {
+    params: { turnstile: turnstile ?? '' },
   })
   return res.data
 }
@@ -278,6 +306,7 @@ export async function bindEmail(
       flow_token: flowToken,
       new_code: newCode,
       old_code: oldCode,
+      language: currentInterfaceLanguage(),
     },
     { singleUseAuthorization: true, signal }
   )

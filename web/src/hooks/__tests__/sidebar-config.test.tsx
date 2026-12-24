@@ -48,7 +48,10 @@ import { api } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { useSidebarConfig } from '../use-sidebar-config'
+import {
+  useIsSidebarModuleVisible,
+  useSidebarConfig,
+} from '../use-sidebar-config'
 import { useSidebarData } from '../use-sidebar-data'
 import { useSidebarView } from '../use-sidebar-view'
 
@@ -66,7 +69,12 @@ afterEach(() => {
   useAuthStore.getState().auth.reset()
 })
 
-function sidebarFor(admin?: object, user?: object, canConfigure = true) {
+function renderWithSidebarSettings<T>(
+  hook: () => T,
+  admin?: object,
+  user?: object,
+  canConfigure = true
+) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
@@ -87,11 +95,16 @@ function sidebarFor(admin?: object, user?: object, canConfigure = true) {
       </QueryClientProvider>
     )
   }
-  const result = renderHook(
+  return renderHook(hook, { wrapper: Wrapper })
+}
+
+function sidebarFor(admin?: object, user?: object, canConfigure = true) {
+  return renderWithSidebarSettings(
     () => useSidebarConfig(useSidebarData().navGroups),
-    { wrapper: Wrapper }
+    admin,
+    user,
+    canConfigure
   )
-  return result
 }
 
 describe('security sidebar visibility', () => {
@@ -139,6 +152,33 @@ describe('security sidebar visibility', () => {
         .some((item) => item.title === 'Security & Access')
     ).toBe(true)
   })
+})
+
+describe('credit sidebar entry', () => {
+  it('links the Wallet entry of the Personal group to the credit page', () => {
+    const { result } = sidebarFor({
+      personal: { enabled: true, topup: true },
+    })
+    const items =
+      result.current.find((group) => group.id === 'personal')?.items ?? []
+    expect(items.find((item) => item.title === 'Wallet')?.url).toBe('/credit')
+  })
+
+  it.each([
+    [undefined, undefined, true],
+    [{ personal: { enabled: true, topup: false } }, undefined, false],
+    [undefined, { personal: { enabled: true, topup: false } }, false],
+  ])(
+    'the top-up setting decides whether links outside the sidebar show the credit page (%j, %j)',
+    (admin, user, visible) => {
+      const { result } = renderWithSidebarSettings(
+        () => useIsSidebarModuleVisible('/credit'),
+        admin,
+        user
+      )
+      expect(result.current).toBe(visible)
+    }
+  )
 })
 
 describe('audit log sidebar entry', () => {

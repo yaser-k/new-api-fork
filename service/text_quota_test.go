@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/base64"
 	"fmt"
 	"math"
 	"net/http/httptest"
@@ -17,6 +18,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	hosttypes "github.com/QuantumNous/new-api/types"
 
 	"github.com/gin-gonic/gin"
@@ -140,6 +142,7 @@ func runFixedPriceAccountingCases(t *testing.T, db, logDB *gorm.DB) {
 		{name: "image quantity exceeds one-image wallet before submission", expression: `tier("image", fixed(0.04)) * image_count`, requestedImages: 4, wallet: 20000, insufficient: true},
 		{name: "image override reserves extra quantity", expression: `tier("image", fixed(0.04)) * image_count`, requestedImages: 1, outboundImages: 4, want: 80000, unit: billingexpr.BillingUnitRequest},
 		{name: "image override cannot exceed remaining wallet", expression: `tier("image", fixed(0.04)) * image_count`, requestedImages: 1, outboundImages: 4, wallet: 40000, reserveInsufficient: true, refund: true},
+		{name: "image override failure refunds both reservations", expression: `tier("image", fixed(0.04)) * image_count`, requestedImages: 1, outboundImages: 4, refund: true},
 		{name: "task retry holds a pricier channel and refunds all of it", expression: flat, retryReservation: 40000, refund: true},
 		{name: "task retry cannot exceed remaining wallet", expression: flat, retryReservation: 40000, wallet: 20000, reserveInsufficient: true, refund: true},
 	} {
@@ -202,7 +205,11 @@ func runFixedPriceAccountingCases(t *testing.T, db, logDB *gorm.DB) {
 						assert.Equal(t, reservation, info.Billing.GetPreConsumedQuota())
 					} else {
 						require.Nil(t, reserveErr)
-						assert.Equal(t, tc.want, info.Billing.GetPreConsumedQuota())
+						reserved := reservation * tc.outboundImages / tc.requestedImages
+						assert.Equal(t, reserved, info.Billing.GetPreConsumedQuota())
+						held, err := model.GetUserQuota(user.Id, true)
+						require.NoError(t, err)
+						assert.Equal(t, quota-reserved, held, "the wallet holds the first reservation and the override's extra quantity")
 					}
 				}
 				if tc.retryReservation > 0 {
@@ -532,6 +539,30 @@ func TestCalculateTextQuotaSummaryUsesGeminiBillingUsageBeforeTopLevelUsage(t *t
 	require.Equal(t, 7, summary.CacheTokens)
 	require.Equal(t, 128, summary.TotalTokens)
 	require.Equal(t, 145, summary.Quota)
+}
+
+// A Gemini transcription answer's usage (the measured 10.85 s request: 272 audio prompt tokens and 18
+// text output tokens) is priced by the audio quota, its audio at the model's audio ratio. The ratios
+// are illustrative.
+func TestCalculateAudioQuotaPricesGeminiTranscriptionUsage(t *testing.T) {
+	savedAudio, savedCompletion := ratio_setting.AudioRatio2JSONString(), ratio_setting.CompletionRatio2JSONString()
+	t.Cleanup(func() {
+		require.NoError(t, ratio_setting.UpdateAudioRatioByJSONString(savedAudio))
+		require.NoError(t, ratio_setting.UpdateCompletionRatioByJSONString(savedCompletion))
+	})
+	require.NoError(t, ratio_setting.UpdateAudioRatioByJSONString(`{"gemini-3.5-transcribe":4}`))
+	require.NoError(t, ratio_setting.UpdateCompletionRatioByJSONString(`{"gemini-3.5-transcribe":4}`))
+
+	quota, clamp := calculateAudioQuota(QuotaInfo{
+		InputDetails:  TokenDetails{AudioTokens: 272},
+		OutputDetails: TokenDetails{TextTokens: 18},
+		ModelName:     "gemini-3.5-transcribe",
+		ModelRatio:    0.5,
+		GroupRatio:    1,
+	})
+	require.Nil(t, clamp)
+	// (0 text + 18 * 4 completion + 272 * 4 audio) * 0.5 model ratio
+	assert.Equal(t, 580, quota)
 }
 
 func TestCalculateTextQuotaSummaryUsesOpenAIBillingUsageBeforeTopLevelUsage(t *testing.T) {
@@ -1487,6 +1518,39 @@ func TestClaudeCacheOnlyUsageRemainsBillable(t *testing.T) {
 	}
 }
 
+// The refusal waiver settles a refusal before any output at zero also when its
+// prompt was read from or written to the cache, which hasBillableUsage now
+// counts as billable on its own (TestClaudeCacheOnlyUsageRemainsBillable).
+func TestClaudeRefusalWaiverSettlesCacheOnlyUsageAtZero(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const reason = "claude_refusal_before_output category=cyber"
+	for _, tc := range []struct {
+		name  string
+		usage dto.ClaudeUsage
+	}{
+		{name: "one-hour cache write", usage: dto.ClaudeUsage{CacheCreationInputTokens: 20000, CacheCreation: &dto.ClaudeCacheCreationUsage{Ephemeral1hInputTokens: 20000}}},
+		{name: "cache read", usage: dto.ClaudeUsage{CacheReadInputTokens: 100}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			common.SetContextKey(ctx, constant.ContextKeyBillingExemptReason, reason)
+			info := &relaycommon.RelayInfo{
+				RelayFormat:     types.RelayFormatClaude,
+				OriginModelName: "claude-opus-4-8",
+				PriceData: hosttypes.PriceData{
+					ModelRatio: 2.5, CompletionRatio: 5, CacheRatio: 0.1,
+					CacheCreationRatio: 1.25, CacheCreation5mRatio: 1.25, CacheCreation1hRatio: 2,
+					GroupRatioInfo: hosttypes.GroupRatioInfo{GroupRatio: 1},
+				},
+			}
+			usage := &dto.Usage{UsageSemantic: dto.BillingUsageSemanticAnthropic, BillingUsage: dto.NewClaudeMessagesBillingUsage(&tc.usage)}
+			summary := calculateTextQuotaSummary(ctx, info, effectiveBillingUsage(usage))
+			assert.Equal(t, reason, summary.BillingExemptReason)
+			assert.Zero(t, summary.Quota)
+		})
+	}
+}
+
 func TestCalculateTextQuotaSummaryDoesNotApplyRequestMultipliersToToolSurcharge(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
@@ -1704,4 +1768,58 @@ func TestPostTextConsumeQuotaLogsMissingUsageAsStructuredContent(t *testing.T) {
 	assert.Equal(t, []any{
 		map[string]any{"key": "Upstream returned no usage, so nothing was charged (possibly an upstream timeout)"},
 	}, other["content_parts"])
+}
+
+func TestPostTextConsumeQuotaBillsPublicPriceModelsByTheirBillingExpression(t *testing.T) {
+	truncate(t)
+	const userID, channelID = 64, 64
+	seedUser(t, userID, 1_000_000)
+	seedChannel(t, channelID)
+	gin.SetMode(gin.TestMode)
+	usePublicPriceExpressions(t,
+		map[string]string{"routed-model": "tiered_expr", "plain-model": "tiered_expr"},
+		map[string]string{"routed-model": `tier("public", p * 6 + c * 30)`},
+	)
+	// A request rule doubles the price of requests on route b.
+	expression := `(tier("base", p * 3 + c * 15)) * (param("route") == "b" ? 2 : 1)`
+	usage := &dto.Usage{PromptTokens: 1000, CompletionTokens: 500, TotalTokens: 1500}
+	for _, tc := range []struct {
+		model    string
+		internal bool
+	}{{"routed-model", true}, {"plain-model", false}} {
+		t.Run(tc.model, func(t *testing.T) {
+			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			ctx.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)
+			snapshot := makeSnapshot(expression, 1, 1000, 0)
+			snapshot.ModelName = tc.model
+			info := &relaycommon.RelayInfo{
+				UserId:                userID,
+				OriginModelName:       tc.model,
+				UsingGroup:            "default",
+				StartTime:             time.Now(),
+				RelayFormat:           types.RelayFormatOpenAI,
+				ChannelMeta:           &relaycommon.ChannelMeta{ChannelId: channelID},
+				PriceData:             hosttypes.PriceData{GroupRatioInfo: hosttypes.GroupRatioInfo{GroupRatio: 1}},
+				TieredBillingSnapshot: snapshot,
+				BillingRequestInput:   &billingexpr.RequestInput{Body: []byte(`{"route":"b"}`)},
+			}
+
+			PostTextConsumeQuota(ctx, info, usage, nil)
+
+			log := getLastLog(t)
+			require.NotNil(t, log)
+			// (1000 * $3 + 500 * $15) per 1M tokens, doubled on route b: $0.021.
+			assert.Equal(t, 10500, log.Quota)
+			var other map[string]any
+			require.NoError(t, common.UnmarshalJsonStr(log.Other, &other))
+			assert.Equal(t, base64.StdEncoding.EncodeToString([]byte(expression)), other["expr_b64"], "the stored expression is the billing expression")
+			assert.Equal(t, "base", other["matched_tier"])
+			assert.Equal(t, []any{map[string]any{"cond": `param("route") == "b"`, "multiplier": float64(2), "matched": true}}, other["request_rules"])
+			if tc.internal {
+				assert.Equal(t, true, other["expr_internal"])
+			} else {
+				assert.NotContains(t, other, "expr_internal")
+			}
+		})
+	}
 }

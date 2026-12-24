@@ -2,6 +2,7 @@ package claude
 
 import (
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -27,14 +28,38 @@ func stopReasonClaude2OpenAI(reason string) string {
 	return relayconvert.StopReasonClaudeToOpenAI(reason)
 }
 
-func maybeMarkClaudeRefusal(c *gin.Context, info *relaycommon.RelayInfo, stopReason string) {
-	if c == nil {
+// maybeMarkClaudeRefusal records a refusal for the logs. A refusal that came
+// before any output (no output produced and a final output_tokens of 0) is
+// not billed by Anthropic unless its stop_details category is a billed one,
+// so it is marked to settle at zero; a mid-stream refusal stays billed.
+func maybeMarkClaudeRefusal(c *gin.Context, info *relaycommon.RelayInfo, stopReason string, stopDetails json.RawMessage, usage *dto.ClaudeUsage, outputProduced bool) {
+	if c == nil || !strings.EqualFold(stopReason, "refusal") {
 		return
 	}
-	if strings.EqualFold(stopReason, "refusal") {
-		info.PerformanceBusinessRejection = true
-		common.SetContextKey(c, constant.ContextKeyAdminRejectReason, "claude_stop_reason=refusal")
+	info.PerformanceBusinessRejection = true
+	common.SetContextKey(c, constant.ContextKeyAdminRejectReason, "claude_stop_reason=refusal")
+
+	settings := model_setting.GetClaudeSettings()
+	if !settings.RefusalBillingWaiverEnabled || usage == nil || usage.OutputTokens != 0 || outputProduced {
+		return
 	}
+	// Without stop_details the category is unknown, so the refusal stays billed.
+	var details struct {
+		Category *string `json:"category"`
+	}
+	if common.GetJsonType(stopDetails) != "object" || common.Unmarshal(stopDetails, &details) != nil {
+		return
+	}
+	category := "null"
+	if details.Category != nil && *details.Category != "" {
+		category = *details.Category
+	}
+	if settings.IsRefusalCategoryBilled(category) {
+		return
+	}
+	reason := "claude_refusal_before_output category=" + category
+	common.SetContextKey(c, constant.ContextKeyBillingExemptReason, reason)
+	logger.LogInfo(c, common.LogText("Claude refusal before any output settles at 0: %s", reason))
 }
 
 func StreamResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.ChatCompletionsStreamResponse {
@@ -122,6 +147,16 @@ func NewStream(c *gin.Context, info *relaycommon.RelayInfo) *Stream {
 }
 
 func (s *Stream) HandleData(c *gin.Context, info *relaycommon.RelayInfo, data string) *types.NewAPIError {
+	// A line that one of the channel's cost readers matched and that is no
+	// Messages stream event is the upstream's own receipt: it is read and
+	// never forwarded.
+	if info.ObserveUpstreamCost(data) {
+		switch gjson.Get(data, "type").Str {
+		case "message_start", "content_block_start", "content_block_delta", "content_block_stop", "message_delta", "message_stop", "ping", "error":
+		default:
+			return nil
+		}
+	}
 	var claudeResponse dto.ClaudeResponse
 	err := common.UnmarshalJsonStr(data, &claudeResponse)
 	if err != nil {
@@ -134,11 +169,12 @@ func (s *Stream) HandleData(c *gin.Context, info *relaycommon.RelayInfo, data st
 	if claudeResponse.Type == "message_start" && claudeResponse.Message != nil {
 		info.ObserveResponseModel(claudeResponse.Message.Model)
 	}
+	outputProduced := s.ResponseText.Len() > 0 || s.ToolUseCount > 0
 	if claudeResponse.StopReason != "" {
-		maybeMarkClaudeRefusal(c, info, claudeResponse.StopReason)
+		maybeMarkClaudeRefusal(c, info, claudeResponse.StopReason, claudeResponse.StopDetails, claudeResponse.Usage, outputProduced)
 	}
 	if claudeResponse.Delta != nil && claudeResponse.Delta.StopReason != nil {
-		maybeMarkClaudeRefusal(c, info, *claudeResponse.Delta.StopReason)
+		maybeMarkClaudeRefusal(c, info, *claudeResponse.Delta.StopReason, claudeResponse.Delta.StopDetails, claudeResponse.Usage, outputProduced)
 	}
 	if claudeResponse.Type == "message_stop" {
 		info.StreamStatus.MarkCompleted()
@@ -353,6 +389,19 @@ func (s *Stream) Finish(c *gin.Context, info *relaycommon.RelayInfo, streamErr *
 	}
 	completeClaudeStreamUsage(c, info, s.ClaudeResponseInfo)
 
+	// An upstream that stopped without message_stop ends the client's stream
+	// with one error event in place of the closing frames below.
+	if helper.UpstreamStreamInterrupted(c, info) {
+		helper.SendStreamInterrupted(c, info)
+		return s.Usage, nil
+	}
+	// A stream without a single event on a channel that does not charge such
+	// failures is left to WaiveEmptyStreamFailure, which fails the attempt so
+	// another channel can answer; closing frames written here would end the
+	// client's stream first.
+	if info.ChannelSetting.NoChargeEmptyFailure && info.StreamStatus.EndedWithoutEvent() {
+		return s.Usage, nil
+	}
 	switch info.RelayFormat {
 	case types.RelayFormatOpenAI:
 		if info.ShouldIncludeUsage {
@@ -385,13 +434,19 @@ func (s *Stream) Finish(c *gin.Context, info *relaycommon.RelayInfo, streamErr *
 // completeClaudeStreamUsage fills the usage a stream left unreported from the
 // streamed content and finalizes its billing usage.
 func completeClaudeStreamUsage(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo) {
+	// A stream that ended before message_start and before any output reached
+	// no billable upstream work, so its usage stays zero and nothing is billed.
+	outputProduced := claudeInfo.ResponseText.Len() > 0 || claudeInfo.ToolUseCount > 0
+	upstreamEventReceived := claudeInfo.MessageStarted || outputProduced
 	// Claude input_tokens excludes cache reads and writes, so a fully cached
-	// prompt reports zero input; the prompt is uncounted only when the total
-	// with cache is zero as well. Zero output is uncounted only when content
-	// was streamed, so a refusal before any output keeps its zeros.
+	// prompt reports zero input; prompt figures the upstream reported, cache
+	// included, are billed as reported, and the prompt is uncounted only when
+	// the total with cache is zero as well. Zero output is uncounted only when
+	// text or tool_use blocks were streamed, so a refusal before any output
+	// keeps its zeros.
 	missingInputUsage := buildOpenAIStyleUsageFromClaudeUsage(claudeInfo.Usage).PromptTokens == 0
-	missingOutputUsage := claudeInfo.Usage.CompletionTokens == 0 && claudeInfo.ResponseText.Len() > 0
-	if missingInputUsage || missingOutputUsage || !claudeInfo.Done {
+	missingOutputUsage := claudeInfo.Usage.CompletionTokens == 0 && outputProduced
+	if upstreamEventReceived && (missingInputUsage || missingOutputUsage || !claudeInfo.Done) {
 		if common.DebugEnabled {
 			common.SysLog(common.LogText("claude response usage is not complete, maybe upstream error"))
 		}
@@ -437,8 +492,9 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 	if claudeError := claudeResponse.GetClaudeError(); claudeError != nil && claudeError.Type != "" {
 		return types.WithClaudeError(*claudeError, http.StatusInternalServerError)
 	}
+	info.ObserveUpstreamCost(string(data))
 	info.ObserveResponseModel(claudeResponse.Model)
-	maybeMarkClaudeRefusal(c, info, claudeResponse.StopReason)
+	maybeMarkClaudeRefusal(c, info, claudeResponse.StopReason, claudeResponse.StopDetails, claudeResponse.Usage, len(claudeResponse.Content) > 0)
 	if claudeInfo.Usage == nil {
 		claudeInfo.Usage = &dto.Usage{}
 	}
@@ -462,7 +518,7 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 	case types.RelayFormatOpenAI:
 		openaiResponse := ResponseClaude2OpenAI(&claudeResponse)
 		openaiResponse.Usage = buildOpenAIStyleUsageFromClaudeUsage(claudeInfo.Usage)
-		responseData, err = common.Marshal(openaiResponse)
+		responseData, err = common.Marshal(openaiResponse.ForClient())
 		if err != nil {
 			return types.NewError(err, types.ErrorCodeBadResponseBody)
 		}
@@ -478,7 +534,7 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		if responseID := helper.GetResponseID(c); responseID != "" {
 			responsesResponse.ID = responseID
 		}
-		responseData, err = common.Marshal(responsesResponse)
+		responseData, err = common.Marshal(responsesResponse.ForClient())
 		if err != nil {
 			return types.NewError(err, types.ErrorCodeBadResponseBody)
 		}

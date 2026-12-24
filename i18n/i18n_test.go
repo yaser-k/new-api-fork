@@ -20,8 +20,8 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// The web console saves its own language codes (zhCN, zhTW, fr, ...) in the
-// user setting; backend messages must follow them, and languages without a
+// The web console saves its own language codes (zhCN, zhTW, fa, fr, ...) in
+// the user setting; backend messages must follow them, and languages without a
 // backend locale fall back to English.
 func TestLanguageFromUserSetting(t *testing.T) {
 	require.NoError(t, Init())
@@ -37,6 +37,9 @@ func TestLanguageFromUserSetting(t *testing.T) {
 		{"zh-Hant-TW", LangZhTW},
 		{"zh", LangZhCN},
 		{"en", LangEn},
+		{"fa", LangFa},
+		{"fa-IR", LangFa},
+		{"fa_IR", LangFa},
 		{"fr", LangEn},
 		{"ja", LangEn},
 	} {
@@ -82,6 +85,8 @@ func TestBackendMessageLanguage(t *testing.T) {
 	quota := map[string]any{"Remaining": "$0.10"}
 	const english = "Insufficient user quota, remaining quota: $0.10"
 	const chinese = "用户额度不足, 剩余额度: $0.10"
+	// The amount is isolated (FSI ... PDI) so it keeps its order in right-to-left text.
+	const persian = "سهمیۀ کاربر کافی نیست؛ سهمیۀ باقی‌مانده: \u2068$0.10\u2069"
 	for _, tc := range []struct {
 		name            string
 		defaultLanguage string
@@ -97,6 +102,10 @@ func TestBackendMessageLanguage(t *testing.T) {
 		{"header in a language without a locale", "zh-CN", "", "fr-FR", english},
 		{"saved language wins over the header", "", "zhTW", "en-US", "使用者額度不足，剩餘額度：$0.10"},
 		{"saved language", "zh-CN", "en", "", english},
+		{"saved Persian", "", "fa", "en-US", persian},
+		{"Persian header", "", "", "fa-IR,fa;q=0.9,en;q=0.8", persian},
+		{"nothing stated with a Persian default", "fa", "", "", persian},
+		{"header wins over a Persian default", "fa", "", "en-US", english},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			common.DefaultLanguage = tc.defaultLanguage
@@ -155,6 +164,68 @@ func TestLocalesRenderEveryKey(t *testing.T) {
 	}
 }
 
+// A mail names the language its text is written in, and the wrapper and every
+// paragraph carry that language's direction: a right-to-left language reads
+// right to left and a left-to-right one keeps its layout. A language without a
+// backend locale is written, and laid out, in English.
+func TestEmailBodyCarriesLanguageAndDirection(t *testing.T) {
+	require.NoError(t, Init())
+	previous := common.DefaultLanguage
+	t.Cleanup(func() { common.DefaultLanguage = previous })
+	common.DefaultLanguage = ""
+	const ltr = ` dir="ltr" style="direction:ltr;text-align:left"`
+	const rtl = ` dir="rtl" style="direction:rtl;text-align:right"`
+
+	assert.Equal(t, common.EmailBody(`<div lang="en"`+ltr+`><p`+ltr+`>Hello.</p><p`+ltr+`>Bye.</p></div>`), EmailBody("en-US", "Hello.", "Bye."))
+	assert.Equal(t, common.EmailBody(`<div lang="fa"`+rtl+`><p`+rtl+`>سلام.</p><p`+rtl+`>خداحافظ.</p></div>`), emailBodyIn("fa", []string{"سلام.", "خداحافظ."}))
+
+	for _, tc := range []struct {
+		defaultLanguage string
+		lang            string
+		want            string
+	}{
+		{"", "fr", `<div lang="en"` + ltr + `>`},
+		{"", "zhTW", `<div lang="zh-TW"` + ltr + `>`},
+		{"", "", `<div lang="en"` + ltr + `>`},
+		{"zh-CN", "", `<div lang="zh-CN"` + ltr + `>`},
+	} {
+		common.DefaultLanguage = tc.defaultLanguage
+		assert.True(t, strings.HasPrefix(string(EmailBody(tc.lang, "x")), tc.want), "%q with default %q", tc.lang, tc.defaultLanguage)
+	}
+
+	// The direction comes from the script a language tag names or implies.
+	for lang, direction := range map[string]string{
+		"ar-EG": rtl, "he": rtl, "ur": rtl, "ckb": rtl, "az-Arab": rtl, "dv": rtl,
+		"ku": ltr, "az": ltr, "zh-CN": ltr, "ja": ltr,
+	} {
+		assert.Equal(t, common.EmailBody(`<div lang="`+lang+`"`+direction+`></div>`), emailBodyIn(lang, nil), lang)
+	}
+}
+
+// A code, a link or a host name stays whole and left to right inside a mail of
+// either direction: escaped, and with no added character to be copied with it.
+func TestEmailLTRKeepsLeftToRightTextWhole(t *testing.T) {
+	assert.Equal(t, `<span dir="ltr">https://example.org/user/reset?email=a@example.org&amp;token=3fa9</span>`,
+		EmailLTR("https://example.org/user/reset?email=a@example.org&token=3fa9"))
+	assert.Equal(t, `<span dir="ltr">&lt;b&gt;3fa9c1</span>`, EmailLTR("<b>3fa9c1"))
+}
+
+// A code is a block of its own, placed as it is between the paragraphs of a
+// mail of either direction: centred, left to right, large, bold and monospace,
+// its characters spaced by letter-spacing, its background set with a text
+// colour, and holding no character but the escaped code, marked strong.
+func TestEmailCodeIsABlockOfItsOwn(t *testing.T) {
+	const block = `<div dir="ltr" style="direction:ltr;text-align:center;margin:16px 0;padding:12px 16px;` +
+		`background-color:#f3f4f6;color:#111827;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono','Courier New',monospace;` +
+		`font-size:28px;font-weight:bold;line-height:1.4;letter-spacing:6px">`
+	assert.Equal(t, block+`<strong>3fa9c1</strong></div>`, EmailCode("3fa9c1"))
+	assert.Equal(t, block+`<strong>&lt;b&gt;3fa9</strong></div>`, EmailCode("<b>3fa9"))
+
+	const rtl = ` dir="rtl" style="direction:rtl;text-align:right"`
+	assert.Equal(t, common.EmailBody(`<div lang="fa"`+rtl+`><p`+rtl+`>کد تأیید</p>`+block+`<strong>3fa9c1</strong></div><p`+rtl+`>خداحافظ.</p></div>`),
+		emailBodyIn("fa", []string{"کد تأیید", EmailCode("3fa9c1"), "خداحافظ."}))
+}
+
 // Web console responses carry the English source text as message_key plus its
 // params, and the web console translates them. The backend sends the same body
 // whatever language the request asks for.
@@ -193,7 +264,7 @@ func TestWebConsoleMessageResponse(t *testing.T) {
 }
 
 // Server log lines are English. DEFAULT_LANGUAGE=zh-CN prints the Chinese text of
-// the lines that have one in common/log_text.zh-CN.json.
+// the lines that have one in common/log_text.zh-CN.json; Persian has none.
 func TestServerLogLanguage(t *testing.T) {
 	t.Cleanup(func() { common.SetLogLanguage("") })
 	const line = "channel #%d has %d unfinished tasks"
@@ -203,5 +274,7 @@ func TestServerLogLanguage(t *testing.T) {
 	assert.Equal(t, "a line without a Chinese text: x", common.LogText("a line without a Chinese text: %s", "x"))
 	assert.Equal(t, "任务进度轮询开始", common.LogText("task progress polling started"))
 	common.SetLogLanguage("en")
+	assert.Equal(t, "channel #7 has 2 unfinished tasks", common.LogText(line, 7, 2))
+	common.SetLogLanguage("fa")
 	assert.Equal(t, "channel #7 has 2 unfinished tasks", common.LogText(line, 7, 2))
 }

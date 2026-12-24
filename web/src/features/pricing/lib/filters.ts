@@ -23,18 +23,26 @@ import {
   QUOTA_TYPES,
   QUOTA_TYPE_VALUES,
   ENDPOINT_TYPES,
+  MODEL_STATUS_TAGS,
   type QuotaTypeOption,
   type SortOption,
 } from '../constants'
-import type { ModelOrder, PricingModel } from '../types'
+import type { ModelOrder, PricingModel, RetiredModel } from '../types'
 import { compileBillingExpression } from './billing-expression/parser'
 import { visitExpression } from './billing-expression/types'
 import {
   getCardExamplePrice,
   getDynamicPricingSummary,
+  getDynamicPricingTiers,
   hasTaskUsageSchema,
   isUnconfiguredTaskUsageModel,
 } from './dynamic-price'
+import {
+  getSummaryGroupPrice,
+  groupRequestPrice,
+  groupTokenPrice,
+  hasGroupPrices,
+} from './group-prices'
 import { isTokenBasedModel } from './model-helpers'
 import { withBasePricing } from './plugin-pricing'
 import { calculateTokenPrice } from './price'
@@ -90,7 +98,18 @@ export function getModelQuotaType(
 ): Exclude<QuotaTypeOption, 'all'> | undefined {
   const model = withBasePricing(listedModel)
   // Task-usage models retain their own category.
-  if (hasTaskUsageSchema(model)) return QUOTA_TYPES.TASK
+  if (hasTaskUsageSchema(model) || model.task_billing) return QUOTA_TYPES.TASK
+
+  // Expression prices sent per group come as tiers: they price per request
+  // when every tier does.
+  const tiers = hasGroupPrices(model) ? getDynamicPricingTiers(model) : []
+  if (tiers.length > 0) {
+    return tiers.every(
+      (tier) => !('unitPrices' in tier) && tier.billingUnit === 'request'
+    )
+      ? QUOTA_TYPES.REQUEST
+      : QUOTA_TYPES.TOKEN
+  }
 
   if (model.billing_mode === 'tiered_expr' && model.billing_expr) {
     const compiled = compileBillingExpression(model.billing_expr)
@@ -157,13 +176,15 @@ const PRICE_SORTS: Partial<
 
 /**
  * Base USD price shown on the model card: input/output per 1M tokens, request
- * per call (task models use their first usage example). Undefined when the
+ * per call (task models use their first usage example). Prices sent per group
+ * have no base price: the card's group price stands in. Undefined when the
  * model has no price of that kind.
  */
 function getSortPrice(
   listedModel: PricingModel,
   kind: SortPriceKind
 ): number | undefined {
+  if (listedModel.retired) return undefined
   const model = withBasePricing(listedModel)
   if (kind === 'request') {
     const example = getCardExamplePrice(model, { tokenUnit: 'M' })
@@ -176,7 +197,10 @@ function getSortPrice(
         (entry) => entry.field === 'fixedPrice' || entry.field === 'modelPrice'
       )?.value
     }
-    return isTokenBasedModel(model) ? undefined : model.model_price
+    if (isTokenBasedModel(model)) return undefined
+    return hasGroupPrices(model)
+      ? definedPrice(groupRequestPrice(getSummaryGroupPrice(model)))
+      : model.model_price
   }
   if (summary) {
     const field = kind === 'input' ? 'inputPrice' : 'outputPrice'
@@ -187,7 +211,14 @@ function getSortPrice(
   if (!isTokenBasedModel(model) || isUnconfiguredTaskUsageModel(model)) {
     return undefined
   }
+  if (hasGroupPrices(model)) {
+    return definedPrice(groupTokenPrice(getSummaryGroupPrice(model), kind))
+  }
   return calculateTokenPrice(model, kind, 1)
+}
+
+function definedPrice(price: number): number | undefined {
+  return Number.isNaN(price) ? undefined : price
 }
 
 function compareModelNames(a: PricingModel, b: PricingModel): number {
@@ -225,8 +256,12 @@ export function sortModels(
     const price = new Map(
       sorted.map((m) => [m, getSortPrice(m, priceSort.kind)])
     )
-    // Models without this kind of price stay last in both directions
+    // Models without this kind of price stay last in both directions,
+    // followed by the retired models
     sorted.sort((a, b) => {
+      if (a.retired || b.retired) {
+        return Number(!!a.retired) - Number(!!b.retired)
+      }
       const priceA = price.get(a)
       const priceB = price.get(b)
       if (priceA === undefined || priceB === undefined) {
@@ -238,14 +273,15 @@ export function sortModels(
   }
 
   if (MODEL_ORDER_SORTS.has(sortBy)) {
-    // Models missing from the order follow it by name
+    // Models missing from the order follow it by name, followed by the
+    // retired models, which take no place in it
     const order = modelOrder?.[sortBy as keyof ModelOrder] ?? []
     const rank = new Map(order.map((name, index) => [name, index]))
-    sorted.sort(
-      (a, b) =>
-        (rank.get(a.model_name) ?? order.length) -
-          (rank.get(b.model_name) ?? order.length) || compareModelNames(a, b)
-    )
+    const position = (model: PricingModel) =>
+      model.retired
+        ? order.length + 1
+        : (rank.get(model.model_name) ?? order.length)
+    sorted.sort((a, b) => position(a) - position(b) || compareModelNames(a, b))
     return sorted
   }
 
@@ -286,6 +322,24 @@ export function filterAndSortModels(
 }
 
 /**
+ * The list entries of retired models. They have no vendor, group, endpoint,
+ * tag or pricing type, so only the "all" option of those filters keeps them.
+ */
+export function toRetiredEntries(retired: RetiredModel[]): PricingModel[] {
+  return retired.map((model, index) => ({
+    id: -(index + 1),
+    model_name: model.model_name,
+    key: model.model_name,
+    // Matches no pricing type: a retired model is not billed
+    quota_type: -1,
+    model_ratio: 0,
+    completion_ratio: 0,
+    enable_groups: [],
+    retired: model,
+  }))
+}
+
+/**
  * Parse tags from comma-separated string
  */
 export function parseTags(tagsString?: string): string[] {
@@ -322,6 +376,8 @@ export function filterByTag(
   tag: string
 ): PricingModel[] {
   if (tag === FILTER_ALL) return models
+  if (tag === MODEL_STATUS_TAGS.ACTIVE) return models.filter((m) => !m.retired)
+  if (tag === MODEL_STATUS_TAGS.RETIRED) return models.filter((m) => m.retired)
 
   const tagLower = tag.toLowerCase()
   return models.filter((m) => {

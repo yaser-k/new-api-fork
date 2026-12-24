@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
@@ -31,7 +32,12 @@ type LoginRequest struct {
 	Password          string `json:"password"`
 	PasswordEncrypted string `json:"password_encrypted"`
 	EncryptionKeyID   string `json:"encryption_key_id"`
+	Language          string `json:"language"` // the interface language a phone code is written in
 }
+
+// phoneCodeLanguageKey carries the language a sign-in states to the phone
+// stage it may open.
+const phoneCodeLanguageKey = "phone_code_language"
 
 func GetPasswordEncryptionKey(c *gin.Context) {
 	if !common.PasswordLoginEncryptionEnabled {
@@ -105,6 +111,7 @@ func Login(c *gin.Context) {
 		return
 	}
 
+	c.Set(phoneCodeLanguageKey, loginRequest.Language)
 	setupLogin(&user, nil, c)
 }
 
@@ -175,6 +182,20 @@ func setupLoginAtAuthVersion(user *model.User, expectedAuthVersion int64, c *gin
 		common.ApiErrorT(c, "User has been banned")
 		return
 	}
+	// Every sign-in that reaches a session passes here, so an account whose
+	// phone number is not proved is asked for a code first; a Passkey sign-in
+	// counts as its second factor.
+	if common.PhoneVerificationEnabled {
+		challenge, err := service.StartLoginPhoneVerification(user, expectedAuthVersion, loginMethodFromContext(c), c.GetString("login_verification_method"))
+		if err != nil {
+			writeSecurityOperationError(c, err)
+			return
+		}
+		if challenge != nil {
+			answerLoginPhoneStage(c, challenge, c.GetString(phoneCodeLanguageKey))
+			return
+		}
+	}
 	currentUser, err := model.GetSelfUserById(user.Id)
 	if err != nil {
 		common.ApiError(c, err)
@@ -223,6 +244,15 @@ func writeLoginResponse(c *gin.Context, user *model.User, bundle *service.AuthBu
 	})
 }
 
+// registerRequest is the sign-up body: the account, the invitation and the
+// code sent to the phone number.
+type registerRequest struct {
+	invitationRegisterRequest
+	PhoneVerificationCode string `json:"phone_verification_code"`
+	// Language is the interface language of the sign-up page.
+	Language string `json:"language"`
+}
+
 // Read the registration and email requirements together so a settings change
 // cannot make a single request skip verification and still bind an email.
 func passwordRegistrationPolicy() (requireEmail bool, err error) {
@@ -238,18 +268,35 @@ func passwordRegistrationPolicy() (requireEmail bool, err error) {
 }
 
 func Register(c *gin.Context) {
-	requireEmail, err := passwordRegistrationPolicy()
-	if err != nil {
-		common.ApiError(c, err)
-		return
+	var request registerRequest
+	decodeErr := common.DecodeJson(c.Request.Body, &request)
+	// An invitation is the permission to register, whatever the registration
+	// switches say. Without one the registration policy applies unchanged.
+	// The phone number rule below holds for it as for any sign-up.
+	var invitation *model.Invitation
+	if request.InviteToken != "" {
+		if invitation = openInvitation(c, request.InviteToken); invitation == nil {
+			return
+		}
 	}
-	var user model.User
-	if err := common.DecodeJson(c.Request.Body, &user); err != nil {
+	requireEmail := false
+	if invitation == nil {
+		var err error
+		if requireEmail, err = passwordRegistrationPolicy(); err != nil {
+			common.ApiError(c, err)
+			return
+		}
+	}
+	if decodeErr != nil {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	user := request.User
 	user.Username = strings.TrimSpace(user.Username)
 	user.Email = model.NormalizeEmail(user.Email)
+	if invitation != nil {
+		user.Email = invitation.Email
+	}
 	if user.Username == "" {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
@@ -257,6 +304,21 @@ func Register(c *gin.Context) {
 	if err := common.Validate.Struct(&user); err != nil {
 		common.ApiErrorT(c, "Invalid input {{error}}", map[string]any{"error": err.Error()})
 		return
+	}
+	// With the option off the field is ignored. The insert refuses a number
+	// another account holds.
+	phone := ""
+	if common.RegisterPhoneRequiredEnabled {
+		raw := ""
+		if user.Phone != nil {
+			raw = *user.Phone
+		}
+		normalized, err := model.CurrentPhoneNumberFormat().Normalize(raw)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		phone = normalized
 	}
 	verifiedEmail := ""
 	if requireEmail {
@@ -268,6 +330,9 @@ func Register(c *gin.Context) {
 			common.ApiErrorT(c, "Verification code is incorrect or has expired")
 			return
 		}
+	}
+	// The code or the mailed invitation link proved the address.
+	if requireEmail || invitation != nil {
 		if err := model.EnsureEmailAvailable(user.Email, 0); err != nil {
 			if errors.Is(err, model.ErrEmailAlreadyTaken) {
 				common.ApiErrorT(c, "Email address is already in use")
@@ -288,7 +353,19 @@ func Register(c *gin.Context) {
 		common.ApiErrorT(c, "Username already exists or has been deleted")
 		return
 	}
+	// The code sent to the number is checked after every other check, so a
+	// sign-up refused for another reason spends none of its tries; a wrong
+	// code spends one. It is used up only once the account exists.
+	var phoneVerifiedAt int64
+	if phone != "" && common.PhoneVerificationEnabled {
+		if err := model.CheckPhoneCode(c.Request.Context(), model.PhoneCodePurposeRegister, phone, request.PhoneVerificationCode); err != nil {
+			writePhoneCodeError(c, err)
+			return
+		}
+		phoneVerifiedAt = time.Now().Unix()
+	}
 	// Allow correcting a taken username, then claim the code atomically before insertion.
+	// A wrong phone code above leaves the mailed code unclaimed.
 	if requireEmail && !common.ConsumeCodeWithKey(verifiedEmail, user.VerificationCode, common.EmailVerificationPurpose) {
 		common.ApiErrorT(c, "Verification code is incorrect or has expired")
 		return
@@ -303,13 +380,41 @@ func Register(c *gin.Context) {
 		InviterId:   inviterId,
 		Role:        common.RoleCommonUser, // 明确设置角色为普通用户
 	}
-	if err := cleanUser.Insert(inviterId); err != nil {
+	if phone != "" {
+		cleanUser.Phone = &phone
+		cleanUser.PhoneVerifiedAt = phoneVerifiedAt
+	}
+	// The account keeps the page's language as the language preference saves
+	// it, when the server writes that language.
+	if lang := i18n.SupportedLang(request.Language); lang != "" {
+		cleanUser.SetSetting(dto.UserSetting{Language: i18n.InterfaceLanguageCode(lang)})
+	}
+	// Each run inserts the account from the same values; see RetryPhoneNumberRace.
+	err = model.RetryPhoneNumberRace(c.Request.Context(), &cleanUser, func() error {
+		if invitation != nil {
+			return insertInvitedUser(&cleanUser, request.InviteToken, inviterId)
+		}
+		return cleanUser.Insert(inviterId)
+	})
+	if err != nil {
+		// No account was made, so the claimed email code stays usable for
+		// another try, as with another phone number after losing a race.
+		if requireEmail {
+			common.RestoreCodeWithKey(verifiedEmail, user.VerificationCode, common.EmailVerificationPurpose)
+		}
 		if errors.Is(err, model.ErrEmailAlreadyTaken) {
 			common.ApiErrorT(c, "Email address is already in use")
 			return
 		}
+		if errors.Is(err, model.ErrInvitationInvalid) {
+			common.ApiErrorT(c, invitationInvalidMessage)
+			return
+		}
 		common.ApiError(c, err)
 		return
+	}
+	if phoneVerifiedAt > 0 {
+		model.ConsumePhoneCode(c.Request.Context(), model.PhoneCodePurposeRegister, phone, request.PhoneVerificationCode)
 	}
 
 	// 获取插入后的用户ID
@@ -421,6 +526,7 @@ func GetUser(c *gin.Context) {
 		return
 	}
 	user.AdminPermissions = authz.Capabilities(user.Id, user.Role)
+	user.FillPhoneDisplay()
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
@@ -515,6 +621,7 @@ func buildSelfUserData(user *model.User) map[string]any {
 	userSetting := user.GetSetting()
 	permissions := calculateUserPermissions(user.Role)
 	permissions["admin_permissions"] = authz.Capabilities(user.Id, user.Role)
+	user.FillPhoneDisplay()
 	return map[string]any{
 		"id":                user.Id,
 		"username":          user.Username,
@@ -523,6 +630,8 @@ func buildSelfUserData(user *model.User) map[string]any {
 		"role":              user.Role,
 		"status":            user.Status,
 		"email":             user.Email,
+		"phone":             user.Phone,
+		"phone_display":     user.PhoneDisplay,
 		"github_id":         user.GitHubId,
 		"discord_id":        user.DiscordId,
 		"oidc_id":           user.OidcId,
@@ -705,6 +814,26 @@ func UpdateUser(c *gin.Context) {
 		"username": originUser.Username,
 		"id":       updatedUser.Id,
 	}
+	// The user drawer sends the number back as it showed it; only another
+	// number is read, so a format changed since does not block other edits.
+	// An empty number clears it.
+	storedPhone := ""
+	if originUser.Phone != nil {
+		storedPhone = *originUser.Phone
+	}
+	if updatedUser.Phone != nil && *updatedUser.Phone != storedPhone && *updatedUser.Phone != model.CurrentPhoneNumberFormat().Display(storedPhone) {
+		phone := ""
+		if strings.TrimSpace(*updatedUser.Phone) != "" {
+			if phone, err = model.CurrentPhoneNumberFormat().Normalize(*updatedUser.Phone); err != nil {
+				common.ApiError(c, err)
+				return
+			}
+		}
+		updatedUser.Phone = &phone
+		auditParams["phone_changed"] = phone != storedPhone
+	} else {
+		updatedUser.Phone = nil
+	}
 	// Resetting a password or rewriting the admin permission matrix changes what
 	// the managed account can do or who can sign in to it.
 	if updatePassword || updatedUser.AdminPermissions != nil {
@@ -865,6 +994,55 @@ func UpdateSelf(c *gin.Context) {
 			return
 		}
 
+		common.ApiSuccessT(c, "Update successful", nil)
+		return
+	}
+
+	// The currency the console shows figures in; display only, billing stays in USD.
+	if displayCurrency, exists := requestData["display_currency"]; exists && !passwordRequested {
+		choice, ok := displayCurrency.(string)
+		if !ok || (choice != "site" && choice != "USD") {
+			common.ApiErrorT(c, "Invalid parameters")
+			return
+		}
+		user, err := model.GetUserById(c.GetInt("id"), false)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		currentSetting := user.GetSetting()
+		currentSetting.DisplayCurrency = choice
+		if err := model.UpdateUserSetting(user.Id, currentSetting); err != nil {
+			common.ApiErrorT(c, "Update failed")
+			return
+		}
+		common.ApiSuccessT(c, "Update successful", nil)
+		return
+	}
+
+	// A buyer's first and last name, kept for payments that need them; both
+	// are saved together.
+	_, firstNameSent := requestData["first_name"]
+	_, lastNameSent := requestData["last_name"]
+	if (firstNameSent || lastNameSent) && !passwordRequested {
+		firstName, firstOk := buyerNamePart(requestData["first_name"])
+		lastName, lastOk := buyerNamePart(requestData["last_name"])
+		if !firstOk || !lastOk {
+			common.ApiErrorT(c, "First and last name must each be 1 to 50 characters")
+			return
+		}
+		user, err := model.GetUserById(c.GetInt("id"), false)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		currentSetting := user.GetSetting()
+		currentSetting.FirstName = firstName
+		currentSetting.LastName = lastName
+		if err := model.UpdateUserSetting(user.Id, currentSetting); err != nil {
+			common.ApiErrorT(c, "Update failed")
+			return
+		}
 		common.ApiSuccessT(c, "Update successful", nil)
 		return
 	}
@@ -1056,6 +1234,14 @@ func CreateUser(c *gin.Context) {
 		Password:    user.Password,
 		DisplayName: user.DisplayName,
 		Role:        user.Role, // 保持管理员设置的角色
+	}
+	if user.Phone != nil && strings.TrimSpace(*user.Phone) != "" {
+		phone, err := model.CurrentPhoneNumberFormat().Normalize(*user.Phone)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		cleanUser.Phone = &phone
 	}
 	authzTouched := false
 	if err := model.DB.Transaction(func(tx *gorm.DB) error {

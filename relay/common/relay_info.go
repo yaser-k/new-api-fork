@@ -162,8 +162,13 @@ type RelayInfo struct {
 	RetryIndex                            int
 	LastError                             *types.NewAPIError
 	RuntimeHeadersOverride                map[string]any
+	RuntimeRemovedHeaders                 []string // removed by param override; never sent upstream
 	UseRuntimeHeadersOverride             bool
 	ParamOverrideAudit                    []string
+	// ChannelStreamFailure is the upstream's own failure (server error, capacity) that ended a
+	// stream after it reached the client; the relay reports it to the channel-error path
+	// without answering the client again or retrying.
+	ChannelStreamFailure *types.NewAPIError
 	// RequestPluginSteps is the audit of the request plugin runs, every
 	// stage and attempt in order.
 	RequestPluginSteps []RequestPluginStep
@@ -183,6 +188,11 @@ type RelayInfo struct {
 	// supported single-request bound (or NaN fallback) while computing this request's charge.
 	// It is surfaced onto the consume/task log's admin_info for auditing.
 	QuotaClamp *common.QuotaClamp
+
+	// UpstreamCost is what the channel's upstream_cost_billing readers found
+	// in the answer of the current attempt; nil when no reader's path was
+	// present. InitChannelMeta drops it, so a failed attempt's cost is ignored.
+	UpstreamCost *UpstreamCostReading
 
 	// TieredBillingSnapshot captures tiered billing rules at pre-consume time.
 	// Auto-group retries refresh its group-dependent fields before each attempt
@@ -280,6 +290,7 @@ func (info *RelayInfo) RequestedImageCount() int {
 
 func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 	info.ResponseModel = nil
+	info.UpstreamCost = nil
 	info.FinalRequestRelayFormat = ""
 	info.RequestConversionChain = nil
 	info.InitRequestConversionChain()
@@ -1291,6 +1302,35 @@ func hasRemovableDisabledField(jsonData []byte, channelOtherSettings dto.Channel
 		(channelOtherSettings.DisableStore && values[3].Exists()) ||
 		(!channelOtherSettings.AllowSafetyIdentifier && values[4].Exists()) ||
 		(!channelOtherSettings.AllowIncludeObfuscation && values[5].Exists())
+}
+
+// upstreamEndUserIDLabel keeps the upstream end-user id apart from every other
+// HMAC the gateway derives from CryptoSecret.
+const upstreamEndUserIDLabel = "upstream-end-user:"
+
+// SetUpstreamEndUserID writes an opaque, stable id of the requesting user into
+// the request field named by the channel's upstream_end_user_id_field,
+// replacing any value the client sent there. The id is the first 32 hex
+// characters of an HMAC-SHA256 of the user id under CryptoSecret, so an
+// upstream can tell users apart without learning who they are. Channel tests
+// and requests without a user get nothing.
+func SetUpstreamEndUserID(jsonData []byte, info *RelayInfo) ([]byte, error) {
+	if !info.HasChannelMeta() || info.ChannelOtherSettings.UpstreamEndUserIDField == "" {
+		return jsonData, nil
+	}
+	if info.UserId <= 0 || info.IsChannelTest {
+		return jsonData, nil
+	}
+	id := common.GenerateHMAC(upstreamEndUserIDLabel + strconv.Itoa(info.UserId))[:32]
+	parent, key := "", info.ChannelOtherSettings.UpstreamEndUserIDField
+	if before, after, nested := strings.Cut(key, "."); nested {
+		parent, key = before, after
+	}
+	doc := ojson.NewDoc(jsonData)
+	if err := SetJSONMember(doc, parent, key, id); err != nil {
+		return nil, err
+	}
+	return doc.Bytes(), nil
 }
 
 // RemoveGeminiDisabledFields removes disabled fields from Gemini request JSON data

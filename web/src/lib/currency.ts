@@ -78,6 +78,9 @@ For commercial licensing, please contact support@quantumnous.com
  * 4. **Billing displays**: Use formatBillingCurrencyFromUSD() to avoid token display
  * 5. **Effective exchange rate**: When quotaDisplayType is 'USD', use rate of 1 regardless of config
  */
+import i18next from 'i18next'
+
+import { getInterfaceLanguageDirection, toIntlLocale } from '@/i18n/languages'
 import {
   useSystemConfigStore,
   DEFAULT_CURRENCY_CONFIG,
@@ -90,7 +93,7 @@ export interface CurrencyFormatOptions {
   digitsLarge?: number
   /** Fraction digits to use when |value| < 1 */
   digitsSmall?: number
-  /** Whether to abbreviate thousands with k suffix */
+  /** No longer shortens anything; kept so that callers need no change */
   abbreviate?: boolean
   /** Minimal absolute value to display when rounding would produce zero */
   minimumNonZero?: number
@@ -101,7 +104,11 @@ export interface CurrencyFormatOptions {
   compact?: boolean
   /** Whether to include the currency/custom symbol. Token displays are unchanged. */
   showSymbol?: boolean
-  /** Locale used for number formatting (defaults to the runtime locale) */
+  /**
+   * Locale used for number formatting (defaults to the interface language).
+   * An explicit `undefined` keeps the runtime locale, for amounts that leave
+   * the page (exported files, values sent to the server).
+   */
   locale?: Intl.LocalesArgument | undefined
 }
 
@@ -130,6 +137,24 @@ type DisplayMeta =
       quotaPerUnit: number
     }
 
+/** What a price is written in: a balance display, or quota read as units. */
+type BillingDisplayMeta =
+  | DisplayMeta
+  | {
+      kind: 'units'
+      /** The interface's word for the quota unit, read after the number */
+      label: string
+      /** Quota per USD */
+      exchangeRate: number
+    }
+
+const USD_DISPLAY_META: DisplayMeta = {
+  kind: 'currency',
+  symbol: '$',
+  currencyCode: 'USD',
+  exchangeRate: 1,
+}
+
 const DEFAULT_FORMAT_OPTIONS: ResolvedCurrencyFormatOptions = {
   digitsLarge: 2,
   digitsSmall: 4,
@@ -157,6 +182,49 @@ export function parseCurrencyDisplayType(
   fallback: CurrencyDisplayType = 'USD'
 ): CurrencyDisplayType {
   return isCurrencyDisplayType(value) ? value : fallback
+}
+
+// Letters and signs of right-to-left scripts (Hebrew, Arabic, Syriac, Thaana,
+// N'Ko and their presentation forms). Marks and digits there are weak or
+// neutral, so they alone do not make a symbol right-to-left.
+const STRONG_RTL_CHAR =
+  /(?![\p{M}\p{Nd}])[\u0590-\u08FF\u200F\uFB1D-\uFDFF\uFE70-\uFEFC\u{10800}-\u{10FFF}\u{1E800}-\u{1EFFF}]/u
+
+/**
+ * Wrap a currency symbol written in a right-to-left script in FIRST STRONG
+ * ISOLATE / POP DIRECTIONAL ISOLATE. Without them the bidi algorithm turns
+ * the digits after an Arabic letter into Arabic numbers (rule W2) and runs
+ * the number and the unit after it right to left with the symbol, so
+ * "<symbol> 2,016,150 / 1M" is shown as "1 / 2,016,150 <symbol>M".
+ * Left-to-right and neutral symbols ($, ¥, €, ₪, emoji) are returned as is.
+ */
+export function isolateCurrencySymbol(symbol: string): string {
+  return STRONG_RTL_CHAR.test(symbol) ? `\u2068${symbol}\u2069` : symbol
+}
+
+/**
+ * Remove the isolate marks added by isolateCurrencySymbol, for formatted
+ * amounts that leave the page (values sent to the server, exported files)
+ * or whose visible length is measured.
+ */
+export function stripCurrencyIsolates(text: string): string {
+  return text.replaceAll(/[\u2068\u2069]/g, '')
+}
+
+/**
+ * An amount to pay followed by the name of the currency it is paid in, or the
+ * amount alone on a site that names none.
+ *
+ * A name in a right-to-left script is isolated, so the amount holds no strong
+ * character of its own: a translation that wraps the amount in a first-strong
+ * isolate would run it left to right, the name before the number. A RIGHT-TO-
+ * LEFT MARK in front makes such a wrapper read right to left, and changes
+ * nothing where the amount already stands in right-to-left text.
+ */
+export function withPaymentCurrencyName(amount: string, name: string): string {
+  if (!name) return amount
+  const mark = STRONG_RTL_CHAR.test(name) ? '\u200F' : ''
+  return `${mark}${amount} ${isolateCurrencySymbol(name)}`
 }
 
 function getConfig(): CurrencyConfig {
@@ -196,7 +264,7 @@ function getDisplayMeta(config: CurrencyConfig): DisplayMeta {
     case 'CUSTOM':
       return {
         kind: 'custom',
-        symbol: config.customCurrencySymbol,
+        symbol: isolateCurrencySymbol(config.customCurrencySymbol),
         exchangeRate: config.customCurrencyExchangeRate,
       }
     case 'TOKENS':
@@ -206,23 +274,22 @@ function getDisplayMeta(config: CurrencyConfig): DisplayMeta {
       }
     case 'USD':
     default:
-      return {
-        kind: 'currency',
-        symbol: '$',
-        currencyCode: 'USD',
-        exchangeRate: 1,
-      }
+      return USD_DISPLAY_META
   }
 }
 
-function getBillingDisplayMeta(config: CurrencyConfig): DisplayMeta {
+/**
+ * How a price is shown. A site that counts balance in quota (the Tokens
+ * display type) has no currency to price in, so a price there is the quota it
+ * uses, named by the interface text "units".
+ */
+function getBillingDisplayMeta(config: CurrencyConfig): BillingDisplayMeta {
   const meta = getDisplayMeta(config)
   if (meta.kind === 'tokens') {
     return {
-      kind: 'currency',
-      symbol: '$',
-      currencyCode: 'USD',
-      exchangeRate: 1,
+      kind: 'units',
+      label: isolateCurrencySymbol(i18next.t('units')),
+      exchangeRate: meta.quotaPerUnit,
     }
   }
   return meta
@@ -231,7 +298,11 @@ function getBillingDisplayMeta(config: CurrencyConfig): DisplayMeta {
 function mergeOptions(
   options?: CurrencyFormatOptions
 ): ResolvedCurrencyFormatOptions {
-  if (!options) return DEFAULT_FORMAT_OPTIONS
+  const locale =
+    options && 'locale' in options
+      ? options.locale
+      : toIntlLocale(i18next.resolvedLanguage || i18next.language)
+  if (!options) return { ...DEFAULT_FORMAT_OPTIONS, locale }
   return {
     digitsLarge: options.digitsLarge ?? DEFAULT_FORMAT_OPTIONS.digitsLarge,
     digitsSmall: options.digitsSmall ?? DEFAULT_FORMAT_OPTIONS.digitsSmall,
@@ -240,7 +311,7 @@ function mergeOptions(
       options.minimumNonZero ?? DEFAULT_FORMAT_OPTIONS.minimumNonZero,
     compact: options.compact ?? DEFAULT_FORMAT_OPTIONS.compact,
     showSymbol: options.showSymbol ?? DEFAULT_FORMAT_OPTIONS.showSymbol,
-    locale: options.locale ?? DEFAULT_FORMAT_OPTIONS.locale,
+    locale,
   }
 }
 
@@ -261,25 +332,21 @@ export function getCurrencyFractionDigits(
   return getFractionDigits(value, merged.digitsLarge, merged.digitsSmall)
 }
 
-function removeTrailingZeros(str: string): string {
-  if (!str.includes('.')) return str
-  return str.replace(/(\.[0-9]*?)0+$/, '$1').replace(/\.$/, '')
-}
-
-function formatNumberWithSuffix(
+/**
+ * A count of quota on a site that shows quota itself: the whole number,
+ * grouped, in the digits of the locale. A balance is what a person bought, so
+ * it is not shortened; a caller with little room asks for a compact figure.
+ */
+function formatQuotaCount(
   value: number,
   digitsLarge: number,
   digitsSmall: number,
-  abbreviate: boolean
+  locale: Intl.LocalesArgument
 ): string {
-  const abs = Math.abs(value)
-  if (abbreviate && abs >= 1000) {
-    const result = value / 1000
-    return `${removeTrailingZeros(result.toFixed(1))}k`
-  }
-
-  const digits = getFractionDigits(value, digitsLarge, digitsSmall)
-  return removeTrailingZeros(value.toFixed(digits))
+  return new Intl.NumberFormat(locale, {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: getFractionDigits(value, digitsLarge, digitsSmall),
+  }).format(value)
 }
 
 function adjustForMinimum(
@@ -300,7 +367,7 @@ function adjustForMinimum(
 function formatCurrencyValue(
   value: number,
   options: ResolvedCurrencyFormatOptions,
-  meta: DisplayMeta
+  meta: BillingDisplayMeta
 ): string {
   if (meta.kind === 'tokens') {
     if (options.compact) {
@@ -309,11 +376,11 @@ function formatCurrencyValue(
         maximumFractionDigits: 1,
       }).format(value)
     }
-    return formatNumberWithSuffix(
+    return formatQuotaCount(
       value,
       options.digitsLarge,
       options.digitsSmall,
-      options.abbreviate
+      options.locale
     )
   }
 
@@ -350,7 +417,19 @@ function formatCurrencyValue(
     maximumFractionDigits: options.compact ? 1 : digits,
   }).format(adjustedValue)
 
-  return options.showSymbol ? `${meta.symbol} ${decimal}` : decimal
+  if (!options.showSymbol) return decimal
+  if (meta.kind === 'units') return `${decimal} ${meta.label}`
+  // A currency word in a right-to-left script is read after the number in a
+  // right-to-left locale ("۲۰۳٬۷۰۰ تومان"). Other symbols, and amounts in the
+  // runtime locale (an undefined locale), keep the symbol first.
+  const locale = typeof options.locale === 'string' ? options.locale : undefined
+  if (
+    STRONG_RTL_CHAR.test(meta.symbol) &&
+    getInterfaceLanguageDirection(locale) === 'rtl'
+  ) {
+    return `${decimal} ${meta.symbol}`
+  }
+  return `${meta.symbol} ${decimal}`
 }
 
 /**
@@ -422,12 +501,7 @@ export function formatCurrencyFromUSD(
         maximumFractionDigits: 1,
       }).format(tokens)
     }
-    return formatNumberWithSuffix(
-      tokens,
-      0,
-      merged.digitsSmall,
-      merged.abbreviate
-    )
+    return formatQuotaCount(tokens, 0, merged.digitsSmall, merged.locale)
   }
 
   const value =
@@ -439,19 +513,19 @@ export function formatCurrencyFromUSD(
 }
 
 /**
- * Format USD amounts for billing/payment contexts (never shows tokens).
+ * Format USD amounts for billing/pricing contexts.
  *
- * Similar to formatCurrencyFromUSD, but NEVER displays in token units.
- * Always shows real currency values (USD, CNY, etc.) even when the system
- * is configured to display quotas as tokens elsewhere.
+ * Similar to formatCurrencyFromUSD, but keeps a price's precision: it never
+ * abbreviates to a token count. On a site that displays quotas as tokens a
+ * price is the quota it uses, followed by the interface text "units".
  *
  * @param amountUSD - Amount in system USD units
  * @param options - Optional formatting configuration
- * @returns Formatted string with currency symbol (never tokens)
+ * @returns Formatted string with currency symbol, or quota with its unit name
  *
  * @example
- * // With quotaDisplayType: 'TOKENS' - still shows currency
- * formatBillingCurrencyFromUSD(10) → "$10"  (not "5,000,000 tokens")
+ * // With quotaDisplayType: 'TOKENS', quotaPerUnit: 500000
+ * formatBillingCurrencyFromUSD(0.003) → "1,500 units"
  *
  * @example
  * // With quotaDisplayType: 'CNY', usdExchangeRate: 7
@@ -478,9 +552,7 @@ export function formatBillingCurrencyFromUSD(
   const meta = getBillingDisplayMeta(config)
   const merged = mergeOptions(options)
   const value =
-    meta.kind === 'currency' || meta.kind === 'custom'
-      ? amountUSD * meta.exchangeRate
-      : amountUSD
+    meta.kind === 'tokens' ? amountUSD : amountUSD * meta.exchangeRate
 
   return formatCurrencyValue(value, merged, meta)
 }
@@ -629,8 +701,17 @@ export function formatLocalCurrencyAmount(
 ): string {
   if (amount == null || Number.isNaN(amount)) return '-'
 
+  // A local amount is in the site's currency whatever the viewer chose to
+  // read figures in, so it keeps the site's display type.
   const { config } = getCurrencyDisplay()
-  const meta = getBillingDisplayMeta(config)
+  const { siteCurrency } = useSystemConfigStore.getState().config
+  const siteMeta = getDisplayMeta({
+    ...config,
+    quotaDisplayType: siteCurrency.quotaDisplayType,
+  })
+  // Money has no quota form: a site that counts balance in quota keeps the
+  // US dollar sign here.
+  const meta = siteMeta.kind === 'tokens' ? USD_DISPLAY_META : siteMeta
   const merged = mergeOptions(options)
 
   return formatCurrencyValue(amount, merged, meta)

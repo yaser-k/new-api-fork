@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -23,22 +24,35 @@ const (
 	BillingModeField        = "billing_mode"
 	BillingExprField        = "billing_expr"
 	PluginBillingExprOption = "billing_setting.plugin_billing_expr"
+	PublicExprOption        = "billing_setting.public_expr"
+	// ImagePriceMembersOption names, per model, the request member that
+	// selects an image price key part the gateway has no rule of its own for:
+	// {"<model>":{"FAST":"<member>=<value>"}}. See GetImagePriceMembers.
+	ImagePriceMembersOption = "billing_setting.image_price_members"
 	maxTaskExprSmokeTests   = 64
 )
 
 // BillingSetting is managed by config.GlobalConfig.Register.
 // DB keys: billing_setting.billing_mode, billing_setting.billing_expr,
-// billing_setting.plugin_billing_expr
+// billing_setting.plugin_billing_expr, billing_setting.public_expr,
+// billing_setting.image_price_members
+//
+// PublicExpr maps a model to the price shown in place of its billing
+// expression to everyone who is not an administrator. Billing never reads it.
 type BillingSetting struct {
-	BillingMode       map[string]string `json:"billing_mode"`
-	BillingExpr       map[string]string `json:"billing_expr"`
-	PluginBillingExpr map[string]string `json:"plugin_billing_expr"`
+	BillingMode       map[string]string            `json:"billing_mode"`
+	BillingExpr       map[string]string            `json:"billing_expr"`
+	PluginBillingExpr map[string]string            `json:"plugin_billing_expr"`
+	PublicExpr        map[string]string            `json:"public_expr"`
+	ImagePriceMembers map[string]map[string]string `json:"image_price_members"`
 }
 
 var billingSetting = BillingSetting{
 	BillingMode:       make(map[string]string),
 	BillingExpr:       make(map[string]string),
 	PluginBillingExpr: make(map[string]string),
+	PublicExpr:        make(map[string]string),
+	ImagePriceMembers: make(map[string]map[string]string),
 }
 
 func init() {
@@ -78,6 +92,13 @@ func GetBillingExpr(model string) (string, bool) {
 	return "", false
 }
 
+// GetPublicExpr returns the expression shown in place of a model's billing
+// expression to everyone who is not an administrator. Billing never reads it.
+func GetPublicExpr(model string) (string, bool) {
+	expression, ok := billingSetting.PublicExpr[model]
+	return expression, ok && strings.TrimSpace(expression) != ""
+}
+
 func GetBuiltinBillingExpr(model string) (string, bool) {
 	expression, ok := builtinBillingExpr[model]
 	return expression, ok
@@ -93,6 +114,57 @@ func SplitPluginBillingExprKey(key string) (plugin, model string, ok bool) {
 		return "", "", false
 	}
 	return plugin, model, true
+}
+
+// ImagePriceMember is the request member, and its value, that selects one
+// image price key part.
+type ImagePriceMember struct {
+	Member, Value string
+}
+
+// imagePriceKeyPart is the spelling of an image price key part: upper case
+// letters, digits, "_" and ".".
+var imagePriceKeyPart = regexp.MustCompile(`^[A-Z0-9_.]+$`)
+
+// GetImagePriceMembers returns, for model, the request member that selects
+// each image price key part listed in ImagePriceMembersOption. A part is
+// selected when the request sends the member with the value, letter case
+// aside.
+func GetImagePriceMembers(model string) map[string]ImagePriceMember {
+	configured := billingSetting.ImagePriceMembers[model]
+	if len(configured) == 0 {
+		return nil
+	}
+	members := make(map[string]ImagePriceMember, len(configured))
+	for part, spec := range configured {
+		member, value, _ := strings.Cut(spec, "=")
+		members[part] = ImagePriceMember{Member: strings.TrimSpace(member), Value: strings.TrimSpace(value)}
+	}
+	return members
+}
+
+// ValidateImagePriceMembers checks a value of ImagePriceMembersOption: every
+// model maps upper-case key parts to "<member>=<value>", both non-empty.
+func ValidateImagePriceMembers(value string) error {
+	var configured map[string]map[string]string
+	if err := common.UnmarshalJsonStr(value, &configured); err != nil {
+		return fmt.Errorf("%s must be an object of models: %w", ImagePriceMembersOption, err)
+	}
+	for model, parts := range configured {
+		if strings.TrimSpace(model) == "" {
+			return fmt.Errorf("%s has an empty model name", ImagePriceMembersOption)
+		}
+		for part, spec := range parts {
+			if !imagePriceKeyPart.MatchString(part) {
+				return fmt.Errorf("%s: model %s: key part %q must be upper case letters, digits, _ or .", ImagePriceMembersOption, model, part)
+			}
+			member, value, found := strings.Cut(spec, "=")
+			if !found || strings.TrimSpace(member) == "" || strings.TrimSpace(value) == "" {
+				return fmt.Errorf("%s: model %s: key part %s must name <member>=<value>, not %q", ImagePriceMembersOption, model, part, spec)
+			}
+		}
+	}
+	return nil
 }
 
 func GetPluginBillingExprCopy() map[string]string {
@@ -187,12 +259,28 @@ func GetBillingExprCopy() map[string]string {
 }
 
 func GetPricingSyncData(base map[string]any) map[string]any {
+	return pricingSyncData(base, GetBillingExprCopy())
+}
+
+// GetPublicPricingSyncData is the pricing sync data as the public sees it: a
+// model's public price expression stands in for its billing expression.
+func GetPublicPricingSyncData(base map[string]any) map[string]any {
+	expressions := GetBillingExprCopy()
+	for model := range expressions {
+		if expression, ok := GetPublicExpr(model); ok {
+			expressions[model] = expression
+		}
+	}
+	return pricingSyncData(base, expressions)
+}
+
+func pricingSyncData(base map[string]any, expressions map[string]string) map[string]any {
 	extra := make(map[string]any, 2)
 	if modes := GetBillingModeCopy(); len(modes) > 0 {
 		extra[BillingModeField] = modes
 	}
-	if exprs := GetBillingExprCopy(); len(exprs) > 0 {
-		extra[BillingExprField] = exprs
+	if len(expressions) > 0 {
+		extra[BillingExprField] = expressions
 	}
 	return lo.Assign(base, extra)
 }
@@ -227,6 +315,10 @@ func smokeTestExpr(exprStr string) error {
 		{P: 300, C: 100, Len: 1000, CR: 100, Img: 400, ImgCR: 200},
 		{P: 800, C: 50, Len: 1000, AI: 200, AO: 50},
 		{Len: math.MaxInt32, ImgCR: math.MaxInt32},
+		// Input video seconds stay outside p, c and len; a term priced on them
+		// alone must not turn a request into a credit.
+		{C: 1000, VidSec: 7200},
+		{VidSec: math.MaxInt32},
 	}
 
 	for _, v := range vectors {

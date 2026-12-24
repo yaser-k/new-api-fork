@@ -25,7 +25,8 @@ import { Card, CardContent } from '@/components/ui/card'
 import { IconBadge } from '@/components/ui/icon-badge'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
-import { formatQuota } from '@/lib/format'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatFixed, formatQuota } from '@/lib/format'
 
 import type { UserWalletData } from '../types'
 
@@ -35,6 +36,8 @@ interface AffiliateRewardsCardProps {
   onTransfer: () => void
   complianceConfirmed?: boolean
   loading?: boolean
+  /** Whether inviting a user currently earns the inviter a reward */
+  rewardEnabled?: boolean
 }
 
 export function AffiliateRewardsCard({
@@ -43,8 +46,10 @@ export function AffiliateRewardsCard({
   onTransfer,
   complianceConfirmed = true,
   loading,
+  rewardEnabled = true,
 }: AffiliateRewardsCardProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   if (loading) {
     return (
       <Card data-card-hover='false' className='bg-muted/20 py-0'>
@@ -61,6 +66,12 @@ export function AffiliateRewardsCard({
   }
 
   const hasRewards = (user?.aff_quota ?? 0) > 0
+  // Without a reward the card stays only to show an earlier referral history.
+  const hasReferralHistory =
+    hasRewards ||
+    (user?.aff_history_quota ?? 0) > 0 ||
+    (user?.aff_count ?? 0) > 0
+  if (!rewardEnabled && !hasReferralHistory) return null
 
   return (
     <Card data-card-hover='false' className='bg-muted/20 py-0'>
@@ -74,18 +85,25 @@ export function AffiliateRewardsCard({
               {t('Referral Program')}
             </h3>
             <p className='text-muted-foreground line-clamp-1 text-xs'>
-              {t(
-                'Earn rewards when users join through your referral link. Transfer accumulated rewards to your balance anytime.'
-              )}
+              {rewardEnabled
+                ? t(
+                    'Earn rewards when users join through your referral link. Transfer accumulated rewards to your balance anytime.'
+                  )
+                : t(
+                    'Inviting users earns no reward at the moment. Your earlier referral rewards stay here.'
+                  )}
             </p>
           </div>
         </div>
 
         <div className='grid grid-cols-3 gap-1.5 text-center'>
           {[
-            [t('Pending'), formatQuota(user?.aff_quota ?? 0)],
-            [t('Total Earned'), formatQuota(user?.aff_history_quota ?? 0)],
-            [t('Invites'), String(user?.aff_count ?? 0)],
+            [t('Pending'), formatQuota(user?.aff_quota ?? 0, locale)],
+            [
+              t('Total Earned'),
+              formatQuota(user?.aff_history_quota ?? 0, locale),
+            ],
+            [t('Invites'), formatFixed(user?.aff_count ?? 0, 0, locale)],
           ].map(([label, value]) => (
             <div key={label}>
               <div className='text-muted-foreground truncate text-[10px] font-medium tracking-wider uppercase'>
@@ -99,19 +117,23 @@ export function AffiliateRewardsCard({
         </div>
 
         <div className='flex items-center gap-2'>
-          <Input
-            value={affiliateLink}
-            readOnly
-            className='border-muted bg-background/70 h-9 min-w-0 flex-1 font-mono text-xs'
-          />
-          <CopyButton
-            value={affiliateLink}
-            variant='outline'
-            className='bg-background size-9 shrink-0'
-            iconClassName='size-4'
-            tooltip={t('Copy referral link')}
-            aria-label={t('Copy referral link')}
-          />
+          {rewardEnabled && (
+            <>
+              <Input
+                value={affiliateLink}
+                readOnly
+                className='border-muted bg-background/70 h-9 min-w-0 flex-1 font-mono text-xs'
+              />
+              <CopyButton
+                value={affiliateLink}
+                variant='outline'
+                className='bg-background size-9 shrink-0'
+                iconClassName='size-4'
+                tooltip={t('Copy referral link')}
+                aria-label={t('Copy referral link')}
+              />
+            </>
+          )}
           {hasRewards && (
             <Button
               onClick={onTransfer}

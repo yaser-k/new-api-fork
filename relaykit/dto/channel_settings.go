@@ -3,12 +3,14 @@ package dto
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/url"
 	"slices"
 	"strings"
 	"sync"
 
 	"github.com/MoeForge/moego/regexp"
+	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/QuantumNous/new-api/relaykit/types"
 )
 
@@ -128,9 +130,11 @@ type ChannelOtherSettings struct {
 	AllowInferenceGeo                     bool                  `json:"allow_inference_geo,omitempty"`        // 是否允许 inference_geo 透传（仅 Claude，默认过滤以满足数据驻留合规
 	AllowSpeed                            bool                  `json:"allow_speed,omitempty"`                // 是否允许 speed 透传（仅 Claude，默认过滤以避免意外切换推理速度模式）
 	AllowSafetyIdentifier                 bool                  `json:"allow_safety_identifier,omitempty"`    // 是否允许 safety_identifier 透传（默认过滤以保护用户隐私）
+	UpstreamEndUserIDField                string                `json:"upstream_end_user_id_field,omitempty"` // request field that carries an opaque id of the requesting user; empty sends none
 	DisableStore                          bool                  `json:"disable_store,omitempty"`              // 是否禁用 store 透传（默认允许透传，禁用后可能导致 Codex 无法使用）
 	AllowIncludeObfuscation               bool                  `json:"allow_include_obfuscation,omitempty"`  // 是否允许 stream_options.include_obfuscation 透传（默认过滤以避免关闭流混淆保护）
 	ResponseDropFields                    []string              `json:"response_drop_fields,omitempty"`       // JSON paths removed from Claude-format answers forwarded as they came
+	ToolCallTextTailStrip                 map[string][]string   `json:"tool_call_text_tail_strip,omitempty"`  // per upstream model, literals removed from the end of an answer's text when a tool call follows
 	DisableTaskPollingSleep               bool                  `json:"disable_task_polling_sleep,omitempty"` // 是否跳过异步任务轮询间隔
 	AwsKeyType                            AwsKeyType            `json:"aws_key_type,omitempty"`
 	AwsApiType                            AwsApiType            `json:"aws_api_type,omitempty"`
@@ -156,6 +160,207 @@ type ChannelOtherSettings struct {
 	// off, keyed by route (see pluginkit.RelayRouteKey). Only entries that
 	// differ from the route's default are kept.
 	PluginRoutes map[string]bool `json:"plugin_routes,omitempty"`
+	// InterruptedAnswer set to "error" treats an answer the upstream did not
+	// finish as a failure rather than billing it: a stream the upstream cuts
+	// after it began is billed nothing, and a buffered answer without a
+	// finish reason or usage fails so that another channel can answer. Unset,
+	// such answers are billed on the estimate.
+	InterruptedAnswer InterruptedAnswerPolicy `json:"interrupted_answer,omitempty"`
+	// UpstreamCostBilling charges a request the cost its upstream reports in
+	// the answer, times the markup of its group, in place of the table charge.
+	// Unset, every request is charged the table charge.
+	UpstreamCostBilling *UpstreamCostBilling `json:"upstream_cost_billing,omitempty"`
+}
+
+// UpstreamCostBilling is the upstream_cost_billing channel setting, for an
+// upstream that reports with every answer what that request cost.
+type UpstreamCostBilling struct {
+	// Markup multiplies the reported cost for a group MarkupByGroup does not
+	// name: a finite number above 0. It may be left out when MarkupByGroup
+	// names a group; a group with no markup is charged the table charge.
+	Markup float64 `json:"markup,omitempty"`
+	// MarkupByGroup gives the groups it names a markup of their own, each a
+	// finite number above 0. A name is compared as it is written.
+	MarkupByGroup map[string]float64 `json:"markup_by_group,omitempty"`
+	// Readers say where an answer carries its cost. They are tried in order
+	// on a buffered answer and on every data line of a stream.
+	Readers []UpstreamCostReader `json:"readers"`
+	// Cap keeps the charge at or below the table charge.
+	Cap bool `json:"cap,omitempty"`
+	// malformed is why the saved value cannot be used; such a setting is off.
+	malformed error
+}
+
+// UpstreamCostReader reads the cost from one shape of answer.
+type UpstreamCostReader struct {
+	// Path is the JSON path to the cost in US dollars, a string or a number.
+	Path string `json:"path"`
+	// Require maps JSON paths to the string, number or boolean each must
+	// equal for the cost to count.
+	Require map[string]any `json:"require,omitempty"`
+}
+
+// UnmarshalJSON never fails, so that a malformed upstream_cost_billing leaves
+// the rest of the channel's settings readable: it reads as a setting that is
+// off, and ValidateUpstreamCostBilling refuses it where a channel is saved.
+func (b *UpstreamCostBilling) UnmarshalJSON(data []byte) error {
+	parsed, err := parseUpstreamCostBilling(data)
+	if err != nil {
+		parsed = UpstreamCostBilling{malformed: err}
+	}
+	*b = parsed
+	return nil
+}
+
+// parseUpstreamCostBilling reads a saved upstream_cost_billing value and
+// accepts only the members the setting has, each of its own type. A JSON null
+// is the setting left unset.
+func parseUpstreamCostBilling(data []byte) (UpstreamCostBilling, error) {
+	var billing UpstreamCostBilling
+	if strings.TrimSpace(string(data)) == "null" {
+		return billing, nil
+	}
+	var members map[string]json.RawMessage
+	if err := kitutil.Unmarshal(data, &members); err != nil {
+		return billing, fmt.Errorf("upstream_cost_billing must be an object")
+	}
+	var markup *float64
+	var markupByGroup map[string]*float64
+	var readers []map[string]json.RawMessage
+	_, hasMarkup := members["markup"]
+	for member, value := range members {
+		var err error
+		switch member {
+		case "markup":
+			err = kitutil.Unmarshal(value, &markup)
+		case "markup_by_group":
+			err = kitutil.Unmarshal(value, &markupByGroup)
+		case "readers":
+			err = kitutil.Unmarshal(value, &readers)
+		case "cap":
+			err = kitutil.Unmarshal(value, &billing.Cap)
+		default:
+			err = fmt.Errorf("unknown member")
+		}
+		if err != nil {
+			return billing, fmt.Errorf("invalid upstream_cost_billing.%s: %w", member, err)
+		}
+	}
+	for group, groupMarkup := range markupByGroup {
+		if group == "" || strings.TrimSpace(group) != group {
+			return billing, fmt.Errorf("upstream_cost_billing.markup_by_group has an empty group name or one with a space around it")
+		}
+		if groupMarkup == nil || *groupMarkup <= 0 || math.IsInf(*groupMarkup, 0) {
+			return billing, fmt.Errorf("upstream_cost_billing.markup_by_group.%s must be a finite number above 0", group)
+		}
+		if billing.MarkupByGroup == nil {
+			billing.MarkupByGroup = make(map[string]float64, len(markupByGroup))
+		}
+		billing.MarkupByGroup[group] = *groupMarkup
+	}
+	if hasMarkup || len(billing.MarkupByGroup) == 0 {
+		if markup == nil || *markup <= 0 || math.IsInf(*markup, 0) {
+			return billing, fmt.Errorf("upstream_cost_billing.markup must be a finite number above 0")
+		}
+		billing.Markup = *markup
+	}
+	if len(readers) == 0 {
+		return billing, fmt.Errorf("upstream_cost_billing.readers must list at least one reader")
+	}
+	for i, readerMembers := range readers {
+		var reader UpstreamCostReader
+		for member, value := range readerMembers {
+			var err error
+			switch member {
+			case "path":
+				err = kitutil.Unmarshal(value, &reader.Path)
+			case "require":
+				err = kitutil.Unmarshal(value, &reader.Require)
+			default:
+				err = fmt.Errorf("unknown member")
+			}
+			if err != nil {
+				return billing, fmt.Errorf("invalid upstream_cost_billing.readers[%d].%s: %w", i, member, err)
+			}
+		}
+		reader.Path = strings.TrimSpace(reader.Path)
+		if reader.Path == "" {
+			return billing, fmt.Errorf("upstream_cost_billing.readers[%d].path is required", i)
+		}
+		for path, want := range reader.Require {
+			switch want.(type) {
+			case string, float64, bool:
+			default:
+				return billing, fmt.Errorf("upstream_cost_billing.readers[%d].require.%s must be a string, a number or a boolean", i, path)
+			}
+			if strings.TrimSpace(path) == "" {
+				return billing, fmt.Errorf("upstream_cost_billing.readers[%d].require has an empty path", i)
+			}
+		}
+		billing.Readers = append(billing.Readers, reader)
+	}
+	return billing, nil
+}
+
+// ValidateUpstreamCostBilling refuses a malformed upstream_cost_billing where
+// a channel is saved.
+func (s *ChannelOtherSettings) ValidateUpstreamCostBilling() error {
+	if s == nil || s.UpstreamCostBilling == nil {
+		return nil
+	}
+	return s.UpstreamCostBilling.malformed
+}
+
+// ChargesUpstreamCost returns the channel's upstream_cost_billing when it is
+// set and well-formed. Nil means that the channel charges the table charge.
+func (s *ChannelOtherSettings) ChargesUpstreamCost() *UpstreamCostBilling {
+	if s == nil || s.UpstreamCostBilling == nil {
+		return nil
+	}
+	billing := s.UpstreamCostBilling
+	if billing.malformed != nil || len(billing.Readers) == 0 {
+		return nil
+	}
+	if len(billing.MarkupByGroup) == 0 &&
+		(billing.Markup <= 0 || math.IsNaN(billing.Markup) || math.IsInf(billing.Markup, 0)) {
+		return nil
+	}
+	return billing
+}
+
+// MarkupFor returns the markup of a request answered in the given group: the
+// group's own in MarkupByGroup, else Markup. False means that the setting has
+// none for the group, which is then charged the table charge.
+func (b *UpstreamCostBilling) MarkupFor(group string) (float64, bool) {
+	markup, named := b.MarkupByGroup[group]
+	if !named {
+		markup = b.Markup
+	}
+	return markup, markup > 0 && !math.IsInf(markup, 0)
+}
+
+// InterruptedAnswerError is the interrupted_answer value that turns the
+// setting on.
+const InterruptedAnswerError InterruptedAnswerPolicy = "error"
+
+// InterruptedAnswerPolicy is the interrupted_answer channel setting. A value
+// that is not a JSON string reads as unset, so that it leaves the setting off
+// without failing the rest of the channel's settings.
+type InterruptedAnswerPolicy string
+
+func (p *InterruptedAnswerPolicy) UnmarshalJSON(data []byte) error {
+	var value string
+	if kitutil.Unmarshal(data, &value) != nil {
+		value = ""
+	}
+	*p = InterruptedAnswerPolicy(value)
+	return nil
+}
+
+// FailsInterruptedAnswers reports whether interrupted_answer is "error". Any
+// other value, or none, keeps billing unfinished answers on the estimate.
+func (s *ChannelOtherSettings) FailsInterruptedAnswers() bool {
+	return s != nil && s.InterruptedAnswer == InterruptedAnswerError
 }
 
 func (s *ChannelOtherSettings) IsOpenRouterEnterprise() bool {
@@ -163,6 +368,22 @@ func (s *ChannelOtherSettings) IsOpenRouterEnterprise() bool {
 		return false
 	}
 	return *s.OpenRouterEnterprise
+}
+
+// ToolCallTextTails returns the literals that tool_call_text_tail_strip names
+// for an upstream model, without empty ones. Nil means that the model's
+// answers are forwarded unchanged.
+func (s *ChannelOtherSettings) ToolCallTextTails(upstreamModel string) []string {
+	if s == nil {
+		return nil
+	}
+	var tails []string
+	for _, tail := range s.ToolCallTextTailStrip[upstreamModel] {
+		if tail != "" {
+			tails = append(tails, tail)
+		}
+	}
+	return tails
 }
 
 // ValidateToolLossPolicy validates the channel-level request-phase tool-loss
@@ -176,6 +397,28 @@ func (s *ChannelOtherSettings) ValidateToolLossPolicy() error {
 		return nil
 	default:
 		return fmt.Errorf("invalid tool_loss_policy: %s", s.ToolLossPolicy)
+	}
+}
+
+// Request fields that can carry the opaque id of the requesting user, as
+// chosen by upstream_end_user_id_field.
+const (
+	UpstreamEndUserIDFieldSafetyIdentifier = "safety_identifier"
+	UpstreamEndUserIDFieldUser             = "user"
+	UpstreamEndUserIDFieldMetadataUserID   = "metadata.user_id"
+)
+
+// ValidateUpstreamEndUserIDField validates the request field that carries the
+// opaque id of the requesting user. Empty sends none.
+func (s *ChannelOtherSettings) ValidateUpstreamEndUserIDField() error {
+	if s == nil {
+		return nil
+	}
+	switch s.UpstreamEndUserIDField {
+	case "", UpstreamEndUserIDFieldSafetyIdentifier, UpstreamEndUserIDFieldUser, UpstreamEndUserIDFieldMetadataUserID:
+		return nil
+	default:
+		return fmt.Errorf("invalid upstream_end_user_id_field: %s", s.UpstreamEndUserIDField)
 	}
 }
 

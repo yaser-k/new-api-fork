@@ -29,6 +29,7 @@ export const TOKEN_VARIABLES = [
   'img_o',
   'ai',
   'ao',
+  'vid_sec',
 ] as const
 export type TokenVariable = (typeof TOKEN_VARIABLES)[number]
 export const BILLING_VARIABLES = [...TOKEN_VARIABLES, 'image_count'] as const
@@ -46,6 +47,7 @@ export const BILLING_FUNCTIONS: Readonly<Record<string, number>> = {
   fixed: 1,
   param: 1,
   header: 1,
+  channel: 0,
   has: 2,
   u: 1,
   hour: 1,

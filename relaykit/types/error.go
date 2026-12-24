@@ -79,6 +79,7 @@ const (
 	ErrorCodeEmptyResponse          ErrorCode = "empty_response"
 	ErrorCodeAwsInvokeError         ErrorCode = "aws_invoke_error"
 	ErrorCodeModelNotFound          ErrorCode = "model_not_found"
+	ErrorCodeModelRetired           ErrorCode = "model_retired"
 	ErrorCodePromptBlocked          ErrorCode = "prompt_blocked"
 
 	// sql error
@@ -97,6 +98,7 @@ type NewAPIError struct {
 	recordErrorLog *bool
 	errorType      ErrorType
 	errorCode      ErrorCode
+	upstreamCode   bool
 	StatusCode     int
 	Metadata       json.RawMessage
 }
@@ -114,6 +116,13 @@ func (e *NewAPIError) GetErrorCode() ErrorCode {
 		return ""
 	}
 	return e.errorCode
+}
+
+// HasUpstreamErrorCode reports whether GetErrorCode returns a code the upstream
+// supplied, not one new-api assigned such as bad_response_status_code or
+// unknown_error.
+func (e *NewAPIError) HasUpstreamErrorCode() bool {
+	return e != nil && e.upstreamCode
 }
 
 func (e *NewAPIError) GetErrorType() ErrorType {
@@ -274,7 +283,7 @@ func (e *NewAPIError) ToClaudeError(upstreamURLs ...string) ClaudeError {
 		if openAIError, ok := e.RelayError.(OpenAIError); ok {
 			result = ClaudeError{
 				Message: e.Error(),
-				Type:    fmt.Sprintf("%v", openAIError.Code),
+				Type:    anthropicErrorType(openAIError.Type, e.StatusCode),
 			}
 			if containsNetworkErrorDetail(openAIError.Code) {
 				result.Type = string(ErrorTypeUpstreamError)
@@ -298,6 +307,37 @@ func (e *NewAPIError) ToClaudeError(upstreamURLs ...string) ClaudeError {
 		result.Message = string(e.errorType)
 	}
 	return result
+}
+
+// anthropicErrorType is the Anthropic error type a Claude-shaped answer carries
+// for a relay error of another shape: the relay error's own type when it is
+// already an Anthropic error type, else the type its HTTP status means.
+func anthropicErrorType(relayErrorType string, statusCode int) string {
+	switch relayErrorType {
+	case "invalid_request_error", "authentication_error", "billing_error", "permission_error",
+		"not_found_error", "request_too_large", "rate_limit_error", "api_error", "overloaded_error":
+		return relayErrorType
+	}
+	switch statusCode {
+	case http.StatusUnauthorized:
+		return "authentication_error"
+	case http.StatusPaymentRequired:
+		return "billing_error"
+	case http.StatusForbidden:
+		return "permission_error"
+	case http.StatusNotFound:
+		return "not_found_error"
+	case http.StatusRequestEntityTooLarge:
+		return "request_too_large"
+	case http.StatusTooManyRequests:
+		return "rate_limit_error"
+	case 529:
+		return "overloaded_error"
+	}
+	if statusCode >= 400 && statusCode < 500 {
+		return "invalid_request_error"
+	}
+	return "api_error"
 }
 
 type NewAPIErrorOptions func(*NewAPIError)
@@ -346,7 +386,9 @@ func NewOpenAIError(err error, errorCode ErrorCode, statusCode int, ops ...NewAP
 		Type:    string(errorCode),
 		Code:    errorCode,
 	}
-	return WithOpenAIError(openaiError, statusCode, ops...)
+	e := WithOpenAIError(openaiError, statusCode, ops...)
+	e.upstreamCode = false
+	return e
 }
 
 func InitOpenAIError(errorCode ErrorCode, statusCode int, ops ...NewAPIErrorOptions) *NewAPIError {
@@ -354,7 +396,9 @@ func InitOpenAIError(errorCode ErrorCode, statusCode int, ops ...NewAPIErrorOpti
 		Type: string(errorCode),
 		Code: errorCode,
 	}
-	return WithOpenAIError(openaiError, statusCode, ops...)
+	e := WithOpenAIError(openaiError, statusCode, ops...)
+	e.upstreamCode = false
+	return e
 }
 
 func NewErrorWithStatusCode(err error, errorCode ErrorCode, statusCode int, ops ...NewAPIErrorOptions) *NewAPIError {
@@ -388,11 +432,12 @@ func WithOpenAIError(openAIError OpenAIError, statusCode int, ops ...NewAPIError
 		openAIError.Type = "upstream_error"
 	}
 	e := &NewAPIError{
-		RelayError: openAIError,
-		errorType:  ErrorTypeOpenAIError,
-		StatusCode: statusCode,
-		Err:        errors.New(openAIError.Message),
-		errorCode:  ErrorCode(code),
+		RelayError:   openAIError,
+		errorType:    ErrorTypeOpenAIError,
+		StatusCode:   statusCode,
+		Err:          errors.New(openAIError.Message),
+		errorCode:    ErrorCode(code),
+		upstreamCode: openAIError.Code != nil && code != "",
 	}
 	// OpenRouter
 	if len(openAIError.Metadata) > 0 {
@@ -408,15 +453,17 @@ func WithOpenAIError(openAIError OpenAIError, statusCode int, ops ...NewAPIError
 }
 
 func WithClaudeError(claudeError ClaudeError, statusCode int, ops ...NewAPIErrorOptions) *NewAPIError {
-	if claudeError.Type == "" {
+	upstreamCode := claudeError.Type != ""
+	if !upstreamCode {
 		claudeError.Type = "upstream_error"
 	}
 	e := &NewAPIError{
-		RelayError: claudeError,
-		errorType:  ErrorTypeClaudeError,
-		StatusCode: statusCode,
-		Err:        errors.New(claudeError.Message),
-		errorCode:  ErrorCode(claudeError.Type),
+		RelayError:   claudeError,
+		errorType:    ErrorTypeClaudeError,
+		StatusCode:   statusCode,
+		Err:          errors.New(claudeError.Message),
+		errorCode:    ErrorCode(claudeError.Type),
+		upstreamCode: upstreamCode,
 	}
 	for _, op := range ops {
 		op(e)
@@ -448,6 +495,14 @@ func ErrOptionWithSkipRetry() NewAPIErrorOptions {
 func ErrOptionWithNoRecordErrorLog() NewAPIErrorOptions {
 	return func(e *NewAPIError) {
 		e.recordErrorLog = kitutil.GetPointer(false)
+	}
+}
+
+// ErrOptionWithLocalErrorCode marks an error built with WithOpenAIError as
+// carrying a code new-api assigned rather than one from an upstream response.
+func ErrOptionWithLocalErrorCode() NewAPIErrorOptions {
+	return func(e *NewAPIError) {
+		e.upstreamCode = false
 	}
 }
 

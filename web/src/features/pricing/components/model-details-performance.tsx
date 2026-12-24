@@ -40,6 +40,7 @@ import type {
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
+import { pricingGroupLabel } from '../lib/group-labels'
 import type { UptimeDayPoint } from '../lib/mock-stats'
 import type { PricingModel } from '../types'
 import { LatencyTrendChart, UptimeTrendChart } from './model-details-charts'
@@ -122,7 +123,7 @@ function toGroupUptimeSeries(group: PerformanceGroup): UptimeDayPoint[] {
 }
 
 export function ModelDetailsPerformance(props: { model: PricingModel }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const metricsQuery = useQuery({
     queryKey: ['perf-metrics', props.model.model_name],
     queryFn: async () =>
@@ -219,7 +220,17 @@ export function ModelDetailsPerformance(props: { model: PricingModel }) {
               header: t('Group'),
               className: tableStyles.compactHeaderCell,
               cellClassName: tableStyles.compactCell,
-              cell: (perf) => <GroupBadge group={perf.group} size='sm' />,
+              cell: (perf) => (
+                <GroupBadge
+                  group={perf.group}
+                  label={pricingGroupLabel(
+                    perf.group,
+                    props.model.group_labels,
+                    i18n.language
+                  )}
+                  size='sm'
+                />
+              ),
             },
             {
               id: 'tps',

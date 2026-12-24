@@ -35,6 +35,9 @@ const (
 	MsgDistributorNoAvailableChannel           = "distributor.no_available_channel"
 	MsgDistributorNoAvailableChannelTaskPlugin = "distributor.no_available_channel_task_plugin"
 	MsgDistributorInvalidParseModel            = "distributor.invalid_request_parse_model"
+	MsgDistributorModelRetired                 = "distributor.model_retired"
+	MsgDistributorModelRetiredNoSuccessor      = "distributor.model_retired_no_successor"
+	MsgDistributorModelRetiredNotice           = "distributor.model_retired_notice"
 
 	MsgQuotaUserInsufficient             = "quota.user_insufficient"
 	MsgQuotaPreConsumeInsufficient       = "quota.pre_consume_insufficient"
@@ -65,12 +68,19 @@ const (
 	MsgEmailVerificationGreeting = "email.verification.greeting"
 	MsgEmailVerificationCode     = "email.verification.code"
 	MsgEmailVerificationValidity = "email.verification.validity"
+	MsgEmailVerificationSecurity = "email.verification.security"
 
 	MsgEmailPasswordResetSubject      = "email.password_reset.subject"
 	MsgEmailPasswordResetGreeting     = "email.password_reset.greeting"
 	MsgEmailPasswordResetLink         = "email.password_reset.link"
 	MsgEmailPasswordResetLinkFallback = "email.password_reset.link_fallback"
 	MsgEmailPasswordResetValidity     = "email.password_reset.validity"
+
+	MsgEmailInvitationSubject      = "email.invitation.subject"
+	MsgEmailInvitationGreeting     = "email.invitation.greeting"
+	MsgEmailInvitationLink         = "email.invitation.link"
+	MsgEmailInvitationLinkFallback = "email.invitation.link_fallback"
+	MsgEmailInvitationValidity     = "email.invitation.validity"
 
 	MsgEmailBindingSubject     = "email.binding.subject"
 	MsgEmailBindingNewIntro    = "email.binding.new_intro"
