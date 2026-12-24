@@ -17,9 +17,11 @@ import (
 	"github.com/QuantumNous/new-api/relay/channel/openai"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	hosttypes "github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -124,6 +126,7 @@ type upstreamCostRequest struct {
 	answer       string
 	settings     string // the channel's other settings, as saved
 	groupRatio   float64
+	group        string // set: the group the attempt is served in, at the ratio the group ratio setting gives it
 	subscription bool
 	// firstAttempt, when set, is a failed attempt on another channel before
 	// the one that answers.
@@ -212,9 +215,18 @@ func relayUpstreamCostRequest(t *testing.T, db *gorm.DB, request upstreamCostReq
 	if request.groupRatio == 0 {
 		request.groupRatio = 1
 	}
+	// A key that tries several groups in turn starts as "auto", and every
+	// attempt is told its group.
+	group := "default"
+	if request.group != "" {
+		group = request.group
+	}
+	if request.firstAttempt != nil && request.firstAttempt.group != "" {
+		group = "auto"
+	}
 	info := &relaycommon.RelayInfo{
 		UserId: user.Id, TokenId: token.Id, TokenKey: token.Key, RequestId: name,
-		OriginModelName: "m", UsingGroup: "default", UserGroup: "default",
+		OriginModelName: "m", UsingGroup: group, UserGroup: "default",
 		UserSetting:     dto.UserSetting{BillingPreference: preference},
 		ForcePreConsume: true, StartTime: time.Now(), IsStream: request.stream, DisablePing: true,
 		RelayFormat: request.client, RelayMode: relayconstant.RelayModeChatCompletions,
@@ -232,6 +244,14 @@ func relayUpstreamCostRequest(t *testing.T, db *gorm.DB, request upstreamCostReq
 		require.NoError(t, common.UnmarshalJsonStr(request.settings, &settings))
 		common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, settings)
 		common.SetContextKey(c, constant.ContextKeyOriginalModel, "m")
+		if request.group != "" {
+			// As the relay does for an attempt: the selector names the group
+			// it took the channel from, and the group's ratio is read anew.
+			if info.UsingGroup != request.group {
+				common.SetContextKey(c, constant.ContextKeyAutoGroup, request.group)
+			}
+			info.PriceData.GroupRatioInfo = helper.HandleGroupRatio(c, info)
+		}
 		info.InitChannelMeta(c)
 		resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(request.answer))}
 		if request.stream {
@@ -336,6 +356,22 @@ func TestUpstreamCostBillingSettingShape(t *testing.T) {
 		"a cap that is no boolean":         `{"markup":1.1,"cap":"yes","readers":[` + reader + `]}`,
 		"an unknown member":                `{"markup":1.1,"markups":2,"readers":[` + reader + `]}`,
 		"an unknown member of a reader":    `{"markup":1.1,"readers":[{"path":"billing.billed_cost_usd","requires":{}}]}`,
+
+		"group markups that are a list":           `{"markup":1.1,"markup_by_group":[1.5],"readers":[` + reader + `]}`,
+		"group markups that are a number":         `{"markup":1.1,"markup_by_group":1.5,"readers":[` + reader + `]}`,
+		"a group with an empty name":              `{"markup":1.1,"markup_by_group":{"":1.5},"readers":[` + reader + `]}`,
+		"a group name with a leading space":       `{"markup":1.1,"markup_by_group":{" basic":1.5},"readers":[` + reader + `]}`,
+		"a group name with a trailing space":      `{"markup":1.1,"markup_by_group":{"basic ":1.5},"readers":[` + reader + `]}`,
+		"a group markup that is a string":         `{"markup":1.1,"markup_by_group":{"basic":"1.5"},"readers":[` + reader + `]}`,
+		"a group markup that is null":             `{"markup":1.1,"markup_by_group":{"basic":null},"readers":[` + reader + `]}`,
+		"a group markup that is an object":        `{"markup":1.1,"markup_by_group":{"basic":{"markup":1.5}},"readers":[` + reader + `]}`,
+		"a group markup of zero":                  `{"markup":1.1,"markup_by_group":{"basic":0},"readers":[` + reader + `]}`,
+		"a group markup below zero":               `{"markup":1.1,"markup_by_group":{"basic":-1.5},"readers":[` + reader + `]}`,
+		"a group markup beyond a finite number":   `{"markup":1.1,"markup_by_group":{"basic":1e400},"readers":[` + reader + `]}`,
+		"one group markup of zero beside a sound": `{"markup_by_group":{"basic":1.5,"plus":0},"readers":[` + reader + `]}`,
+		"empty group markups and no markup":       `{"markup_by_group":{},"readers":[` + reader + `]}`,
+		"a markup of zero beside group markups":   `{"markup":0,"markup_by_group":{"basic":1.5},"readers":[` + reader + `]}`,
+		"group markups and no readers":            `{"markup_by_group":{"basic":1.5}}`,
 	}
 	for name, setting := range malformed {
 		t.Run(name, func(t *testing.T) {
@@ -359,10 +395,18 @@ func TestUpstreamCostBillingSettingShape(t *testing.T) {
 		"markup and readers": upstreamCostSetting,
 		"with the cap":       upstreamCostCappedSetting,
 		"a number, a boolean and a string as requirements": `{"upstream_cost_billing":{"markup":0.5,"cap":false,"readers":[{"path":"a.b","require":{"a.n":1,"a.ok":true,"a.s":"x"}}]}}`,
+		"group markups alone":                              `{"upstream_cost_billing":{"markup_by_group":{"basic":1.5,"Basic":1.6},"readers":[` + reader + `]}}`,
+		"a markup and group markups":                       `{"upstream_cost_billing":{"markup":1.1,"markup_by_group":{"basic":1.5},"cap":true,"readers":[` + reader + `]}}`,
+		"a markup and empty group markups":                 `{"upstream_cost_billing":{"markup":1.1,"markup_by_group":{},"readers":[` + reader + `]}}`,
 	} {
 		t.Run("accepted: "+name, func(t *testing.T) {
 			channel := &model.Channel{Type: constant.ChannelTypeOpenAI, OtherSettings: settings}
 			require.NoError(t, channel.ValidateSettings())
+			// The settings a channel writes back are the ones it read.
+			read := channel.GetOtherSettings()
+			channel.SetOtherSettings(read)
+			require.NoError(t, channel.ValidateSettings(), channel.OtherSettings)
+			assert.Equal(t, read, channel.GetOtherSettings())
 		})
 	}
 }
@@ -661,4 +705,205 @@ func TestUpstreamCostBillingOffChangesNothing(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A channel that serves several groups charges each the reported cost at the
+// markup markup_by_group gives its group, else at markup. A group with
+// neither is charged the table charge.
+func TestUpstreamCostBillingMarkupByGroup(t *testing.T) {
+	db := upstreamCostDB(t)
+	oldRatios := ratio_setting.GroupRatio2JSONString()
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"basic":2,"plus":3}`))
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(oldRatios)) })
+
+	const (
+		// 0.000157 USD is 78.5 quota: 117.75 at 1.5 and 109.9 at 1.4.
+		basicCharged = 118
+		plusCharged  = 110
+		// The table charge carries each group's ratio.
+		basicTable = 2 * upstreamCostTableQuota
+		plusTable  = 3 * upstreamCostTableQuota
+
+		byGroup        = `{"upstream_cost_billing":{"markup_by_group":{"basic":1.5,"plus":1.4},` + upstreamCostReaders + `}}`
+		byGroupCapped  = `{"upstream_cost_billing":{"cap":true,"markup_by_group":{"basic":1.5,"plus":1.4},` + upstreamCostReaders + `}}`
+		basicOnly      = `{"upstream_cost_billing":{"markup_by_group":{"basic":1.5},` + upstreamCostReaders + `}}`
+		basicAndMarkup = `{"upstream_cost_billing":{"markup":1.1,"markup_by_group":{"basic":1.5},` + upstreamCostReaders + `}}`
+	)
+	costRecord := func(cost string, markup float64, capped bool) map[string]any {
+		return map[string]any{"cost_usd": cost, "markup": markup, "capped": capped}
+	}
+
+	t.Run("a group with no markup is charged the table charge", func(t *testing.T) {
+		for _, route := range upstreamCostRoutes {
+			outcome := relayUpstreamCostRequest(t, db, upstreamCostRequest{
+				upstream: route.upstream, client: route.client, stream: route.stream, settings: basicOnly,
+				group: "plus", answer: upstreamCostUsable(route.upstream, route.stream),
+			})
+			assert.Equal(t, "plus", outcome.log.Group, route.name)
+			assert.Equal(t, plusTable, outcome.log.Quota, route.name)
+			assert.Equal(t, plusTable, outcome.spent, route.name)
+			assert.Equal(t, map[string]any{"reason": "group_not_named"}, outcome.record, route.name)
+			assert.NotEqual(t, "tiered_expr", outcome.other["billing_mode"], "the row keeps the table's breakdown, which is what was charged")
+			// The receipt is kept from the client whatever the group.
+			for _, kept := range []string{"receipt", "vendor", "api_key_id"} {
+				assert.NotContains(t, outcome.client, kept, route.name)
+			}
+			assert.Contains(t, outcome.client, "hello", route.name)
+			if route.stream && route.client == types.RelayFormatOpenAI {
+				assert.Equal(t, 1, strings.Count(outcome.client, "[DONE]"), route.name)
+				assert.True(t, strings.HasSuffix(outcome.client, "data: [DONE]\n\n"), route.name)
+			}
+		}
+
+		logs, _, err := model.GetUserLogs(relayUpstreamCostRequest(t, db, upstreamCostRequest{
+			upstream: chatUpstream, client: types.RelayFormatOpenAI, settings: basicOnly,
+			group: "plus", answer: upstreamCostUsable(chatUpstream, false),
+		}).userID, model.LogFilter{}, 0, 10)
+		require.NoError(t, err)
+		require.Len(t, logs, 1)
+		assert.NotContains(t, logs[0].Other, "group_not_named", "the reason is the administrator's")
+	})
+
+	t.Run("two groups pay the same cost at their own markups", func(t *testing.T) {
+		for _, route := range upstreamCostRoutes {
+			request := upstreamCostRequest{
+				upstream: route.upstream, client: route.client, stream: route.stream, settings: byGroup,
+				group: "basic", answer: upstreamCostUsable(route.upstream, route.stream),
+			}
+			basic := relayUpstreamCostRequest(t, db, request)
+			request.group = "plus"
+			plus := relayUpstreamCostRequest(t, db, request)
+
+			assert.Equal(t, "basic", basic.log.Group, route.name)
+			assert.Equal(t, basicCharged, basic.log.Quota, route.name)
+			assert.Equal(t, basicCharged, basic.spent, route.name)
+			assert.Equal(t, costRecord("0.000157", 1.5, false), basic.record, route.name)
+			assert.Equal(t, "plus", plus.log.Group, route.name)
+			assert.Equal(t, plusCharged, plus.log.Quota, route.name)
+			assert.Equal(t, plusCharged, plus.spent, route.name)
+			assert.Equal(t, costRecord("0.000157", 1.4, false), plus.record, route.name)
+			assert.NotContains(t, basic.client, "receipt", route.name)
+		}
+	})
+
+	t.Run("a group the setting does not name takes its markup", func(t *testing.T) {
+		request := upstreamCostRequest{
+			upstream: messagesUpstream, client: types.RelayFormatClaude, stream: true, settings: basicAndMarkup,
+			group: "plus", answer: upstreamCostUsable(messagesUpstream, true),
+		}
+		unnamed := relayUpstreamCostRequest(t, db, request)
+		assert.Equal(t, upstreamCostCharged, unnamed.log.Quota)
+		assert.Equal(t, costRecord("0.000157", 1.1, false), unnamed.record)
+
+		request.group = "basic"
+		named := relayUpstreamCostRequest(t, db, request)
+		assert.Equal(t, basicCharged, named.log.Quota)
+		assert.Equal(t, costRecord("0.000157", 1.5, false), named.record)
+
+		// A name is compared as it is written.
+		request.group = "Basic"
+		otherCase := relayUpstreamCostRequest(t, db, request)
+		assert.Equal(t, upstreamCostCharged, otherCase.log.Quota)
+		assert.Equal(t, costRecord("0.000157", 1.1, false), otherCase.record)
+	})
+
+	t.Run("the cap is the table charge of the request's own group", func(t *testing.T) {
+		charge := func(group, cost string, stream bool) upstreamCostOutcome {
+			return relayUpstreamCostRequest(t, db, upstreamCostRequest{
+				upstream: messagesUpstream, client: types.RelayFormatClaude, stream: stream, settings: byGroupCapped,
+				group: group, answer: upstreamCostAnswer(messagesUpstream, stream, upstreamCostBillingMember("settled", "USD", cost)),
+			})
+		}
+		for _, stream := range []bool{false, true} {
+			// 0.005 USD is 3750 quota at 1.5, above the 3000 of the basic
+			// group's table, and 3500 at 1.4, below the 4500 of the plus
+			// group's.
+			basic := charge("basic", `"0.005"`, stream)
+			assert.Equal(t, basicTable, basic.log.Quota)
+			assert.Equal(t, basicTable, basic.spent)
+			assert.Equal(t, costRecord("0.005", 1.5, true), basic.record)
+			assert.NotEqual(t, "tiered_expr", basic.other["billing_mode"])
+			plus := charge("plus", `"0.005"`, stream)
+			assert.Equal(t, 3500, plus.log.Quota)
+			assert.Equal(t, 3500, plus.spent)
+			assert.Equal(t, costRecord("0.005", 1.4, false), plus.record)
+
+			// 0.01 USD is above both tables: each group's cap is its own.
+			assert.Equal(t, basicTable, charge("basic", `"0.01"`, stream).log.Quota)
+			dear := charge("plus", `"0.01"`, stream)
+			assert.Equal(t, plusTable, dear.log.Quota)
+			assert.Equal(t, costRecord("0.01", 1.4, true), dear.record)
+
+			// Below the table, the marked-up cost.
+			cheap := charge("basic", upstreamCostReported, stream)
+			assert.Equal(t, basicCharged, cheap.log.Quota)
+			assert.Equal(t, costRecord("0.000157", 1.5, false), cheap.record)
+		}
+	})
+
+	t.Run("a key answered in the second group it tried pays that group's markup", func(t *testing.T) {
+		// The first group's channel answers with a cost and is then refused
+		// for having no finish reason and no usage.
+		failed := &upstreamCostRequest{
+			upstream: chatUpstream, group: "basic",
+			settings: strings.Replace(byGroup, `{"upstream_cost_billing"`, `{"interrupted_answer":"error","upstream_cost_billing"`, 1),
+			answer:   `{"id":"c0","object":"chat.completion","model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"hel"}}],` + upstreamCostBillingMember("settled", "USD", `"0.5"`) + `}`,
+		}
+		for _, stream := range []bool{false, true} {
+			answered := relayUpstreamCostRequest(t, db, upstreamCostRequest{
+				upstream: chatUpstream, client: types.RelayFormatOpenAI, stream: stream, settings: byGroup,
+				group: "plus", answer: upstreamCostUsable(chatUpstream, stream), firstAttempt: failed,
+			})
+			assert.Equal(t, "plus", answered.log.Group)
+			assert.Equal(t, plusCharged, answered.log.Quota)
+			assert.Equal(t, plusCharged, answered.spent)
+			assert.Equal(t, costRecord("0.000157", 1.4, false), answered.record)
+		}
+
+		unnamed := relayUpstreamCostRequest(t, db, upstreamCostRequest{
+			upstream: chatUpstream, client: types.RelayFormatOpenAI, settings: basicOnly,
+			group: "plus", answer: upstreamCostUsable(chatUpstream, false), firstAttempt: failed,
+		})
+		assert.Equal(t, plusTable, unnamed.log.Quota)
+		assert.Equal(t, map[string]any{"reason": "group_not_named"}, unnamed.record)
+	})
+
+	t.Run("a subscription and a balance settle the same charge", func(t *testing.T) {
+		for _, stream := range []bool{false, true} {
+			request := upstreamCostRequest{
+				upstream: chatUpstream, client: types.RelayFormatOpenAI, stream: stream, settings: byGroup,
+				group: "basic", answer: upstreamCostUsable(chatUpstream, stream),
+			}
+			balance := relayUpstreamCostRequest(t, db, request)
+			request.subscription = true
+			plan := relayUpstreamCostRequest(t, db, request)
+			assert.Equal(t, basicCharged, balance.log.Quota)
+			assert.Equal(t, basicCharged, balance.spent)
+			assert.Equal(t, basicCharged, plan.log.Quota)
+			assert.Equal(t, int64(basicCharged), plan.planUsed)
+			assert.Zero(t, plan.spent, "a subscription-funded request leaves the balance alone")
+			assert.Equal(t, balance.keySpent, plan.keySpent)
+		}
+	})
+
+	t.Run("the log row for an administrator and for the caller", func(t *testing.T) {
+		outcome := relayUpstreamCostRequest(t, db, upstreamCostRequest{
+			upstream: chatUpstream, client: types.RelayFormatOpenAI, stream: true, settings: byGroup,
+			group: "basic", answer: upstreamCostUsable(chatUpstream, true),
+		})
+		// The stored row is what an administrator is sent.
+		assert.Equal(t, costRecord("0.000157", 1.5, false), outcome.record)
+
+		logs, _, err := model.GetUserLogs(outcome.userID, model.LogFilter{}, 0, 10)
+		require.NoError(t, err)
+		require.Len(t, logs, 1)
+		assert.Equal(t, basicCharged, logs[0].Quota)
+		for _, withheld := range []string{"admin_info", "upstream_cost", "cost_usd", "0.000157", "markup", "capped"} {
+			assert.NotContains(t, logs[0].Other, withheld)
+		}
+		var seen map[string]any
+		require.NoError(t, common.UnmarshalJsonStr(logs[0].Other, &seen))
+		assert.Equal(t, "tiered_expr", seen["billing_mode"])
+		assert.Equal(t, float64(1), seen["group_ratio"])
+	})
 }
