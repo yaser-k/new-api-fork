@@ -19,7 +19,9 @@ For commercial licensing, please contact support@quantumnous.com
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { BuyerNameDialog } from '@/components/buyer-name-dialog'
 import { SectionPageLayout } from '@/components/layout'
+import { useBuyerNameGate } from '@/hooks/use-buyer-name'
 import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { getSelf } from '@/lib/api'
@@ -46,6 +48,7 @@ import {
   getDefaultPaymentType,
   getMinTopupAmount,
   dispatchSelectedPayment,
+  isEpayPayment,
 } from './lib'
 import type {
   UserWalletData,
@@ -105,6 +108,7 @@ export function Wallet(props: WalletProps) {
     transferring,
   } = useAffiliate()
   const { redeeming, redeemCode } = useRedemption()
+  const buyerNameGate = useBuyerNameGate()
   const { processing: creemProcessing, processCreemPayment } = useCreemPayment()
   const { processing: waffoProcessing, processWaffoPayment } = useWaffoPayment()
   const { processing: pancakeProcessing, processWaffoPancakePayment } =
@@ -172,6 +176,21 @@ export function Wallet(props: WalletProps) {
 
   // Handle payment method selection
   const handlePaymentMethodSelect = async (method: PaymentMethod) => {
+    // Only an Epay order carries the buyer's name; it is asked before the
+    // order is reviewed.
+    if (!isEpayPayment(method.type)) {
+      await reviewPayment(method)
+      return
+    }
+    setPaymentLoading(method.type)
+    try {
+      await buyerNameGate.run(() => reviewPayment(method))
+    } finally {
+      setPaymentLoading(null)
+    }
+  }
+
+  const reviewPayment = async (method: PaymentMethod) => {
     setSelectedPaymentMethod(method)
     setSelectedWaffoMethodIndex(null)
     setPaymentLoading(method.type)
@@ -367,6 +386,8 @@ export function Wallet(props: WalletProps) {
         usdExchangeRate={effectiveUsdExchangeRate}
         priceRatio={(status?.price as number) || 1}
       />
+
+      <BuyerNameDialog {...buyerNameGate.dialog} />
 
       <TransferDialog
         open={transferDialogOpen}
