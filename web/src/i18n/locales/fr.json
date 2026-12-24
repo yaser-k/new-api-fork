@@ -5582,7 +5582,7 @@
     "Remove string prefix": "Supprimer le préfixe de la chaîne",
     "Remove string suffix": "Supprimer le suffixe de la chaîne",
     "Remove the target field": "Supprimer le champ cible",
-    "Remove these JSON paths, such as billing or usage.some_field, from Claude-format answers forwarded to clients as they came": "Retirer ces chemins JSON, comme billing ou usage.some_field, des réponses au format Claude transmises telles quelles aux clients",
+    "Remove these JSON paths from Messages, Responses and Chat Completions answers forwarded to clients as they came. A path is relative to the body, or to each event or chunk of a stream: billing, usage.some_field, or response.billing in a Responses stream.": "Retirer ces chemins JSON des réponses aux formats Messages, Responses et Chat Completions transmises telles quelles aux clients. Un chemin est relatif au corps de la réponse, ou à chaque événement ou fragment d’un flux : billing, usage.some_field, ou response.billing dans un flux Responses.",
     "Remove this model’s custom pricing and use the built-in defaults. A model without a default may become unpriced.": "Supprime les tarifs personnalisés et rétablit les valeurs par défaut. Un modèle sans valeur par défaut peut se retrouver sans tarif.",
     "Remove tier": "Supprimer le palier",
     "Removed": "Supprimé",

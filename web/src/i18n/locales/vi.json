@@ -5582,7 +5582,7 @@
     "Remove string prefix": "Xóa tiền tố chuỗi",
     "Remove string suffix": "Xóa hậu tố chuỗi",
     "Remove the target field": "Xóa trường đích",
-    "Remove these JSON paths, such as billing or usage.some_field, from Claude-format answers forwarded to clients as they came": "Xóa các đường dẫn JSON này, ví dụ billing hoặc usage.some_field, khỏi phản hồi định dạng Claude được chuyển nguyên trạng tới máy khách",
+    "Remove these JSON paths from Messages, Responses and Chat Completions answers forwarded to clients as they came. A path is relative to the body, or to each event or chunk of a stream: billing, usage.some_field, or response.billing in a Responses stream.": "Xóa các đường dẫn JSON này khỏi phản hồi định dạng Messages, Responses và Chat Completions được chuyển nguyên trạng tới máy khách. Đường dẫn tính từ thân phản hồi, hoặc từ mỗi sự kiện hay đoạn của luồng: billing, usage.some_field, hoặc response.billing trong luồng Responses.",
     "Remove this model’s custom pricing and use the built-in defaults. A model without a default may become unpriced.": "Xóa giá tùy chỉnh và khôi phục giá mặc định. Mô hình không có giá mặc định có thể trở thành chưa định giá.",
     "Remove tier": "Gỡ bậc",
     "Removed": "Đã xóa",
