@@ -3406,6 +3406,44 @@ test('a channel shows its saved upstream cost billing and saves the edited setti
   })
 })
 
+test('an upstream cost billing with a markup for each group is shown again and saved as typed', async () => {
+  editingChannel = {
+    ...editingChannel,
+    settings:
+      '{"upstream_cost_billing":{"markup_by_group":{"basic":1.5,"plus":1.4},"cap":true,"readers":[{"path":"cost.amount"}]}}',
+  }
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  const setting = screen.getByRole('textbox', {
+    name: 'Upstream cost billing',
+  })
+  expect(setting).toHaveAccessibleDescription(/markup_by_group/)
+  expect(JSON.parse((setting as HTMLTextAreaElement).value)).toEqual({
+    markup_by_group: { basic: 1.5, plus: 1.4 },
+    cap: true,
+    readers: [{ path: 'cost.amount' }],
+  })
+  fireEvent.change(setting, {
+    target: {
+      value:
+        '{"markup": 1.1, "markup_by_group": {"basic": 1.5, "Plus": 1.25}, "readers": [{"path": "cost"}]}',
+    },
+  })
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalled())
+  const payload = put.mock.calls[0]?.[1] as { settings: string }
+  expect(JSON.parse(payload.settings).upstream_cost_billing).toEqual({
+    markup: 1.1,
+    markup_by_group: { basic: 1.5, Plus: 1.25 },
+    readers: [{ path: 'cost' }],
+  })
+})
+
 test('clearing the upstream cost billing saves the settings without it', async () => {
   editingChannel = {
     ...editingChannel,
