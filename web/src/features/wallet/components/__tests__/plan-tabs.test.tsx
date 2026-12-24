@@ -626,6 +626,27 @@ describe('purchase page plan rows by period', () => {
     expect(rowHeadings()).toEqual(['Yearly_plans', '1 open'])
     expect(planTitles()).toEqual(['Year', 'Open', 'Open too'])
   })
+
+  it('puts the plans with no end date in one last row, headed by the text their card shows for the period', async () => {
+    listPlans([
+      { title: 'No end B', group: 'pro', unit: 'none' },
+      { title: 'Year', group: 'pro', unit: 'year' },
+      { title: 'No end A', group: 'pro', unit: 'none', value: 0 },
+      { title: 'Month', group: 'pro' },
+    ])
+    setPlanTabs([{ group: 'pro' }])
+    await renderPage()
+
+    expect(rowHeadings()).toEqual([
+      'Monthly_plans',
+      'Yearly_plans',
+      'No time limit',
+    ])
+    expect(planTitles()).toEqual(['Month', 'Year', 'No end B', 'No end A'])
+    expect(
+      planTitles(screen.getByRole('region', { name: 'No time limit' }))
+    ).toEqual(['No end B', 'No end A'])
+  })
 })
 
 describe('purchase page plan card inside a tab', () => {
