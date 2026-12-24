@@ -65,6 +65,23 @@ function toNumber(value: unknown, fallback: number): number {
 }
 
 /**
+ * The operator's purchase help link: an http or https address, or a path on
+ * this site. Any other value would be unsafe or useless in a link, so it is
+ * no link.
+ */
+function readHelpLink(value: unknown): string {
+  if (typeof value !== 'string') return ''
+  const link = value.trim()
+  if (/^\/(?![/\\])/.test(link)) return link
+  try {
+    const { protocol } = new URL(link)
+    return protocol === 'http:' || protocol === 'https:' ? link : ''
+  } catch {
+    return ''
+  }
+}
+
+/**
  * The operator's payment display setting (`interface_setting` on the backend)
  * and the top-up price. Unset or malformed, amounts to pay show as without it.
  */
@@ -85,6 +102,7 @@ function readPaymentDisplay(data: StatusData): PaymentDisplayConfig {
     planPriceByTopupPrice: data.plan_price_by_topup_price === true,
     topupPrice: toNumber(data.price, DEFAULT_PAYMENT_DISPLAY_CONFIG.topupPrice),
     taxPercent: Number.isFinite(taxPercent) && taxPercent > 0 ? taxPercent : 0,
+    helpLink: readHelpLink(data.purchase_help_link),
   }
 }
 
