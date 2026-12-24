@@ -57,6 +57,7 @@ import {
   getPlanPrice,
   getUpgradeGroupName,
   formatResetPeriod,
+  hasNoEndDate,
 } from '@/features/subscriptions/lib'
 import type {
   PlanRecord,
@@ -470,8 +471,12 @@ export function SubscriptionPlansCard({
                   const remainDays = getRemainingDays(sub)
                   const usagePercent = getUsagePercent(sub)
                   const now = Date.now() / 1000
-                  const isExpired = (subscription?.end_time || 0) < now
+                  const noEndDate = hasNoEndDate(subscription)
+                  const isExpired =
+                    !noEndDate && (subscription?.end_time || 0) < now
                   const isCancelled = subscription?.status === 'cancelled'
+                  // Its quota was used up, which ended it: it had no end date.
+                  const isExhausted = subscription?.status === 'exhausted'
                   const isActive =
                     subscription?.status === 'active' && !isExpired
                   const nextResetTime = subscription?.next_reset_time ?? 0
@@ -498,6 +503,14 @@ export function SubscriptionPlansCard({
                         copyable={false}
                       />
                     )
+                  } else if (isExhausted) {
+                    statusBadge = (
+                      <StatusBadge
+                        label={t('Exhausted')}
+                        variant='neutral'
+                        copyable={false}
+                      />
+                    )
                   }
 
                   let endTimeLabel = t('Expired at')
@@ -505,7 +518,12 @@ export function SubscriptionPlansCard({
                     endTimeLabel = t('Until')
                   } else if (isCancelled) {
                     endTimeLabel = t('Cancelled at')
+                  } else if (isExhausted) {
+                    endTimeLabel = t('Quota used up at')
                   }
+                  const endTimeText = noEndDate
+                    ? t('No time limit')
+                    : `${endTimeLabel} ${formatTimestampToDate(subscription?.end_time, 'seconds', locale)}`
 
                   return (
                     <div
@@ -526,7 +544,7 @@ export function SubscriptionPlansCard({
                           </span>
                           {statusBadge}
                         </div>
-                        {isActive && (
+                        {isActive && !noEndDate && (
                           <span className='text-muted-foreground'>
                             {t('{{count}} days remaining', {
                               count: remainDays,
@@ -535,8 +553,7 @@ export function SubscriptionPlansCard({
                         )}
                       </div>
                       <div className='text-muted-foreground mt-1.5'>
-                        {endTimeLabel}{' '}
-                        {formatTimestampToDate(subscription?.end_time, 'seconds', locale)}
+                        {endTimeText}
                       </div>
                       {isActive && nextResetTime > 0 && (
                         <div className='text-muted-foreground mt-1'>
