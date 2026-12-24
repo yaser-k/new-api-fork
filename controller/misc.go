@@ -90,6 +90,7 @@ func GetStatus(c *gin.Context) {
 		"plan_price_by_topup_price":     operation_setting.GetInterfaceSetting().PlanPriceByTopupPrice,
 		"payment_tax_percent":           operation_setting.GetInterfaceSetting().PaymentTaxPercent,
 		"buyer_name_required":           operation_setting.GetPaymentSetting().BuyerNameRequired,
+		"subscription_plan_tabs":        operation_setting.GetPaymentSetting().SubscriptionPlanTabs,
 		"purchase_help_link":            operation_setting.GetInterfaceSetting().PurchaseHelpLink,
 		"purchase_notice_link":          operation_setting.GetInterfaceSetting().PurchaseNoticeLink,
 		"enable_batch_update":           common.BatchUpdateEnabled,
