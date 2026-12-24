@@ -1,0 +1,133 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { cleanup, render, screen } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import {
+  DEFAULT_CURRENCY_CONFIG,
+  DEFAULT_PAYMENT_DISPLAY_CONFIG,
+  useSystemConfigStore,
+  type CurrencyConfig,
+  type PaymentDisplayConfig,
+} from '@/stores/system-config-store'
+
+import { BillingHistoryDialog } from '../dialogs/billing-history-dialog'
+
+// A pack row holds the US dollars of quota bought and what was paid for it. A plan row
+// holds no quota and the plan's price in US dollars, as its order does.
+const PACK_ROW = {
+  id: 1,
+  user_id: 2,
+  amount: 5,
+  money: 143_750,
+  trade_no: 'pack-order',
+  payment_method: 'bank',
+  create_time: 1_750_000_000,
+  status: 'pending',
+}
+const PLAN_ROW = {
+  id: 2,
+  user_id: 2,
+  amount: 0,
+  money: 50,
+  trade_no: 'plan-order',
+  payment_method: 'bank',
+  create_time: 1_750_000_000,
+  status: 'pending',
+}
+
+vi.mock('../../hooks/use-billing-history', () => ({
+  useBillingHistory: () => ({
+    records: [PACK_ROW, PLAN_ROW],
+    total: 2,
+    page: 1,
+    pageSize: 10,
+    keyword: '',
+    loading: false,
+    completing: false,
+    isAdmin: false,
+    handlePageChange: vi.fn(),
+    handlePageSizeChange: vi.fn(),
+    handleSearch: vi.fn(),
+    handleCompleteOrder: vi.fn(),
+  }),
+}))
+
+afterEach(() => {
+  cleanup()
+  useSystemConfigStore.setState(useSystemConfigStore.getInitialState(), true)
+})
+
+function showSite(
+  currency: Partial<CurrencyConfig>,
+  payment: Partial<PaymentDisplayConfig>
+): void {
+  useSystemConfigStore.getState().setConfig({
+    currency: { ...DEFAULT_CURRENCY_CONFIG, ...currency },
+    payment: { ...DEFAULT_PAYMENT_DISPLAY_CONFIG, ...payment },
+  })
+}
+
+/** The figures of one row, by their labels. */
+function rowFigures(tradeNo: string): Record<string, string> {
+  const row = screen.getByText(tradeNo).closest('.rounded-lg') as HTMLElement
+  const figures: Record<string, string> = {}
+  for (const label of row.querySelectorAll('label')) {
+    figures[label.textContent ?? ''] =
+      label.nextElementSibling?.textContent ?? ''
+  }
+  return figures
+}
+
+describe('order history rows of packs and plans', () => {
+  it('on a site that counts quota and prices plans in its payment currency, writes a plan row as the plan card prices it', () => {
+    showSite(
+      { quotaDisplayType: 'TOKENS', quotaPerUnit: 500_000 },
+      {
+        planPriceByTopupPrice: true,
+        topupPrice: 28_750,
+        currencyNames: { en: 'Coin' },
+      }
+    )
+    render(<BillingHistoryDialog open onOpenChange={() => undefined} />)
+
+    expect(rowFigures('pack-order')).toMatchObject({
+      Amount: '2,500,000',
+      Payment: '143,750',
+    })
+    expect(rowFigures('plan-order')).toMatchObject({
+      Amount: 'Subscription',
+      Payment: '1,437,500 Coin',
+    })
+  })
+
+  it('on a site that prices plans in US dollars, writes a plan row in US dollars', () => {
+    showSite({ quotaDisplayType: 'USD' }, {})
+    render(<BillingHistoryDialog open onOpenChange={() => undefined} />)
+
+    expect(rowFigures('pack-order')).toMatchObject({
+      Amount: '$5',
+      Payment: '143,750',
+    })
+    expect(rowFigures('plan-order')).toMatchObject({
+      Amount: 'Subscription',
+      Payment: '$50.00',
+    })
+  })
+})
