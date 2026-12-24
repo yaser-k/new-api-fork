@@ -19,6 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, test } from 'vitest'
 
+import type { ApiKeyGroupOption } from '../api-key-group-combobox'
+
 let shouldReduceMotion = false
 const reducedMotionMediaQuery = window.matchMedia('(prefers-reduced-motion)')
 Object.defineProperty(reducedMotionMediaQuery, 'matches', {
@@ -67,13 +69,16 @@ const options = [
   { value: 'vip', label: 'vip', desc: 'Priority group', ratio: 3 },
 ]
 
-function Harness(props: { initialValue: string }) {
+function Harness(props: {
+  initialValue: string
+  options?: ApiKeyGroupOption[]
+}) {
   const [value, setValue] = useState(props.initialValue)
 
   return (
     <I18nextProvider i18n={i18n}>
       <ApiKeyGroupCombobox
-        options={options}
+        options={props.options ?? options}
         value={value}
         onValueChange={setValue}
       />
@@ -220,5 +225,45 @@ describe('API key group combobox Auto effect', () => {
     expect(autoOption.querySelector('[data-auto-group-flow-border]')).toBe(null)
     expect(within(autoOption).getByText('Auto')).toBeInTheDocument()
     setReducedMotion(false)
+  })
+})
+
+describe('API key group combobox choice that stores the empty group', () => {
+  const optionsWithEmptyGroup: ApiKeyGroupOption[] = [
+    { value: '', label: 'Follow user group', desc: 'Moves with the account' },
+    ...options,
+  ]
+
+  test('shows the choice as selected, not as an unfilled field, when the value is the empty group', () => {
+    render(<Harness initialValue='' options={optionsWithEmptyGroup} />)
+
+    const trigger = getTrigger()
+    expect(within(trigger).getByText('Follow user group')).toBeInTheDocument()
+    expect(
+      within(trigger).getByText('Moves with the account')
+    ).toBeInTheDocument()
+    expect(within(trigger).queryByText('Select a group')).toBeNull()
+  })
+
+  test('hands back the empty group when the choice is picked with the keyboard', () => {
+    const { container } = render(
+      <Harness initialValue='vip' options={optionsWithEmptyGroup} />
+    )
+    const trigger = getTrigger()
+    fireEvent.click(trigger)
+
+    const search = screen.getByPlaceholderText('Search...')
+    fireEvent.keyDown(search, { key: 'Home' })
+    expect(getCommandItem('Follow user group')).toHaveAttribute(
+      'aria-selected',
+      'true'
+    )
+    fireEvent.keyDown(search, { key: 'Enter' })
+
+    expect(
+      within(container).getByTestId('selected-group')
+    ).toBeEmptyDOMElement()
+    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+    expect(within(trigger).getByText('Follow user group')).toBeInTheDocument()
   })
 })

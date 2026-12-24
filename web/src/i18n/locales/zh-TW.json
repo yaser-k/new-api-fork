@@ -6778,6 +6778,7 @@
     "The gateway rejected this plugin": "閘道拒絕了該外掛",
     "The guide must start with a level-1 heading": "使用說明必須以一級標題開頭",
     "The installed plugin or the marketplace release changed after review.": "檢視清單後，已安裝外掛或市集版本已有變更。",
+    "The key uses your account's group, and moves with it when that group changes.": "此金鑰使用您帳戶的分組，帳戶分組變更時隨之變更。",
     "The keys and API addresses of the channels that use it": "使用它的渠道的金鑰和 API 位址",
     "The language in the metadata does not match the file": "中繼資料裡的語言和檔案不一致",
     "The legacy token stops working on {{date}}. Create a new token to replace it.": "舊版令牌將於 {{date}} 停用，請建立新令牌替換。",

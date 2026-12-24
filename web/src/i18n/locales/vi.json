@@ -6778,6 +6778,7 @@
     "The gateway rejected this plugin": "Cổng đã từ chối plugin này",
     "The guide must start with a level-1 heading": "Hướng dẫn phải bắt đầu bằng tiêu đề cấp 1",
     "The installed plugin or the marketplace release changed after review.": "Plugin đã cài hoặc bản phát hành trên kho đã thay đổi sau khi xem xét.",
+    "The key uses your account's group, and moves with it when that group changes.": "Khóa dùng nhóm của tài khoản bạn và đổi theo khi nhóm đó thay đổi.",
     "The keys and API addresses of the channels that use it": "Khóa và địa chỉ API của các kênh dùng nó",
     "The language in the metadata does not match the file": "Ngôn ngữ trong siêu dữ liệu không khớp với tệp",
     "The legacy token stops working on {{date}}. Create a new token to replace it.": "Token cũ sẽ ngừng hoạt động vào {{date}}. Hãy tạo token mới để thay thế.",

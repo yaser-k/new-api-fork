@@ -123,9 +123,14 @@ describe('API key group table cell', () => {
     }
   )
 
-  test('labels the user group multiplier as inherited without inventing a numeric value', async () => {
+  test('reads Follow user group for an empty group and labels its multiplier as inherited without inventing a numeric value', async () => {
     render(<CellHarness group='' />)
-    expect(screen.getByText('User Group')).toBeInTheDocument()
+    expect(
+      screen.getByText('Follow user group', {
+        selector: '[data-slot="tooltip-trigger"] *',
+      })
+    ).toBeVisible()
+    expect(screen.queryByText('User Group')).not.toBeInTheDocument()
     expect(screen.getByText('Inherited')).toBeInTheDocument()
     expect(screen.getByText('Inherited').parentElement).toHaveClass(
       'border-muted-foreground/30',
@@ -133,7 +138,11 @@ describe('API key group table cell', () => {
     )
     expect(screen.queryByText('1x')).not.toBeInTheDocument()
     await userEvent.tab()
-    expect(await screen.findByText('Follow user group')).toBeVisible()
+    expect(
+      await screen.findByText('Follow user group', {
+        selector: '[data-slot="tooltip-content"]',
+      })
+    ).toBeVisible()
   })
 
   test('keeps a long group name and exact multiplier available through keyboard focus', async () => {
