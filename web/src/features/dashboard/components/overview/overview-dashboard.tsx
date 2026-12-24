@@ -86,7 +86,7 @@ const SETUP_GUIDE_CODE_PATTERN = [
 
 type DashboardActionPath =
   | '/keys'
-  | '/credit'
+  | '/billing'
   | '/playground'
   | '/channels'
   | '/usage-logs'
@@ -524,7 +524,7 @@ export function OverviewDashboard() {
       {
         title: t('Add credits'),
         description: t('Keep enough balance before production traffic'),
-        to: '/credit',
+        to: '/billing',
         icon: CreditCard,
         completed: remainQuota > 0 || usedQuota > 0,
       },

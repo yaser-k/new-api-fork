@@ -507,7 +507,7 @@ export function WaffoPancakeSettingsSection({
             <div className='flex gap-2'>
               <Input
                 dir='ltr'
-                placeholder='https://example.com/credit'
+                placeholder='https://example.com/billing'
                 value={returnURL}
                 onChange={(event) =>
                   onValueChange('WaffoPancakeReturnURL', event.target.value)
