@@ -22,6 +22,7 @@ import { useTranslation } from 'react-i18next'
 import { useStatus } from '@/hooks/use-status'
 import {
   getNavLinkKind,
+  type LinkModule,
   parseHeaderNavModulesFromStatus,
 } from '@/lib/nav-modules'
 import { useAuthStore } from '@/stores/auth-store'
@@ -37,12 +38,30 @@ export type TopNavLink = {
 }
 
 /**
+ * The top link of a module with an address of its own: a same-site path the
+ * app has no route for, or an http(s) URL. `null` when the module is off or
+ * its link is neither.
+ */
+function toLinkModuleNavLink(
+  module: LinkModule | undefined,
+  title: string
+): TopNavLink | null {
+  if (!module?.enabled) return null
+  const href = module.link.trim()
+  const kind = getNavLinkKind(href)
+  if (kind === 'path') return { title, href, reloadDocument: true }
+  if (kind === 'url') return { title, href, external: true }
+  return null
+}
+
+/**
  * Generate top navigation links based on HeaderNavModules configuration from backend /api/status
  * Backend format example (stringified JSON):
  * {
  *   home: true,
  *   console: true,
  *   pricing: { enabled: true, requireAuth: false },
+ *   subscriptions: { enabled: true, link: '/subscriptions' },
  *   rankings: { enabled: true, requireAuth: false },
  *   docs: true,
  *   about: true,
@@ -85,6 +104,14 @@ export function useTopNavLinks(): TopNavLink[] {
     links.push({ title: t('Model Square'), href: '/pricing', requiresAuth })
   }
 
+  // Subscriptions: a page of the site's own or an http(s) URL. The item has a
+  // text key of its own, which ships without a text.
+  const subscriptionsLink = toLinkModuleNavLink(
+    modules?.subscriptions,
+    t('Subscriptions_nav', { defaultValue: t('Subscriptions') })
+  )
+  if (subscriptionsLink) links.push(subscriptionsLink)
+
   // Rankings
   const rankings = modules?.rankings
   if (rankings && typeof rankings === 'object' && rankings.enabled) {
@@ -107,16 +134,8 @@ export function useTopNavLinks(): TopNavLink[] {
   }
 
   // Contact: a same-site path the app has no route for, or an http(s) URL
-  const contact = modules?.contact
-  if (contact?.enabled) {
-    const href = contact.link.trim()
-    const kind = getNavLinkKind(href)
-    if (kind === 'path') {
-      links.push({ title: t('Contact'), href, reloadDocument: true })
-    } else if (kind === 'url') {
-      links.push({ title: t('Contact'), href, external: true })
-    }
-  }
+  const contactLink = toLinkModuleNavLink(modules?.contact, t('Contact'))
+  if (contactLink) links.push(contactLink)
 
   return links
 }
