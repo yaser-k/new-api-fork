@@ -1225,7 +1225,7 @@
     "characters": "字元",
     "Characters needed: {{count}}": "還需 {{count}} 個字元",
     "Characters over limit: {{count}}": "超出 {{count}} 個字元",
-    "Charge a request the cost its upstream reports in the answer, in US dollars, times the markup, in place of the table price. Each reader names the JSON path of the cost and may require other members to equal given values. With cap on, the charge never exceeds the table price. Leave empty to charge the table price.": "按上游在回應中回報的成本（美元）乘以 markup 向請求計費，取代價格表價格。每個 reader 指定成本的 JSON 路徑，並可要求其他成員等於指定值。開啟 cap 後，費用不會超過價格表價格。留空則按價格表價格計費。",
+    "Charge a request the cost its upstream reports in the answer, in US dollars, times the markup, in place of the table price. markup_by_group gives a group a markup of its own; without markup, a group it does not name is charged the table price. Each reader names the JSON path of the cost and may require other members to equal given values. With cap on, the charge never exceeds the table price. Leave empty to charge the table price.": "按上游在回應中回報的成本（美元）乘以 markup 向請求計費，取代價格表價格。markup_by_group 為指定分組單獨設定 markup；未設定 markup 時，未列出的分組按價格表價格計費。每個 reader 指定成本的 JSON 路徑，並可要求其他成員等於指定值。開啟 cap 後，費用不會超過價格表價格。留空則按價格表價格計費。",
     "Charge for cache hits reported by the upstream, including Gemini.": "按上游回傳的快取命中 Token 計費，適用於 Gemini 等模型。",
     "Charge separately for 5-minute and 1-hour cache writes reported by the upstream.": "按上游回傳的 5 分鐘和 1 小時快取寫入用量分別計費。",
     "Charge.": "扣費。",
