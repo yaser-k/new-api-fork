@@ -133,6 +133,21 @@ export type UpstreamEndUserIdField =
   | 'user'
   | 'metadata.user_id'
 
+/**
+ * Charges a request the cost its upstream reports in the answer, times the
+ * markup of its group, in place of the table charge. A group takes its entry
+ * in markup_by_group, else markup; one with neither pays the table charge.
+ */
+export interface UpstreamCostBilling {
+  markup?: number
+  markup_by_group?: Record<string, number>
+  readers: Array<{
+    path: string
+    require?: Record<string, string | number | boolean>
+  }>
+  cap?: boolean
+}
+
 export interface ChannelOtherSettings {
   azure_responses_version?: string
   vertex_key_type?: 'json' | 'api_key'
@@ -150,6 +165,7 @@ export interface ChannelOtherSettings {
   allow_speed?: boolean
   claude_beta_query?: boolean
   response_drop_fields?: string[]
+  upstream_cost_billing?: UpstreamCostBilling
   ollama_openai_chat?: boolean
   disable_task_polling_sleep?: boolean
   upstream_model_update_check_enabled?: boolean
