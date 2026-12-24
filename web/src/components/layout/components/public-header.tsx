@@ -17,7 +17,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Link, useNavigate, useRouterState } from '@tanstack/react-router'
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+  type Ref,
+} from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
@@ -29,6 +36,7 @@ import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { SystemUpdateAction } from '@/features/system-update/system-update-action'
 import { useHeaderDirection } from '@/hooks/use-header-direction'
+import { useHeaderFit } from '@/hooks/use-header-fit'
 import { useNotifications } from '@/hooks/use-notifications'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { useTopNavLinks } from '@/hooks/use-top-nav-links'
@@ -61,6 +69,50 @@ export interface PublicHeaderProps {
   showAuthButtons?: boolean
   showNotifications?: boolean
   className?: string
+}
+
+type MenuToggleProps = {
+  open: boolean
+  onToggle: () => void
+  ref?: Ref<HTMLButtonElement>
+}
+
+/** The button that opens and closes the full-screen menu of links. */
+function MenuToggle({ ref, ...props }: MenuToggleProps) {
+  const { t } = useTranslation()
+  return (
+    <Button
+      ref={ref}
+      type='button'
+      variant='ghost'
+      size='icon'
+      className='size-9'
+      onClick={props.onToggle}
+      aria-label={t('Toggle navigation menu')}
+      aria-expanded={props.open}
+    >
+      <div className='relative size-4'>
+        <span
+          className={cn(
+            'absolute inset-x-0 block h-[1.5px] origin-center rounded-full bg-current transition-all duration-300',
+            props.open ? 'top-[7px] rotate-45' : 'top-[3px]'
+          )}
+        />
+        <span
+          className={cn(
+            'absolute inset-x-0 top-[7px] block h-[1.5px] rounded-full bg-current transition-all duration-300',
+            props.open ? 'scale-x-0 opacity-0' : 'opacity-100'
+          )}
+        />
+        <span
+          className={cn(
+            'absolute inset-x-0 block h-[1.5px] origin-center rounded-full bg-current transition-all duration-300',
+            props.open ? 'top-[7px] -rotate-45' : 'top-[11px]'
+          )}
+        />
+      </div>
+    </Button>
+  )
 }
 
 export function PublicHeader(props: PublicHeaderProps) {
@@ -100,6 +152,8 @@ export function PublicHeader(props: PublicHeaderProps) {
   const displaySiteName = customSiteName || systemName
   const links = dynamicLinks.length > 0 ? dynamicLinks : navLinks
   const { barDir, linksDir } = useHeaderDirection()
+  const { fit, brandRef, groupRef, linksRef, placeRef } = useHeaderFit()
+  const toggleMobile = useCallback(() => setMobileOpen((open) => !open), [])
 
   let logoContent: ReactNode = (
     <HeaderLogo
@@ -203,9 +257,23 @@ export function PublicHeader(props: PublicHeaderProps) {
     <>
       <header className='pointer-events-none fixed inset-x-0 top-0 z-50'>
         <div
+          style={
+            {
+              '--header-brand': `${fit.brandWidth}px`,
+              '--header-bar': `${fit.barWidth}px`,
+            } as CSSProperties
+          }
           className={cn(
             'pointer-events-auto mx-auto transition-all duration-700 ease-[cubic-bezier(0.16,1,0.3,1)]',
-            scrolled ? 'max-w-[52rem] px-3 pt-3' : 'max-w-7xl px-4 pt-0 md:px-6'
+            scrolled
+              ? 'max-w-[52rem] px-3 pt-3'
+              : 'max-w-7xl px-4 pt-0 md:px-6',
+            // Scrolled, the bar draws in to 52rem or to what its row of links
+            // needs, whichever is wider: its content, the paddings around it
+            // (2.875rem) and 1.25rem of air beside the brand.
+            scrolled &&
+              !fit.collapsed &&
+              'lg:max-w-[max(52rem,calc(var(--header-bar)+4.125rem))]'
           )}
         >
           <nav
@@ -218,10 +286,13 @@ export function PublicHeader(props: PublicHeaderProps) {
             )}
           >
             {/* Logo */}
-            <div className='@container/system-brand flex min-w-0 flex-1 items-center gap-1 lg:min-w-36'>
+            <div
+              ref={brandRef}
+              className='@container/system-brand flex min-w-0 flex-1 items-center gap-1 lg:min-w-[var(--header-brand)]'
+            >
               <Link
                 to={homeUrl}
-                className='group flex min-w-0 items-center gap-2.5'
+                className='group flex min-w-0 items-center gap-2.5 lg:shrink-0'
               >
                 <div className='flex size-7 shrink-0 items-center justify-center transition-all duration-300 group-hover:scale-105'>
                   {logoContent}
@@ -241,11 +312,24 @@ export function PublicHeader(props: PublicHeaderProps) {
             </div>
 
             {/* Desktop nav */}
-            <div className='hidden min-w-0 items-center gap-0.5 lg:flex'>
+            <div
+              ref={groupRef}
+              className='hidden min-w-0 items-center gap-0.5 lg:flex'
+            >
+              {fit.collapsed && (
+                <MenuToggle
+                  open={mobileOpen}
+                  onToggle={toggleMobile}
+                  ref={placeRef}
+                />
+              )}
               <div
+                ref={linksRef}
                 dir={linksDir}
+                inert={fit.collapsed}
                 className={cn(
-                  linksDir ? 'flex min-w-0 items-center gap-0.5' : 'contents'
+                  'flex shrink-0 items-center gap-0.5',
+                  fit.collapsed && 'invisible fixed start-0 top-0'
                 )}
               >
                 {links.map((link) => {
@@ -262,7 +346,7 @@ export function PublicHeader(props: PublicHeaderProps) {
                         tabIndex={link.disabled ? -1 : undefined}
                         onClick={(event) => handleNavLinkClick(event, link)}
                         className={cn(
-                          'text-muted-foreground hover:text-foreground min-w-0 truncate rounded-lg px-3 py-1.5 text-sm font-medium transition-colors duration-200',
+                          'text-muted-foreground hover:text-foreground min-w-0 truncate rounded-lg px-3 py-1.5 text-sm font-medium transition-colors duration-200 lg:max-xl:px-2',
                           link.disabled && 'pointer-events-none opacity-50'
                         )}
                       >
@@ -278,7 +362,7 @@ export function PublicHeader(props: PublicHeaderProps) {
                       disabled={link.disabled}
                       onClick={(event) => handleNavLinkClick(event, link)}
                       className={cn(
-                        'min-w-0 truncate rounded-lg px-3 py-1.5 text-sm font-medium transition-colors duration-200',
+                        'min-w-0 truncate rounded-lg px-3 py-1.5 text-sm font-medium transition-colors duration-200 lg:max-xl:px-2',
                         isActive
                           ? 'text-foreground'
                           : 'text-muted-foreground hover:text-foreground',
@@ -326,35 +410,7 @@ export function PublicHeader(props: PublicHeaderProps) {
               {showAuthButtons && !loading && isAuthenticated && (
                 <ProfileDropdown />
               )}
-              <Button
-                type='button'
-                variant='ghost'
-                size='icon'
-                className='size-9'
-                onClick={() => setMobileOpen((v) => !v)}
-                aria-label={t('Toggle navigation menu')}
-              >
-                <div className='relative size-4'>
-                  <span
-                    className={cn(
-                      'absolute inset-x-0 block h-[1.5px] origin-center rounded-full bg-current transition-all duration-300',
-                      mobileOpen ? 'top-[7px] rotate-45' : 'top-[3px]'
-                    )}
-                  />
-                  <span
-                    className={cn(
-                      'absolute inset-x-0 top-[7px] block h-[1.5px] rounded-full bg-current transition-all duration-300',
-                      mobileOpen ? 'scale-x-0 opacity-0' : 'opacity-100'
-                    )}
-                  />
-                  <span
-                    className={cn(
-                      'absolute inset-x-0 block h-[1.5px] origin-center rounded-full bg-current transition-all duration-300',
-                      mobileOpen ? 'top-[7px] -rotate-45' : 'top-[11px]'
-                    )}
-                  />
-                </div>
-              </Button>
+              <MenuToggle open={mobileOpen} onToggle={toggleMobile} />
             </div>
           </nav>
         </div>
@@ -363,7 +419,8 @@ export function PublicHeader(props: PublicHeaderProps) {
       {/* Mobile full-screen overlay */}
       <div
         className={cn(
-          'bg-background/98 fixed inset-0 z-40 backdrop-blur-2xl transition-all duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] lg:pointer-events-none lg:hidden',
+          'bg-background/98 fixed inset-0 z-40 backdrop-blur-2xl transition-all duration-500 ease-[cubic-bezier(0.16,1,0.3,1)]',
+          !fit.collapsed && 'lg:pointer-events-none lg:hidden',
           mobileOpen
             ? 'pointer-events-auto opacity-100'
             : 'pointer-events-none opacity-0'
