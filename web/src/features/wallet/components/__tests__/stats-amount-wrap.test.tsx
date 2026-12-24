@@ -68,3 +68,19 @@ it('wraps the balance and usage amounts only between the number and the unit wor
     expect(value).not.toHaveClass('break-all')
   }
 })
+
+it('wraps a label too long for its narrow column instead of cutting it', () => {
+  render(<WalletStatsCard user={null} />)
+
+  for (const label of ['Current Balance', 'Total Usage', 'API Requests']) {
+    const title = screen.getByText(label)
+    expect(title).not.toHaveClass('truncate')
+    expect(title).toHaveClass('min-w-0', 'break-words')
+    // The figures of the three columns stay on one line under a taller label.
+    expect(title.parentElement?.parentElement).toHaveClass(
+      'flex',
+      'flex-col',
+      'justify-between'
+    )
+  }
+})
