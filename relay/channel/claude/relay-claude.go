@@ -20,7 +20,6 @@ import (
 	"github.com/QuantumNous/new-api/setting/model_setting"
 
 	"github.com/gin-gonic/gin"
-	"github.com/tidwall/gjson"
 )
 
 func stopReasonClaude2OpenAI(reason string) string {
@@ -130,15 +129,13 @@ func NewStream(c *gin.Context, info *relaycommon.RelayInfo) *Stream {
 }
 
 func (s *Stream) HandleData(c *gin.Context, info *relaycommon.RelayInfo, data string) *types.NewAPIError {
-	// A line that one of the channel's cost readers matched and that is no
-	// Messages stream event is the upstream's own receipt: it is read and
-	// never forwarded.
-	if info.ObserveUpstreamCost(data) {
-		switch gjson.Get(data, "type").Str {
-		case "message_start", "content_block_start", "content_block_delta", "content_block_stop", "message_delta", "message_stop", "ping", "error":
-		default:
-			return nil
-		}
+	// The cost readers see every event as the upstream wrote it. An event
+	// of the upstream's own, such as its receipt, goes no further; where a
+	// stream scanner feeds this handler, the scanner has kept it already.
+	info.ObserveUpstreamCost(data)
+	if info.ForeignStreamLine(relaycommon.UpstreamStreamMessages, data) {
+		info.CountWithheldStreamLine(data)
+		return nil
 	}
 	var claudeResponse dto.ClaudeResponse
 	err := common.UnmarshalJsonStr(data, &claudeResponse)
@@ -459,7 +456,7 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 		if err != nil {
 			sr.Stop(err)
 		}
-	})
+	}, helper.WithUpstreamStreamFormat(relaycommon.UpstreamStreamMessages))
 	info.StreamStatus.RequireTerminal()
 	return stream.Finish(c, info, err)
 }

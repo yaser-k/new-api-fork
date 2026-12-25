@@ -561,3 +561,115 @@ func TestRebuiltAnswersHoldNoMemberTheGatewayDoesNotKnow(t *testing.T) {
 		})
 	}
 }
+
+// On a channel that charges by the upstream's cost, a line or event that is
+// none of the stream's format is kept from the tool call tail strip as it is
+// from the client: the filter holds, drops and releases what it does for the
+// same stream without it.
+func TestForeignLinesBesideTheToolCallTailStrip(t *testing.T) {
+	const foreign = `{"type":"response.vendor.request","object":"vendor.request","vendor":{"receipt_version":1,"phase":"opening",` +
+		`"request_id":"11111111-1111-4111-8111-111111111111","api_key_id":"22222222-2222-4222-8222-222222222222","requested_model":"model-a"}}`
+	settings := decodeTailSettings(t, strings.Replace(tailSettings, `{`, `{"upstream_cost_billing":{"markup":1.1,"readers":[{"path":"vendor.billing.billed_cost_usd"}]},`, 1))
+	require.NotNil(t, settings.ChargesUpstreamCost())
+	require.NotEmpty(t, settings.ToolCallTextTails("model-a"))
+	// around puts the upstream's own line before, between and after frames.
+	around := func(frames []string) []string {
+		mixed := []string{foreign}
+		for _, frame := range frames {
+			mixed = append(mixed, frame, foreign)
+		}
+		return mixed
+	}
+
+	t.Run("a Chat Completions stream", func(t *testing.T) {
+		held := []string{tailRoleChunk, tailTextChunk(t, "Let me look."), tailTextChunk(t, "\n\n"+tailASCII)}
+		frames := append(append([]string{}, held...), tailClosingTool...)
+		want := runTailStream(t, types.RelayFormatOpenAI, "model-a", settings, true, frames...)
+		text, _, sawTool := deliveredText(t, want.lines)
+		require.Equal(t, "Let me look.\n\n", text)
+		require.True(t, sawTool)
+		got := runTailStream(t, types.RelayFormatOpenAI, "model-a", settings, true, around(frames)...)
+		assert.Equal(t, want.lines, got.lines)
+		assert.Equal(t, want.usage, got.usage)
+
+		// The upstream is cut while the tail is held: it is released as it
+		// came.
+		want = runTailStream(t, types.RelayFormatOpenAI, "model-a", settings, false, held...)
+		text, _, _ = deliveredText(t, want.lines)
+		require.Equal(t, "Let me look.\n\n"+tailASCII, text)
+		got = runTailStream(t, types.RelayFormatOpenAI, "model-a", settings, false, around(held)...)
+		assert.Equal(t, want.lines, got.lines)
+	})
+
+	t.Run("a Responses stream", func(t *testing.T) {
+		events := responsesTailStream(t, []string{"Let me look.", "\n\n" + tailASCII}, "Let me look.\n\n"+tailASCII, "function_call")
+		relay := func(done bool, events []string) (string, dropFieldsRead) {
+			return relayThroughAdaptor(t, dropFieldsInfo(types.RelayFormatOpenAIResponses, relayconstant.RelayModeResponses, true, settings), sseBody(done, events...))
+		}
+		tail := strings.Trim(responsesTailJSON(t, tailASCII), `"`)
+		want, wantRead := relay(true, events)
+		require.NotContains(t, want, tail)
+		require.Equal(t, len(events), strings.Count(want, "event: "))
+		got, read := relay(true, around(events))
+		assert.Equal(t, want, got)
+		assert.Equal(t, wantRead, read)
+
+		cut := len(events)
+		for i, event := range events {
+			if gjson.Get(event, "item.type").Str == dto.BuildInCallFunctionCall {
+				cut = i
+				break
+			}
+		}
+		want, wantRead = relay(false, events[:cut])
+		require.Contains(t, want, tail, "a tail no tool call followed stays")
+		got, read = relay(false, around(events[:cut]))
+		assert.Equal(t, want, got)
+		assert.Equal(t, wantRead, read)
+	})
+}
+
+// Every event type of the Responses format's reference, and the terminal
+// and error types of the release's own, reaches the client of a channel that
+// charges by the upstream's cost as it does without the setting. So does an
+// error line that names no type.
+func TestEveryResponsesStreamEventTypeArrivesBesideUpstreamCostBilling(t *testing.T) {
+	names := []string{
+		"error", "response.audio.delta", "response.audio.done", "response.audio.transcript.delta", "response.audio.transcript.done",
+		"response.code_interpreter_call.completed", "response.code_interpreter_call.in_progress", "response.code_interpreter_call.interpreting",
+		"response.code_interpreter_call_code.delta", "response.code_interpreter_call_code.done", "response.completed", "response.content_part.added",
+		"response.content_part.done", "response.created", "response.failed", "response.file_search_call.completed",
+		"response.file_search_call.in_progress", "response.file_search_call.searching", "response.function_call_arguments.delta",
+		"response.function_call_arguments.done", "response.image_generation_call.completed", "response.image_generation_call.generating",
+		"response.image_generation_call.in_progress", "response.image_generation_call.partial_image", "response.in_progress", "response.incomplete",
+		"response.mcp_call.completed", "response.mcp_call.failed", "response.mcp_call.in_progress", "response.mcp_call_arguments.delta",
+		"response.mcp_call_arguments.done", "response.mcp_list_tools.completed", "response.mcp_list_tools.failed", "response.mcp_list_tools.in_progress",
+		"response.output_item.added", "response.output_item.done", "response.output_text.annotation.added", "response.output_text.delta",
+		"response.output_text.done", "response.queued", "response.reasoning_summary.delta", "response.reasoning_summary.done",
+		"response.reasoning_summary_part.added", "response.reasoning_summary_part.done", "response.reasoning_summary_text.delta",
+		"response.reasoning_summary_text.done", "response.refusal.delta", "response.refusal.done", "response.web_search_call.completed",
+		"response.web_search_call.in_progress", "response.web_search_call.searching", "response.compaction.compacting",
+		"response.custom_tool_call_input.delta", "response.custom_tool_call_input.done", "response.reasoning_text.delta", "response.reasoning_text.done",
+		"response.shell_call_command.added", "response.shell_call_command.delta", "response.shell_call_command.done",
+		"response.shell_call_output_content.delta", "response.shell_call_output_content.done", "response.done", "response.error", "response.cancelled",
+		"response.canceled",
+		// The two the reference declared for a time and has withdrawn, which
+		// an upstream still streams a reasoning model's text in.
+		"response.reasoning.delta", "response.reasoning.done",
+	}
+	require.Len(t, names, 67)
+	var events []string
+	for i, name := range names {
+		events = append(events, fmt.Sprintf(`{"type":%q,"sequence_number":%d}`, name, i))
+	}
+	events = append(events, `{"error":{"message":"the model is overloaded","type":"server_error"}}`)
+	relay := func(settings string) (string, dropFieldsRead) {
+		info := dropFieldsInfo(types.RelayFormatOpenAIResponses, relayconstant.RelayModeResponses, true, decodeTailSettings(t, settings))
+		return relayThroughAdaptor(t, info, sseBody(true, events...))
+	}
+	off, offRead := relay(`{}`)
+	require.Equal(t, responsesClientSSE(events), off)
+	on, onRead := relay(`{"upstream_cost_billing":{"markup":1.1,"readers":[{"path":"vendor.billing.billed_cost_usd"}]}}`)
+	assert.Equal(t, off, on)
+	assert.Equal(t, offRead, onRead)
+}
