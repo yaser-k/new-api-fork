@@ -1,6 +1,7 @@
 package operation_setting
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/Calcium-Ion/go-epay/epay"
@@ -26,6 +27,11 @@ type PaymentSetting struct {
 	// BuyerNameRequired makes a buyer's first and last name a condition of an
 	// Epay order and sends them to the payment provider with the order.
 	BuyerNameRequired bool `json:"buyer_name_required"`
+
+	// SubscriptionGroupOrder lists groups from the lowest to the highest. A
+	// subscription never moves a user from one of them to a lower one. Empty,
+	// and for a group it does not name, subscriptions move groups as they did.
+	SubscriptionGroupOrder []string `json:"subscription_group_order"`
 }
 
 const CurrentComplianceTermsVersion = "v1"
@@ -39,12 +45,18 @@ const (
 	EpayPlatformPublicKeyOptionKey  = "payment_setting.epay_platform_public_key"
 )
 
+// SubscriptionGroupOrderOptionKey is the option that stores the subscription
+// group order.
+const SubscriptionGroupOrderOptionKey = "payment_setting.subscription_group_order"
+
 // 默认配置
 var paymentSetting = PaymentSetting{
 	AmountOptions:  []int{10, 20, 50, 100, 200, 500},
 	AmountDiscount: map[int]float64{},
 	// 没有保存过签名方式的站点按 MD5 运行，升级后行为不变。
 	EpaySignType: EpaySignTypeMD5,
+	// No group is ranked until an order is saved.
+	SubscriptionGroupOrder: []string{},
 }
 
 func init() {
@@ -59,6 +71,37 @@ func GetPaymentSetting() *PaymentSetting {
 func IsPaymentComplianceConfirmed() bool {
 	return paymentSetting.ComplianceConfirmed &&
 		paymentSetting.ComplianceTermsVersion == CurrentComplianceTermsVersion
+}
+
+// GetSubscriptionGroupOrder returns the subscription group order, the lowest
+// group first.
+func GetSubscriptionGroupOrder() []string {
+	// The order is written under OptionMapRWMutex by the option update path.
+	common.OptionMapRWMutex.RLock()
+	defer common.OptionMapRWMutex.RUnlock()
+	return slices.Clone(paymentSetting.SubscriptionGroupOrder)
+}
+
+// SubscriptionGroupBelow reports whether the subscription group order ranks
+// group below other. It is false unless the order names both.
+func SubscriptionGroupBelow(group, other string) bool {
+	order := GetSubscriptionGroupOrder()
+	rank := slices.Index(order, group)
+	return rank >= 0 && rank < slices.Index(order, other)
+}
+
+// ValidateSubscriptionGroupOrderJSON refuses a subscription group order that
+// is not a JSON array of distinct group names.
+func ValidateSubscriptionGroupOrderJSON(value string) error {
+	var order []string
+	valid := common.GetJsonType(common.RawMessage(value)) == "array" && common.UnmarshalJsonStr(value, &order) == nil
+	for i, group := range order {
+		valid = valid && group != "" && group == strings.TrimSpace(group) && !slices.Contains(order[:i], group)
+	}
+	if !valid {
+		return common.NewMessage("Subscription group order must be a JSON array of distinct group names")
+	}
+	return nil
 }
 
 // ValidateEpaySignOption checks a change to the Epay signing settings against
