@@ -526,7 +526,8 @@ describe('task dynamic pricing', () => {
       getBillingModeLabelKey(
         pricingModel({
           billing_mode: 'tiered_expr',
-          billing_expr: 'tier("base", p * 2 + c * 8)',
+          billing_expr:
+            'p < 200000 ? tier("short", p * 2 + c * 8) : tier("long", p * 4 + c * 16)',
         })
       ),
       'Dynamic Pricing'
