@@ -96,6 +96,12 @@ var responsesStreamEventTypes = eventTypeSet(
 	"response.shell_call_output_content.delta",
 	"response.shell_call_output_content.done",
 
+	// Stream events the reference declared for a time and has withdrawn (its
+	// Python SDK, openai-python, from 1.80.0 to 1.97.0). An upstream still
+	// streams a reasoning model's text in them.
+	"response.reasoning.delta",
+	"response.reasoning.done",
+
 	// Types of the release's own: the terminal and error types its handlers
 	// and the WebSocket route switch on beside the reference's.
 	"response.done",
