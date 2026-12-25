@@ -358,6 +358,7 @@ const SENSITIVE_FORM_FIELDS = [
   'allow_speed',
   'claude_beta_query',
   'response_drop_fields',
+  'upstream_cost_billing',
   'ollama_openai_chat',
   'disable_task_polling_sleep',
   'upstream_model_update_check_enabled',
@@ -3381,6 +3382,34 @@ export function ChannelMutateDrawer({
               />
             </>
           )}
+
+          <FormField
+            control={form.control}
+            name='upstream_cost_billing'
+            render={({ field }) => (
+              <FormItem className='space-y-2 px-4 py-3'>
+                <FormLabel className='text-sm'>
+                  {t('Upstream cost billing')}
+                </FormLabel>
+                <FormControl>
+                  <Textarea
+                    rows={4}
+                    dir='ltr'
+                    className='font-mono text-xs'
+                    placeholder='{"markup": 1.1, "markup_by_group": {"default": 1.2}, "cap": false, "readers": [{"path": "cost.amount", "require": {"cost.currency": "USD"}}]}'
+                    {...field}
+                    disabled={sensitiveLocked}
+                  />
+                </FormControl>
+                <FormDescription>
+                  {t(
+                    'Charge a request the cost its upstream reports in the answer, in US dollars, times the markup, in place of the table price. markup_by_group gives a group a markup of its own; without markup, a group it does not name is charged the table price. Each reader names the JSON path of the cost and may require other members to equal given values. With cap on, the charge never exceeds the table price. Leave empty to charge the table price.'
+                  )}
+                </FormDescription>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
         </div>
       </fieldset>
     </div>
