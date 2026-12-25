@@ -667,3 +667,57 @@ func TestPricingListsNoModelPriceKeyAsAModel(t *testing.T) {
 	}
 	assert.Contains(t, adminNames, "zz-image-model#1024X1024")
 }
+
+// A plan card names the group a plan moves its buyer to. The plans list
+// carries that group's display names, the ones the pricing page uses, so the
+// card need not show the group's key; a group without names carries none.
+func TestSubscriptionPlansNameUpgradeGroup(t *testing.T) {
+	db := setupModelListControllerTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.SubscriptionPlan{}))
+	originalGeneral := *operation_setting.GetGeneralSetting()
+	originalPayment := *operation_setting.GetPaymentSetting()
+	t.Cleanup(func() {
+		*operation_setting.GetGeneralSetting() = originalGeneral
+		*operation_setting.GetPaymentSetting() = originalPayment
+	})
+	operation_setting.GetPaymentSetting().ComplianceConfirmed = true
+	operation_setting.GetPaymentSetting().ComplianceTermsVersion = operation_setting.CurrentComplianceTermsVersion
+	require.NoError(t, config.UpdateConfigFromMap(config.GlobalConfig.Get("general_setting"), map[string]string{
+		"pricing_group_labels": `{"partner":{"en":"Partner","fr":"Partenaire"}}`,
+	}))
+	require.NoError(t, db.Create(&[]model.SubscriptionPlan{
+		{Title: "Named group", PriceAmount: 10, Enabled: true, SortOrder: 3, UpgradeGroup: "partner"},
+		{Title: "Unnamed group", PriceAmount: 10, Enabled: true, SortOrder: 2, UpgradeGroup: "internal"},
+		{Title: "No group", PriceAmount: 10, Enabled: true, SortOrder: 1},
+	}).Error)
+
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/api/subscription/plans", nil)
+	GetSubscriptionPlans(ctx)
+	require.Equal(t, http.StatusOK, recorder.Code)
+
+	var response struct {
+		Success bool `json:"success"`
+		Data    []struct {
+			Plan struct {
+				Title string `json:"title"`
+			} `json:"plan"`
+			UpgradeGroupLabels map[string]string `json:"upgrade_group_labels"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
+	require.True(t, response.Success)
+	require.Len(t, response.Data, 3)
+
+	labels := map[string]map[string]string{}
+	for _, item := range response.Data {
+		labels[item.Plan.Title] = item.UpgradeGroupLabels
+	}
+	assert.Equal(t, map[string]map[string]string{
+		"Named group":   {"en": "Partner", "fr": "Partenaire"},
+		"Unnamed group": nil,
+		"No group":      nil,
+	}, labels)
+	assert.NotContains(t, recorder.Body.String(), `"upgrade_group_labels":null`, "a plan without names leaves the field out")
+}
