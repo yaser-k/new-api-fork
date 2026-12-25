@@ -336,6 +336,7 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 				// The readers run here, where the data handler runs theirs
 				// on the lines of the format.
 				info.ObserveUpstreamCost(event.data)
+				info.CountWithheldStreamLine(event.data)
 				continue
 			}
 

@@ -178,3 +178,55 @@ func belongsToStreamFormat(format UpstreamStreamFormat, data string, forwarded [
 	}
 	return false
 }
+
+// The keys of the count of withheld lines that are no event type: a line
+// that is no JSON object, an object that names no type, and every type
+// beyond the ones the count has room for.
+const (
+	WithheldNotAnObject = "(not an object)"
+	WithheldUntyped     = "(untyped)"
+	WithheldOtherTypes  = "(other)"
+
+	maxWithheldTypes    = 16
+	maxWithheldTypeName = 64
+)
+
+// CountWithheldStreamLine counts one foreign line of the current attempt for
+// the administrator's log row, by its event type. Nothing else of the line
+// is kept. The count holds at most maxWithheldTypes types, each name cut
+// after maxWithheldTypeName characters; further types are summed under one
+// key.
+func (info *RelayInfo) CountWithheldStreamLine(data string) {
+	key := WithheldNotAnObject
+	var eventType gjson.Result
+	if line := gjson.Parse(data); gjson.Valid(data) && line.IsObject() {
+		key = WithheldUntyped
+		eventType = line.Get("type")
+	}
+	if eventType.Type == gjson.String && eventType.Str != "" {
+		key = eventType.Str
+		characters := 0
+		for end := range key {
+			if characters == maxWithheldTypeName {
+				key = key[:end]
+				break
+			}
+			characters++
+		}
+		if _, counted := info.WithheldStreamLines[key]; !counted {
+			types := len(info.WithheldStreamLines)
+			for _, other := range []string{WithheldNotAnObject, WithheldUntyped, WithheldOtherTypes} {
+				if _, held := info.WithheldStreamLines[other]; held {
+					types--
+				}
+			}
+			if types >= maxWithheldTypes {
+				key = WithheldOtherTypes
+			}
+		}
+	}
+	if info.WithheldStreamLines == nil {
+		info.WithheldStreamLines = make(map[string]int)
+	}
+	info.WithheldStreamLines[key]++
+}

@@ -86,6 +86,7 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 		// the upstream's own is gathered into nothing.
 		info.ObserveUpstreamCost(data)
 		if info.ForeignStreamLine(relaycommon.UpstreamStreamResponses, data) {
+			info.CountWithheldStreamLine(data)
 			continue
 		}
 

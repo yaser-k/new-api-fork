@@ -480,8 +480,10 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 			// A frame of the upstream's own, which is no event of the format
 			// and none this route handles, is written on no path while the
 			// channel charges by the upstream's cost. The cost readers read
-			// one of this request's stream; it counts for nothing else.
+			// one of this request's stream; it counts for nothing else but
+			// the administrator's count of withheld lines.
 			if info.ForeignStreamLine(relaycommon.UpstreamStreamResponses, string(incoming.body)) {
+				info.CountWithheldStreamLine(string(incoming.body))
 				if streamID := ojson.GetBytes(incoming.body, "stream_id").String(); streamID == "" || streamID == create.StreamID {
 					info.ObserveUpstreamCost(string(incoming.body))
 				}

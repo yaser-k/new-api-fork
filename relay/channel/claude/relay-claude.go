@@ -134,6 +134,7 @@ func (s *Stream) HandleData(c *gin.Context, info *relaycommon.RelayInfo, data st
 	// stream scanner feeds this handler, the scanner has kept it already.
 	info.ObserveUpstreamCost(data)
 	if info.ForeignStreamLine(relaycommon.UpstreamStreamMessages, data) {
+		info.CountWithheldStreamLine(data)
 		return nil
 	}
 	var claudeResponse dto.ClaudeResponse
