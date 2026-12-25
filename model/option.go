@@ -8,6 +8,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/config"
@@ -298,6 +299,9 @@ func validateOptionValue(key string, value string) error {
 	}
 	if key == operation_setting.ModelRetirementOptionKey {
 		return operation_setting.ValidateModelRetirementsJSON(value)
+	}
+	if key == i18n.TextOverridesOptionKey {
+		return i18n.ValidateTextOverridesJSON(value)
 	}
 	if key == operation_setting.PricingGroupLabelsOptionKey {
 		return operation_setting.ValidatePricingGroupLabelsJSON(value)
@@ -795,6 +799,10 @@ func handleConfigUpdate(key, value string) bool {
 	}
 	if key == operation_setting.ModelRetirementOptionKey {
 		operation_setting.LoadModelRetirementsFromJSONString(value)
+		return true
+	}
+	if key == i18n.TextOverridesOptionKey {
+		i18n.LoadTextOverridesFromJSONString(value)
 		return true
 	}
 
