@@ -910,6 +910,7 @@ func relayResponsesWSExchange(t *testing.T, db *gorm.DB, exchange responsesWSExc
 	require.NoError(t, common.UnmarshalJsonStr(outcome.log.Other, &outcome.other))
 	if adminInfo, ok := outcome.other["admin_info"].(map[string]any); ok {
 		outcome.record, _ = adminInfo["upstream_cost"].(map[string]any)
+		outcome.withheld, _ = adminInfo["withheld"].(map[string]any)
 	}
 	require.NoError(t, db.First(&user, user.Id).Error)
 	require.NoError(t, db.First(&token, token.Id).Error)
@@ -1126,6 +1127,7 @@ func TestResponsesWSForeignFrames(t *testing.T) {
 		assert.Equal(t, frames, received)
 		assert.Equal(t, basicTable, outcome.log.Quota)
 		assert.Nil(t, outcome.record)
+		assert.NotContains(t, outcome.log.Other, "withheld")
 	})
 
 	t.Run("the events of the request's own stream are written, and no other frame of it", func(t *testing.T) {
@@ -1140,13 +1142,16 @@ func TestResponsesWSForeignFrames(t *testing.T) {
 		assert.Equal(t, costRecord, outcome.record)
 		assert.Equal(t, 1000, outcome.log.PromptTokens)
 		assert.Equal(t, 500, outcome.log.CompletionTokens)
+		// The administrator's half of the row counts the frames kept back,
+		// by type.
+		assert.Equal(t, map[string]any{"response.vendor.request": 1.0, "response.vendor.receipt": 1.0, "(not an object)": 1.0}, outcome.withheld)
 
 		// The caller's own log row holds none of it either.
 		logs, _, err := model.GetUserLogs(outcome.userID, model.LogFilter{}, 0, 10)
 		require.NoError(t, err)
 		require.Len(t, logs, 1)
 		assertNoForeignLine(t, logs[0].Other)
-		for _, withheld := range []string{"admin_info", "upstream_cost", "cost_usd", "0.000157", "markup", "capped"} {
+		for _, withheld := range []string{"admin_info", "upstream_cost", "cost_usd", "0.000157", "markup", "capped", "withheld"} {
 			assert.NotContains(t, logs[0].Other, withheld)
 		}
 	})
@@ -1173,6 +1178,9 @@ func TestResponsesWSForeignFrames(t *testing.T) {
 		assert.Equal(t, []string{events[0], events[1], events[2], events[2]}, received)
 		assert.Equal(t, basicCharged, outcome.log.Quota, "the receipt of another stream is no cost of this request")
 		assert.Equal(t, costRecord, outcome.record)
+		// The frame kept back while the request ran is counted on it; the
+		// ones no request owns are counted on none.
+		assert.Equal(t, map[string]any{"response.vendor.receipt": 1.0}, outcome.withheld)
 	})
 
 	t.Run("an event type the channel names is written without the members the channel removes", func(t *testing.T) {
