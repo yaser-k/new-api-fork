@@ -55,6 +55,7 @@ export function ApiKeyGroupCell(props: ApiKeyGroupCellProps) {
       >
         <GroupBadge
           group={group}
+          label={group ? undefined : t('Follow user group')}
           ratio={ratio}
           ratioLabel={group ? undefined : t('Inherited')}
           type='text'
