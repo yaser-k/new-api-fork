@@ -456,6 +456,11 @@ func UpdateOption(c *gin.Context) {
 			common.ApiError(c, err)
 			return
 		}
+	case operation_setting.InterfacePurchaseHelpLinkOption:
+		if err = operation_setting.ValidateInterfacePurchaseHelpLink(option.Value.(string)); err != nil {
+			common.ApiError(c, err)
+			return
+		}
 	case "console_setting.api_info":
 		err = console_setting.ValidateConsoleSettings(option.Value.(string), "ApiInfo")
 		if err != nil {
