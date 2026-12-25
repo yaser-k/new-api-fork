@@ -120,17 +120,18 @@ func eventTypeSet(names ...string) map[string]struct{} {
 
 // ForeignStreamLine reports whether one data line, event or frame of the
 // upstream's stream is foreign: the channel's upstream_cost_billing is in
-// force and the line does not belong to the stream's format. A foreign line
-// is the upstream's own, such as a receipt. The cost readers read it as the
-// upstream wrote it and nothing else does: it is not forwarded, converted,
-// counted or handed to a filter. On a channel without the setting no line is
-// foreign.
+// force with readers and the line does not belong to the stream's format. A
+// foreign line is the upstream's own, such as a receipt. The cost readers
+// read it as the upstream wrote it and nothing else does: it is not
+// forwarded, converted, counted or handed to a filter. On a channel without
+// the setting, and on one whose setting takes the cost from the table, no
+// line is foreign.
 func (info *RelayInfo) ForeignStreamLine(format UpstreamStreamFormat, data string) bool {
 	if info == nil || info.ChannelMeta == nil {
 		return false
 	}
 	billing := info.ChannelOtherSettings.ChargesUpstreamCost()
-	if billing == nil {
+	if billing == nil || len(billing.Readers) == 0 {
 		return false
 	}
 	return !belongsToStreamFormat(format, data, billing.ForwardEventTypes)
