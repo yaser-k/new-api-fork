@@ -33,6 +33,10 @@ type realtimeSession struct {
 	// upstreamModels receives the model each upstream connection asked for in its query.
 	upstreamModels chan string
 	upstreamURL    string
+	// opening, when set, is a frame the upstream sends before the turn; received is what the client got
+	// before the turn's end.
+	opening  string
+	received []string
 }
 
 // newRealtimeSession prepares the database, a user and its token, the ratios priced for acme-voice, and an
@@ -74,6 +78,9 @@ func newRealtimeSession(t *testing.T) *realtimeSession {
 		}
 		defer conn.Close()
 		session.upstreamModels <- r.URL.Query().Get("model")
+		if session.opening != "" {
+			_ = conn.WriteMessage(websocket.TextMessage, []byte(session.opening))
+		}
 		_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.done","response":{"usage":{"total_tokens":330,"input_tokens":110,"output_tokens":220,`+
 			`"input_token_details":{"text_tokens":10,"audio_tokens":100},"output_token_details":{"text_tokens":20,"audio_tokens":200}}}}`))
 		for {
@@ -130,6 +137,11 @@ func (s *realtimeSession) run(t *testing.T, channelType int, baseURL, modelMappi
 	require.NoError(t, client.SetReadDeadline(time.Now().Add(5*time.Second)))
 	_, message, err := client.ReadMessage()
 	require.NoError(t, err)
+	if s.opening != "" {
+		s.received = append(s.received, string(message))
+		_, message, err = client.ReadMessage()
+		require.NoError(t, err)
+	}
 	assert.Contains(t, string(message), `"response.done"`)
 	require.NoError(t, client.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second)))
 	_ = client.Close()

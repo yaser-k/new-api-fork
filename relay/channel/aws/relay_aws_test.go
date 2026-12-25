@@ -12,6 +12,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -20,6 +21,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	relaytypes "github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
@@ -1673,3 +1675,84 @@ func TestAWSApiKeyTypeInvokesThroughSDKWithBearerToken(t *testing.T) {
 		})
 	}
 }
+
+// The answers the adaptor builds itself declare the id sent to Bedrock; with
+// the option to answer under the asked name on they declare the name the
+// client asked for, and nothing else of them changes.
+func TestBuiltAnswersNameTheAskedModel(t *testing.T) {
+	const asked = "public-name-x"
+	originalRelayTimeout := common.RelayTimeout
+	common.RelayTimeout = 0
+	settings := model_setting.GetGlobalSettings()
+	originalOn := settings.AnswerRequestedModelName
+	t.Cleanup(func() {
+		common.RelayTimeout = originalRelayTimeout
+		settings.AnswerRequestedModelName = originalOn
+	})
+	bedrock := func(body string) *bedrockruntime.Client {
+		return newAwsTestClient(awsHTTPClientFunc(func(request *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Status: "200 OK", Header: http.Header{"Content-Type": []string{"application/json"}},
+				Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
+		}))
+	}
+	const converseAnswer = `{"output":{"message":{"role":"assistant","content":[{"text":"\"model\":\"m\""}]}},"stopReason":"end_turn","usage":{"inputTokens":12,"outputTokens":4,"totalTokens":16}}`
+
+	for _, tc := range []struct {
+		name     string
+		upstream string
+		answer   func(t *testing.T, info *relaycommon.RelayInfo) string
+	}{
+		{"converse", awsTestModel, func(t *testing.T, info *relaycommon.RelayInfo) string {
+			recorder := httptest.NewRecorder()
+			adaptor := &Adaptor{AwsClient: bedrock(converseAnswer), AwsReq: newConverseTestInput(), IsConverse: true}
+			_, apiErr := adaptor.DoResponse(newAwsTestContext(recorder, context.Background()), nil, info)
+			require.Nil(t, apiErr)
+			return recorder.Body.String()
+		}},
+		{"nova", awsTestModel, func(t *testing.T, info *relaycommon.RelayInfo) string {
+			recorder := httptest.NewRecorder()
+			adaptor := &Adaptor{AwsClient: bedrock(converseAnswer), AwsReq: newAwsInvokeModelInput(), IsNova: true}
+			apiErr, _ := handleNovaRequest(newAwsTestContext(recorder, context.Background()), info, adaptor)
+			require.Nil(t, apiErr)
+			return recorder.Body.String()
+		}},
+		{"embedding", "amazon.titan-embed-text-v2:0", func(t *testing.T, info *relaycommon.RelayInfo) string {
+			info.RelayMode, info.RelayFormat = relayconstant.RelayModeEmbeddings, relaytypes.RelayFormatEmbedding
+			info.Request = &dto.EmbeddingRequest{Model: asked, Input: "hello world"}
+			info.ApiKey = "access-key|secret-key|us-east-1"
+			_, recorder, _, apiErr := runAwsEmbedding(t, info, []awsEmbeddingUpstreamAnswer{
+				{tokenCount: "3", body: `{"embedding":[0.1,0.2],"embeddingsByType":{"float":[0.1,0.2]},"inputTextTokenCount":3}`},
+			})
+			require.Nil(t, apiErr)
+			return recorder.Body.String()
+		}},
+		{"video understanding", pegasusTestModel, func(t *testing.T, info *relaycommon.RelayInfo) string {
+			info.ApiKey = "bedrock-api-key|us-east-1"
+			_, _, recorder, _, apiErr := runPegasus(t, info, pegasusDataVideoRequest(pegasusTestModel, `"max_tokens":512,`), func(request *http.Request) *http.Response {
+				return &http.Response{StatusCode: http.StatusOK, Status: "200 OK", Header: http.Header{"Content-Type": []string{"application/json"}},
+					Body:    io.NopCloser(strings.NewReader(`{"input_tokens":108,"output_tokens":18,"message":"\"model\":\"m\"","stopReason":"stop","outputTokenCount":18,"inputVideoSecond":2}`)),
+					Request: request}
+			})
+			require.Nil(t, apiErr)
+			return recorder.Body.String()
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			answer := func(on bool) string {
+				settings.AnswerRequestedModelName = on
+				info := newAwsTestRelayInfo()
+				info.IsStream = false
+				info.OriginModelName, info.UpstreamModelName = asked, tc.upstream
+				return awsAnswerClocks.ReplaceAllString(tc.answer(t, info), `"created":0`)
+			}
+			off := answer(false)
+			member := `"model":"` + tc.upstream + `"`
+			require.Equal(t, 1, strings.Count(off, member), off)
+			assert.Equal(t, strings.Replace(off, member, `"model":"`+asked+`"`, 1), answer(true))
+			assert.Equal(t, off, answer(false))
+		})
+	}
+}
+
+// awsAnswerClocks is the time a built answer is stamped with.
+var awsAnswerClocks = regexp.MustCompile(`"created":\d+`)
