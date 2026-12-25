@@ -105,7 +105,25 @@ export function UserAuthForm({
 
   const hasUserAgreement = Boolean(status?.user_agreement_enabled)
   const hasPrivacyPolicy = Boolean(status?.privacy_policy_enabled)
-  const requiresLegalConsent = hasUserAgreement || hasPrivacyPolicy
+  // While registration is open, a first sign-in through WeChat or an OAuth
+  // provider (Telegram included) creates the account, so only those ask for
+  // consent here. Password and passkey sign-in reach existing accounts only,
+  // and with registration closed no sign-in creates one.
+  const registrationEnabled =
+    status?.register_enabled ?? status?.data?.register_enabled ?? true
+  const signInCanCreateAccount =
+    registrationEnabled &&
+    Boolean(
+      status?.wechat_login ||
+      status?.github_oauth ||
+      status?.discord_oauth ||
+      status?.oidc_enabled ||
+      status?.linuxdo_oauth ||
+      status?.telegram_oauth ||
+      (status?.custom_oauth_providers?.length ?? 0) > 0
+    )
+  const requiresLegalConsent =
+    (hasUserAgreement || hasPrivacyPolicy) && signInCanCreateAccount
   const passkeyButtonDisabled =
     isPasskeyLoading ||
     !passkeySupported ||
@@ -411,12 +429,14 @@ export function UserAuthForm({
           </>
         )}
 
-        <LegalConsent
-          status={status}
-          checked={agreedToLegal}
-          onCheckedChange={setAgreedToLegal}
-          className='mt-1'
-        />
+        {requiresLegalConsent && (
+          <LegalConsent
+            status={status}
+            checked={agreedToLegal}
+            onCheckedChange={setAgreedToLegal}
+            className='mt-1'
+          />
+        )}
 
         {!hasAlternativeLogin && alternativeLoginMethods}
       </form>
