@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -119,6 +120,14 @@ func (p *RetryParam) ResetRetryNextTry() {
 func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, error) {
 	filters := GetChannelConstraints(param.Ctx).Filters
 	affinityRetryOffset := param.Ctx.GetInt(ginKeyChannelAffinityRetryOffset)
+	// The request's channel trail names what it already attempted, in any of
+	// its groups. A draw leaves those out while its priority holds another.
+	var attempted []int
+	for _, used := range param.Ctx.GetStringSlice("use_channel") {
+		if id, err := strconv.Atoi(used); err == nil {
+			attempted = append(attempted, id)
+		}
+	}
 
 	if param.TokenGroup == "auto" {
 		userGroup := common.GetContextKeyString(param.Ctx, constant.ContextKeyUserGroup)
@@ -157,6 +166,7 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 				param.ModelName,
 				priorityRetry,
 				filters,
+				attempted...,
 			)
 			if groupErr != nil {
 				lookupErr = groupErr
@@ -207,6 +217,7 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 		param.ModelName,
 		max(param.GetRetry()-affinityRetryOffset, 0),
 		filters,
+		attempted...,
 	)
 	if err != nil {
 		return nil, param.TokenGroup, err
@@ -419,7 +430,8 @@ func pinnedChannelUnavailable(pin dto.ChannelPin, statusCode int, messageID stri
 }
 
 // AppendUsedChannel records an attempted channel in the request's channel
-// trail, which the retry log and the consume log's admin_info both read.
+// trail, which the retry log and the consume log's admin_info both read, and
+// which a retry's channel selection reads to leave attempted channels out.
 func AppendUsedChannel(c *gin.Context, channelID int) {
 	c.Set("use_channel", append(c.GetStringSlice("use_channel"), fmt.Sprintf("%d", channelID)))
 }
