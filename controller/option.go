@@ -446,6 +446,16 @@ func UpdateOption(c *gin.Context) {
 				return
 			}
 		}
+	case operation_setting.InterfaceTextOverridesOption:
+		if err = operation_setting.ValidateInterfaceTextOverrides(option.Value.(string)); err != nil {
+			common.ApiError(c, err)
+			return
+		}
+	case operation_setting.InterfacePaymentTaxPercentOption:
+		if err = operation_setting.ValidateInterfacePaymentTaxPercent(option.Value.(string)); err != nil {
+			common.ApiError(c, err)
+			return
+		}
 	case "console_setting.api_info":
 		err = console_setting.ValidateConsoleSettings(option.Value.(string), "ApiInfo")
 		if err != nil {
