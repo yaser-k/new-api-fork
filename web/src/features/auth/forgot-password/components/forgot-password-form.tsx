@@ -114,7 +114,11 @@ export function ForgotPasswordForm({
             <FormItem>
               <FormLabel>{t('Email')}</FormLabel>
               <FormControl>
-                <Input placeholder={t('name@example.com')} {...field} />
+                <Input
+                  dir='ltr'
+                  placeholder={t('name@example.com')}
+                  {...field}
+                />
               </FormControl>
               <FormMessage />
             </FormItem>
@@ -129,7 +133,11 @@ export function ForgotPasswordForm({
           {isActive
             ? t('Resend ({{seconds}}s)', { seconds: secondsLeft })
             : t('Send reset email')}
-          {isLoading ? <Loader2 className='animate-spin' /> : <ArrowRight />}
+          {isLoading ? (
+            <Loader2 className='animate-spin' />
+          ) : (
+            <ArrowRight className='rtl:rotate-180' />
+          )}
         </Button>
 
         {isTurnstileEnabled && (
