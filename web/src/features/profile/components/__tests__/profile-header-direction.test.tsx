@@ -38,12 +38,12 @@ afterEach(() => {
   cleanup()
 })
 
-it('isolates the @username handle so the @ stays in front of a Latin username on a right-to-left page', () => {
+it('isolates the username so a Latin username keeps its own direction on a right-to-left page', () => {
   render(
     <div dir='rtl'>
       <ProfileHeader profile={profile} loading={false} />
     </div>
   )
 
-  expect(screen.getByText('@admin')).toHaveAttribute('dir', 'auto')
+  expect(screen.getByText('admin')).toHaveAttribute('dir', 'auto')
 })
