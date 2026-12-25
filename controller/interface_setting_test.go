@@ -46,6 +46,7 @@ func TestInterfaceSettingExposedInStatus(t *testing.T) {
 		assert.Equal(t, map[string]any{}, data["payment_currency_names"])
 		assert.Equal(t, false, data["plan_price_by_topup_price"])
 		assert.Equal(t, float64(0), data["payment_tax_percent"])
+		assert.Equal(t, "", data["purchase_help_link"])
 	})
 
 	t.Run("set through their option keys, the four fields are answered", func(t *testing.T) {
@@ -54,6 +55,7 @@ func TestInterfaceSettingExposedInStatus(t *testing.T) {
 			"payment_currency_names":    `{"xx":"Coin"}`,
 			"plan_price_by_topup_price": "true",
 			"payment_tax_percent":       "10",
+			"purchase_help_link":        "https://docs.example.com/buying",
 		}))
 
 		data := status(t)
@@ -61,6 +63,7 @@ func TestInterfaceSettingExposedInStatus(t *testing.T) {
 		assert.Equal(t, map[string]any{"xx": "Coin"}, data["payment_currency_names"])
 		assert.Equal(t, true, data["plan_price_by_topup_price"])
 		assert.Equal(t, float64(10), data["payment_tax_percent"])
+		assert.Equal(t, "https://docs.example.com/buying", data["purchase_help_link"])
 	})
 }
 
@@ -167,5 +170,56 @@ func TestPaymentTaxPercentRange(t *testing.T) {
 		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &payload))
 		assert.False(t, payload.Success)
 		assert.Contains(t, payload.Message, "0 to 100")
+	})
+}
+
+func TestPurchaseHelpLinkForm(t *testing.T) {
+	tests := []struct {
+		value   string
+		wantErr bool
+	}{
+		{value: ""},
+		{value: "https://docs.example.com/buying"},
+		{value: "http://docs.example.com/buying?lang=xx#units"},
+		{value: "/docs/buying"},
+		{value: "docs/buying", wantErr: true},
+		{value: "//other.example.com/buying", wantErr: true},
+		{value: "/\\other.example.com", wantErr: true},
+		{value: "javascript:alert(1)", wantErr: true},
+		{value: "ftp://docs.example.com/buying", wantErr: true},
+		{value: "https://", wantErr: true},
+		{value: "https://docs.example.com/a b", wantErr: true},
+		{value: "https://docs.example.com/" + strings.Repeat("a", 2048), wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run("a link of "+tt.value[:min(len(tt.value), 48)], func(t *testing.T) {
+			err := operation_setting.ValidateInterfacePurchaseHelpLink(tt.value)
+			if tt.wantErr {
+				assert.Error(t, err)
+				return
+			}
+			assert.NoError(t, err)
+		})
+	}
+
+	t.Run("saving the option refuses a link that is not a web address", func(t *testing.T) {
+		body, err := common.Marshal(map[string]string{
+			"key":   "interface_setting.purchase_help_link",
+			"value": "javascript:alert(1)",
+		})
+		require.NoError(t, err)
+		response := httptest.NewRecorder()
+		context, _ := gin.CreateTestContext(response)
+		context.Request = httptest.NewRequest(http.MethodPut, "/api/option/", strings.NewReader(string(body)))
+
+		UpdateOption(context)
+
+		var payload struct {
+			Success bool   `json:"success"`
+			Message string `json:"message"`
+		}
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &payload))
+		assert.False(t, payload.Success)
+		assert.Contains(t, payload.Message, "http")
 	})
 }
