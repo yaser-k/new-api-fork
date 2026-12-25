@@ -110,13 +110,18 @@ function NavLinkListWithTopLinks() {
 }
 
 /** Renders `ui` at `/` with `/api/status` holding the given contact link. */
-async function renderWithContact(ui: ReactNode, link: string) {
+function renderWithContact(ui: ReactNode, link: string) {
+  return renderWithModules(ui, { contact: { enabled: true, link } })
+}
+
+/** Renders `ui` at `/` with `/api/status` holding the given modules. */
+async function renderWithModules(ui: ReactNode, modules: object) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
   client.setQueryData(STATUS_QUERY_KEY, {
     docs_link: DOCS_LINK,
-    HeaderNavModules: JSON.stringify({ contact: { enabled: true, link } }),
+    HeaderNavModules: JSON.stringify(modules),
   })
   const router = createRouter({
     routeTree: createRootRoute({
@@ -139,9 +144,10 @@ async function renderWithContact(ui: ReactNode, link: string) {
 
 async function expectSameTabAnchor(
   contact: HTMLElement,
-  router: Awaited<ReturnType<typeof renderWithContact>>
+  router: Awaited<ReturnType<typeof renderWithContact>>,
+  href = '/contact'
 ) {
-  expect(contact).toHaveAttribute('href', '/contact')
+  expect(contact).toHaveAttribute('href', href)
   expect(contact).not.toHaveAttribute('target')
 
   await userEvent.click(contact)
@@ -258,4 +264,52 @@ describe('other top link renderers', () => {
       )
     }
   )
+})
+
+describe('Subscriptions item', () => {
+  test.each([
+    ['public header', publicHeader, 2],
+    ['authenticated header', appHeader, 1],
+    ['mobile drawer', <MobileDrawerWithTopLinks key='drawer' />, 1],
+    ['navigation link list', <NavLinkListWithTopLinks key='list' />, 1],
+    ['public navigation', <PublicNavigation key='public' />, 1],
+  ])(
+    'the %s shows a same-site path as a plain same-tab anchor between Model Square and Rankings',
+    async (_name, ui, count) => {
+      const router = await renderWithModules(ui, {
+        subscriptions: { enabled: true, link: '/subscriptions' },
+        contact: { enabled: true, link: '/contact' },
+      })
+
+      const items = await screen.findAllByRole('link', {
+        name: 'Subscriptions',
+      })
+      expect(items).toHaveLength(count)
+      const links = screen.getAllByRole('link')
+      for (const item of items) {
+        await expectSameTabAnchor(item, router, '/subscriptions')
+        const at = links.indexOf(item)
+        expect(links[at - 1]).toHaveAccessibleName('Model Square')
+        expect(links[at + 1]).toHaveAccessibleName('Rankings')
+      }
+    }
+  )
+
+  test('the compact menu shows an https URL after Model Square, opened the way the external Docs link is', async () => {
+    await renderWithModules(<TopNavWithTopLinks />, {
+      subscriptions: { enabled: true, link: 'https://example.com/plans' },
+    })
+
+    await userEvent.click(screen.getByRole('button'))
+    const menu = await screen.findByRole('menu')
+    const items = within(menu).getAllByRole('menuitem')
+    const item = within(menu).getByRole('menuitem', { name: 'Subscriptions' })
+    const docs = within(menu).getByRole('menuitem', { name: 'Docs' })
+
+    expect(items[items.indexOf(item) - 1]).toHaveAccessibleName('Model Square')
+    expect(items[items.indexOf(item) + 1]).toHaveAccessibleName('Rankings')
+    expect(item).toHaveAttribute('href', 'https://example.com/plans')
+    expect(item).toHaveAttribute('target', '_blank')
+    expect(item.getAttribute('rel')).toBe(docs.getAttribute('rel'))
+  })
 })
