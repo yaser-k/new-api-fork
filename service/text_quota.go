@@ -572,6 +572,12 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	if upstreamCost != nil {
 		other.SetAdmin("upstream_cost", upstreamCost)
 	}
+	if len(relayInfo.WithheldStreamLines) > 0 {
+		// What the channel's upstream_cost_billing kept from the client, by
+		// event type, so that an administrator notices a type it should
+		// forward.
+		other.SetAdmin("withheld", relayInfo.WithheldStreamLines)
+	}
 	if summary.UpstreamCostBilling {
 		// The caller's row reads as one priced by an expression he is not
 		// shown: a dynamic price without a tier, and no group ratio applied.
