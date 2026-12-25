@@ -70,11 +70,11 @@ describe('whether a top bar holds its links in a row', () => {
     expect(fitHeader(widths, true).collapsed).toBe(true)
   })
 
-  test('a collapsed bar opens once the room covers the row with a pixel to spare', () => {
+  test('a collapsed bar opens once the room covers the row', () => {
     const widths = {
       ...ROOMY,
       brandBox: 80,
-      free: 473,
+      free: 472,
       groupBox: 228,
       groupContent: 228,
       linksPlace: 28,
@@ -83,11 +83,11 @@ describe('whether a top bar holds its links in a row', () => {
   })
 
   test('a width on the edge leaves the bar as it was, open or collapsed', () => {
-    const open = { ...ROOMY, brandBox: 80 }
+    const open = { ...ROOMY, brandBox: 80, groupBox: 699.6 }
     const collapsed = {
       ...ROOMY,
       brandBox: 80,
-      free: 472,
+      free: 471.6,
       groupBox: 228,
       groupContent: 228,
       linksPlace: 28,
@@ -131,6 +131,7 @@ describe('whether a top bar holds its links in a row', () => {
 type Box = { left: number; width: number }
 let boxes: Record<string, Box> = {}
 let resized: Array<() => void> = []
+let watched: Element[] = []
 
 function Bar() {
   const { fit, brandRef, groupRef, linksRef, placeRef } = useHeaderFit()
@@ -204,13 +205,16 @@ const NARROW_COLLAPSED: Record<string, Box> = {
 describe('a top bar that reads its own widths', () => {
   beforeEach(() => {
     resized = []
+    watched = []
     vi.stubGlobal(
       'ResizeObserver',
       class {
         constructor(notify: () => void) {
           resized.push(notify)
         }
-        observe() {}
+        observe(element: Element) {
+          watched.push(element)
+        }
         disconnect() {}
       }
     )
@@ -269,6 +273,16 @@ describe('a top bar that reads its own widths', () => {
     })
 
     expect(screen.getByRole('status')).toHaveTextContent('row 80')
+  })
+
+  test('the bar watches its row, the one box that grows while the links are in the menu', () => {
+    boxes = NARROW
+    render(<Bar />)
+
+    const brand = screen.getByTestId('brand')
+    expect(watched).toContain(brand.parentElement)
+    expect(watched).toContain(brand)
+    expect(watched).toContain(screen.getByTestId('group'))
   })
 
   test('a search box that can still shrink keeps the row', () => {

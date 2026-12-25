@@ -54,9 +54,9 @@ export type HeaderFit = {
  *
  * The room is what the brand's box does not use, what the row leaves empty
  * and what the controls can give up, less what sticks out and what the row
- * of links would add to the place it has now. A collapsed bar opens again
- * only with a pixel to spare, so a width on the edge does not flip it back
- * and forth.
+ * of links would add to the place it has now. A row in place is forgiven
+ * half a pixel and a collapsed bar opens again only once the row fits
+ * outright, so a width on the edge does not flip it back and forth.
  */
 export function fitHeader(widths: HeaderWidths, collapsed: boolean): HeaderFit {
   const linksExtra = widths.links - widths.linksPlace
@@ -69,7 +69,7 @@ export function fitHeader(widths: HeaderWidths, collapsed: boolean): HeaderFit {
     widths.groupSlack -
     linksExtra
   return {
-    collapsed: collapsed ? room < 1 : room < -0.5,
+    collapsed: collapsed ? room < 0 : room < -0.5,
     brandWidth: Math.ceil(widths.brandContent),
     barWidth: Math.ceil(
       widths.brandContent + widths.gap + widths.groupContent + linksExtra
@@ -192,6 +192,9 @@ export function useHeaderFit(): HeaderPartRefs & { fit: HeaderFit } {
     read()
     if (typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(read)
+    // The row is the one box that still grows with the window while the
+    // links are in the menu.
+    observer.observe(row)
     observer.observe(brand)
     observer.observe(group)
     for (const child of brand.children) observer.observe(child)

@@ -270,10 +270,10 @@ export function PublicHeader(props: PublicHeaderProps) {
               : 'max-w-7xl px-4 pt-0 md:px-6',
             // Scrolled, the bar draws in to 52rem or to what its row of links
             // needs, whichever is wider: its content, the paddings around it
-            // (2.875rem) and 1.25rem of air beside the brand.
-            scrolled &&
-              !fit.collapsed &&
-              'lg:max-w-[max(52rem,calc(var(--header-bar)+4.125rem))]'
+            // (2.875rem) and 1.25rem of air beside the brand. It keeps that
+            // width with the links in the menu, so the row returns as soon
+            // as the window has room for it.
+            scrolled && 'lg:max-w-[max(52rem,calc(var(--header-bar)+4.125rem))]'
           )}
         >
           <nav

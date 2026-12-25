@@ -281,7 +281,7 @@ describe('public bar', () => {
     }
   })
 
-  test('scrolled, the bar draws in to what its row needs, and to its usual width once the links are in the menu', async () => {
+  test('scrolled, the bar draws in to what its row needs, with the links in a row or in the menu', async () => {
     const view = await renderBar(publicHeader)
     const brand = await publicBrand()
     const bar = brand.closest('nav')?.parentElement
@@ -300,7 +300,6 @@ describe('public bar', () => {
     fireEvent.scroll(window)
 
     const collapsedBar = (await publicBrand()).closest('nav')?.parentElement
-    expect(collapsedBar).toHaveClass('max-w-[52rem]')
-    expect(collapsedBar).not.toHaveClass(fitted)
+    expect(collapsedBar).toHaveClass('max-w-[52rem]', fitted)
   })
 })
