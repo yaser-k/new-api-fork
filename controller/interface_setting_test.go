@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
@@ -252,4 +253,131 @@ func TestPurchaseNoticeLinkForm(t *testing.T) {
 	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &payload))
 	assert.False(t, payload.Success)
 	assert.Contains(t, payload.Message, "purchase notice link")
+}
+
+// The purchase page's plan tabs are an ordered list an administrator saves as
+// payment_setting.subscription_plan_tabs. A malformed list is refused where it
+// is saved, with a message that says why, and a stored value that does not
+// parse leaves no tab. /api/status answers the list.
+func TestSubscriptionPlanTabsOption(t *testing.T) {
+	const optionKey = "payment_setting.subscription_plan_tabs"
+	db := setupModelListControllerTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.Option{}))
+	originalPayment := *operation_setting.GetPaymentSetting()
+	originalOptionMap := common.OptionMap
+	t.Cleanup(func() {
+		*operation_setting.GetPaymentSetting() = originalPayment
+		common.OptionMap = originalOptionMap
+	})
+	common.OptionMap = map[string]string{}
+
+	save := func(t *testing.T, value string) (bool, string) {
+		body, err := common.Marshal(map[string]string{"key": optionKey, "value": value})
+		require.NoError(t, err)
+		response := httptest.NewRecorder()
+		context, _ := gin.CreateTestContext(response)
+		context.Request = httptest.NewRequest(http.MethodPut, "/api/option/", strings.NewReader(string(body)))
+		UpdateOption(context)
+		var payload struct {
+			Success bool   `json:"success"`
+			Message string `json:"message"`
+		}
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &payload))
+		return payload.Success, payload.Message
+	}
+	statusTabs := func(t *testing.T) any {
+		response := httptest.NewRecorder()
+		context, _ := gin.CreateTestContext(response)
+		context.Request = httptest.NewRequest(http.MethodGet, "/api/status", nil)
+		GetStatus(context)
+		var payload struct {
+			Data map[string]any `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &payload))
+		return payload.Data["subscription_plan_tabs"]
+	}
+
+	const (
+		notAList    = "Subscription plan tabs must be a JSON array of objects, each with a group name and optionally a label and a tagline"
+		notTexts    = "The label and the tagline of a subscription plan tab must each be a JSON object of texts by language code"
+		textTooLong = "Each label and tagline of a subscription plan tab is limited to 100 characters"
+	)
+	// 100 characters, each of them more than one byte long.
+	longest := strings.Repeat("é", 100)
+	refused := []struct {
+		name    string
+		value   string
+		message string
+	}{
+		{"nothing", ``, notAList},
+		{"null", `null`, notAList},
+		{"an object", `{"group":"pro"}`, notAList},
+		{"a text", `"pro"`, notAList},
+		{"a list of group names", `["pro"]`, notAList},
+		{"a list with a null", `[null]`, notAList},
+		{"a tab without a group", `[{"label":{"en":"Pro"}}]`, notAList},
+		{"a group that is not a text", `[{"group":1}]`, notAList},
+		{"a member the tab does not have", `[{"group":"pro","labels":{"en":"Pro"}}]`, notAList},
+		{"the same group twice", `[{"group":"pro"},{"group":""},{"group":"pro"}]`, `Subscription plan tabs name the group "pro" more than once`},
+		{"the empty group twice", `[{"group":""},{"group":" "}]`, `Subscription plan tabs name the group "" more than once`},
+		{"a label that is one text", `[{"group":"pro","label":"Pro"}]`, notTexts},
+		{"a label that is a list", `[{"group":"pro","label":["Pro"]}]`, notTexts},
+		{"a label text that is a number", `[{"group":"pro","label":{"en":1}}]`, notTexts},
+		{"a tagline that is one text", `[{"group":"pro","tagline":"For heavy use"}]`, notTexts},
+		{"a tagline that is null", `[{"group":"pro","tagline":null}]`, notTexts},
+		{"a label one character too long", `[{"group":"pro","label":{"en":"` + longest + `é"}}]`, textTooLong},
+		{"a tagline one character too long", `[{"group":"pro","tagline":{"en":"Pro","xx":"` + longest + `é"}}]`, textTooLong},
+	}
+	for _, tc := range refused {
+		t.Run("saving refuses "+tc.name, func(t *testing.T) {
+			success, message := save(t, tc.value)
+			assert.False(t, success)
+			assert.Equal(t, tc.message, message)
+			var stored int64
+			require.NoError(t, db.Model(&model.Option{}).Where(&model.Option{Key: optionKey}).Count(&stored).Error)
+			assert.Zero(t, stored)
+		})
+	}
+
+	t.Run("unset, status answers an empty list", func(t *testing.T) {
+		assert.Equal(t, []any{}, statusTabs(t))
+	})
+
+	t.Run("a saved list is answered in its order, with its labels and taglines", func(t *testing.T) {
+		success, message := save(t, `[
+			{"group": "", "label": {"en": "General", "xx": "Gen"}, "tagline": {"en": "Everyday use"}},
+			{"group": " pro ", "label": {"en": "`+longest+`"}, "tagline": {"en": "`+longest+`"}},
+			{"group": "eco"}
+		]`)
+		require.True(t, success, message)
+		assert.Equal(t, []any{
+			map[string]any{"group": "", "label": map[string]any{"en": "General", "xx": "Gen"}, "tagline": map[string]any{"en": "Everyday use"}},
+			map[string]any{"group": "pro", "label": map[string]any{"en": longest}, "tagline": map[string]any{"en": longest}},
+			map[string]any{"group": "eco"},
+		}, statusTabs(t))
+	})
+
+	for name, stored := range map[string]string{
+		"is not JSON":           `[{"group":`,
+		"is not a list":         `{"group":"pro"}`,
+		"names a group twice":   `[{"group":"pro"},{"group":"pro"}]`,
+		"has a malformed label": `[{"group":"eco"},{"group":"pro","label":"Pro"}]`,
+	} {
+		t.Run("a stored value that "+name+" leaves no tab", func(t *testing.T) {
+			*operation_setting.GetPaymentSetting() = originalPayment
+			require.NoError(t, config.UpdateConfigFromMap(config.GlobalConfig.Get("payment_setting"), map[string]string{
+				"subscription_plan_tabs": stored,
+			}))
+			assert.Equal(t, []any{}, statusTabs(t))
+		})
+	}
+
+	t.Run("an empty list is saved and clears the tabs", func(t *testing.T) {
+		success, message := save(t, `[{"group":"pro"}]`)
+		require.True(t, success, message)
+		require.Len(t, statusTabs(t), 1)
+		success, message = save(t, `[]`)
+		require.True(t, success, message)
+		assert.Equal(t, []any{}, statusTabs(t))
+	})
 }

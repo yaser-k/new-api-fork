@@ -156,6 +156,15 @@ const paymentSchema = z.object({
       })
     }
   }),
+  SubscriptionPlanTabs: z.string().superRefine((value, ctx) => {
+    const error = getJsonError(value, (parsed) => Array.isArray(parsed))
+    if (error) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: error,
+      })
+    }
+  }),
   StripeApiSecret: z.string(),
   StripeWebhookSecret: z.string(),
   StripePriceId: z.string(),
@@ -370,6 +379,9 @@ export function PaymentSettingsSection({
       PayMethods: formatJsonForEditor(initialFormValues.PayMethods),
       AmountOptions: formatJsonForEditor(initialFormValues.AmountOptions),
       AmountDiscount: formatJsonForEditor(initialFormValues.AmountDiscount),
+      SubscriptionPlanTabs: formatJsonForEditor(
+        initialFormValues.SubscriptionPlanTabs
+      ),
       CreemProducts: formatJsonForEditor(initialFormValues.CreemProducts),
     },
   })
@@ -427,6 +439,9 @@ export function PaymentSettingsSection({
       PayMethods: formatJsonForEditor(parsedDefaults.PayMethods),
       AmountOptions: formatJsonForEditor(parsedDefaults.AmountOptions),
       AmountDiscount: formatJsonForEditor(parsedDefaults.AmountDiscount),
+      SubscriptionPlanTabs: formatJsonForEditor(
+        parsedDefaults.SubscriptionPlanTabs
+      ),
       CreemProducts: formatJsonForEditor(parsedDefaults.CreemProducts),
     })
   }, [defaultsSignature, form])
@@ -445,6 +460,7 @@ export function PaymentSettingsSection({
       PayMethods: values.PayMethods.trim(),
       AmountOptions: values.AmountOptions.trim(),
       AmountDiscount: values.AmountDiscount.trim(),
+      SubscriptionPlanTabs: values.SubscriptionPlanTabs.trim() || '[]',
       StripeApiSecret: values.StripeApiSecret.trim(),
       StripeWebhookSecret: values.StripeWebhookSecret.trim(),
       StripePriceId: values.StripePriceId.trim(),
@@ -492,6 +508,8 @@ export function PaymentSettingsSection({
       PayMethods: initialRef.current.PayMethods.trim(),
       AmountOptions: initialRef.current.AmountOptions.trim(),
       AmountDiscount: initialRef.current.AmountDiscount.trim(),
+      SubscriptionPlanTabs:
+        initialRef.current.SubscriptionPlanTabs.trim() || '[]',
       StripeApiSecret: initialRef.current.StripeApiSecret.trim(),
       StripeWebhookSecret: initialRef.current.StripeWebhookSecret.trim(),
       StripePriceId: initialRef.current.StripePriceId.trim(),
@@ -605,6 +623,16 @@ export function PaymentSettingsSection({
       updates.push({
         key: 'payment_setting.amount_discount',
         value: sanitized.AmountDiscount,
+      })
+    }
+
+    if (
+      normalizeJsonForComparison(sanitized.SubscriptionPlanTabs) !==
+      normalizeJsonForComparison(initial.SubscriptionPlanTabs)
+    ) {
+      updates.push({
+        key: 'payment_setting.subscription_plan_tabs',
+        value: sanitized.SubscriptionPlanTabs,
       })
     }
 
@@ -1176,6 +1204,36 @@ export function PaymentSettingsSection({
                     )}
                   />
                 </div>
+
+                <FormField
+                  control={form.control}
+                  name='SubscriptionPlanTabs'
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>{t('Subscription plan tabs')}</FormLabel>
+                      <FormControl>
+                        <JsonCodeEditor
+                          value={field.value}
+                          onChange={field.onChange}
+                          name={field.name}
+                          onBlur={field.onBlur}
+                          textareaRef={field.ref}
+                          placeholder='[{"group":"","label":{"en":"General"},"tagline":{"en":"For everyday use"}},{"group":"pro"}]'
+                          heightClassName='h-40 min-h-40 max-h-40'
+                          aria-invalid={Boolean(
+                            form.formState.errors.SubscriptionPlanTabs
+                          )}
+                        />
+                      </FormControl>
+                      <FormDescription>
+                        {t(
+                          'Tabs of the subscription plans on the purchase page, in order (JSON array). Each tab names the upgrade group of its plans, and may carry a label and a tagline by language code. Leave it empty for no tabs.'
+                        )}
+                      </FormDescription>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
               </div>
             </TabsContent>
 
