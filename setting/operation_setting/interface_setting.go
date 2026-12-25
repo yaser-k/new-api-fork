@@ -19,8 +19,10 @@ const (
 	InterfacePaymentTaxPercentOption = "interface_setting.payment_tax_percent"
 	// InterfacePurchaseHelpLinkOption is the option key of PurchaseHelpLink.
 	InterfacePurchaseHelpLinkOption = "interface_setting.purchase_help_link"
-	// maxPurchaseHelpLinkLength bounds the help link, in bytes.
-	maxPurchaseHelpLinkLength = 2000
+	// InterfacePurchaseNoticeLinkOption is the option key of PurchaseNoticeLink.
+	InterfacePurchaseNoticeLinkOption = "interface_setting.purchase_notice_link"
+	// maxPurchaseLinkLength bounds a purchase page link, in bytes.
+	maxPurchaseLinkLength = 2000
 	// maxTextOverridesPerLanguage bounds the texts one language may replace.
 	maxTextOverridesPerLanguage = 500
 	// maxTextOverrideLength bounds one replacement text, in characters.
@@ -72,6 +74,11 @@ type InterfaceSetting struct {
 	// and how use is counted. Set, the purchase page shows a link to it beside
 	// the title of the top-up form and of the plans. Empty shows no link.
 	PurchaseHelpLink string `json:"purchase_help_link"`
+	// PurchaseNoticeLink is the address the purchase page's notice line leads
+	// to. The notice's text is the interface text "Purchase_notice", which
+	// ships empty: the line shows only where TextOverrides gives it a text,
+	// and is a link only when this address is set.
+	PurchaseNoticeLink string `json:"purchase_notice_link"`
 }
 
 var interfaceSetting = InterfaceSetting{
@@ -85,6 +92,7 @@ var interfaceSetting = InterfaceSetting{
 	PlanPriceByTopupPrice: false,
 	PaymentTaxPercent:     0,
 	PurchaseHelpLink:      "",
+	PurchaseNoticeLink:    "",
 }
 
 func init() {
@@ -130,15 +138,26 @@ func ValidateInterfacePaymentTaxPercent(value string) error {
 }
 
 // ValidateInterfacePurchaseHelpLink checks a purchase_help_link option value
-// before it is saved: empty, an http or https address, or a path on this site
-// (one leading slash). The interface puts the value in a link's href, so a
-// value of any other form is refused.
+// before it is saved (see validatePurchaseLink).
 func ValidateInterfacePurchaseHelpLink(value string) error {
-	invalid := fmt.Errorf("the purchase help link must be empty, an http or https address, or a path on this site that starts with one slash")
+	return validatePurchaseLink("purchase help link", value)
+}
+
+// ValidateInterfacePurchaseNoticeLink checks a purchase_notice_link option
+// value before it is saved (see validatePurchaseLink).
+func ValidateInterfacePurchaseNoticeLink(value string) error {
+	return validatePurchaseLink("purchase notice link", value)
+}
+
+// validatePurchaseLink accepts an empty value, an http or https address, or a
+// path on this site (one leading slash). The interface puts the value in a
+// link's href, so a value of any other form is refused.
+func validatePurchaseLink(name string, value string) error {
+	invalid := fmt.Errorf("the %s must be empty, an http or https address, or a path on this site that starts with one slash", name)
 	if value == "" {
 		return nil
 	}
-	if len(value) > maxPurchaseHelpLinkLength || strings.ContainsAny(value, " \t\r\n\\") {
+	if len(value) > maxPurchaseLinkLength || strings.ContainsAny(value, " \t\r\n\\") {
 		return invalid
 	}
 	parsed, err := url.Parse(value)
