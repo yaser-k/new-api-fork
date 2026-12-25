@@ -477,6 +477,16 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				ConsumeResponsesQuota(c, info, accumulator.Finish())
 				return nil
 			}
+			// A frame of the upstream's own, which is no event of the format
+			// and none this route handles, is written on no path while the
+			// channel charges by the upstream's cost. The cost readers read
+			// one of this request's stream; it counts for nothing else.
+			if info.ForeignStreamLine(relaycommon.UpstreamStreamResponses, string(incoming.body)) {
+				if streamID := ojson.GetBytes(incoming.body, "stream_id").String(); streamID == "" || streamID == create.StreamID {
+					info.ObserveUpstreamCost(string(incoming.body))
+				}
+				continue
+			}
 			info.SetFirstResponseTime()
 			var event struct {
 				dto.ResponsesStreamResponse
@@ -835,6 +845,11 @@ func (s *responsesWSSession) startTargetReader(target *websocket.Conn) {
 			s.stateMu.Lock()
 			unowned := s.unowned
 			s.stateMu.Unlock()
+			// A frame of the upstream's own that no request owns is not
+			// written either, and no request's cost is read from it.
+			if unowned.ForeignStreamLine(relaycommon.UpstreamStreamResponses, string(body)) {
+				continue
+			}
 			if writeErr := s.writeClient(kind, unowned.DropResponseFieldsFromBody(body)); writeErr != nil {
 				s.shutdown(websocket.CloseInternalServerErr, "")
 				return

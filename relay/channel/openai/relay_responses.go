@@ -125,8 +125,9 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			sr.Error(err)
 			return
 		}
-		// An event one of the channel's cost readers matched is an event of
-		// the format, and is sent like any other.
+		// The cost readers see every event as the upstream wrote it. An
+		// event of the upstream's own does not come here: the scanner has
+		// the readers read it and keeps it.
 		info.ObserveUpstreamCost(data)
 		if streamResponse.Response != nil {
 			data = string(rewriteSGLangResponsesCreatedAt(info, []byte(data), "response.created_at", streamResponse.Response.CreatedAt))
@@ -152,7 +153,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			streamResponse.Response != nil && info.StreamStatus.ResponseOutcome() == string(relaycommon.ResponseOutcomeCompleted) {
 			sr.Done()
 		}
-	})
+	}, helper.WithUpstreamStreamFormat(relaycommon.UpstreamStreamResponses))
 
 	// Events still held when the upstream ended, failed or was cut go out
 	// with the tail they came with.

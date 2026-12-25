@@ -82,6 +82,12 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 			}
 			continue
 		}
+		// The cost readers see every event as the upstream wrote it; one of
+		// the upstream's own is gathered into nothing.
+		info.ObserveUpstreamCost(data)
+		if info.ForeignStreamLine(relaycommon.UpstreamStreamResponses, data) {
+			continue
+		}
 
 		var streamResp dto.ResponsesStreamResponse
 		if err := common.UnmarshalJsonStr(data, &streamResp); err != nil {
@@ -273,6 +279,9 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 			return
 		}
 
+		// The cost readers see every event as the upstream wrote it.
+		info.ObserveUpstreamCost(data)
+
 		var streamResp dto.ResponsesStreamResponse
 		if err := common.UnmarshalJsonStr(data, &streamResp); err != nil {
 			logger.LogError(c, common.LogText("failed to unmarshal responses stream event: %s", err.Error()))
@@ -311,7 +320,7 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 				return
 			}
 		}
-	})
+	}, helper.WithUpstreamStreamFormat(relaycommon.UpstreamStreamResponses))
 
 	if streamErr != nil {
 		if !upstreamFailed || state.UsageText() == "" {
