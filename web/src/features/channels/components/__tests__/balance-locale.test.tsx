@@ -25,6 +25,10 @@ import { Toaster, toast } from 'sonner'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
+import {
+  DEFAULT_CURRENCY_CONFIG,
+  useSystemConfigStore,
+} from '@/stores/system-config-store'
 
 import { channelSchema } from '../../types'
 import { BalanceCell } from '../channels-columns'
@@ -80,6 +84,23 @@ afterEach(async () => {
 })
 
 describe('channel balance amounts', () => {
+  it('on a site that counts balance in quota, names the used and remaining amounts in units', async () => {
+    await i18next.changeLanguage('en')
+    useSystemConfigStore.getState().setConfig({
+      currency: { ...DEFAULT_CURRENCY_CONFIG, quotaDisplayType: 'TOKENS' },
+    })
+    try {
+      renderInChannels(<BalanceCell channel={channel} />)
+      expect(screen.getByText('1M units')).toBeInTheDocument()
+      expect(screen.getByText('6.3M units')).toBeInTheDocument()
+      expect(screen.queryByText(/Tokens/)).not.toBeInTheDocument()
+    } finally {
+      useSystemConfigStore
+        .getState()
+        .setConfig({ currency: { ...DEFAULT_CURRENCY_CONFIG } })
+    }
+  })
+
   it('in English, keeps the used and remaining badges as before', async () => {
     await i18next.changeLanguage('en')
     renderInChannels(<BalanceCell channel={channel} />)
