@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { Link } from '@tanstack/react-router'
 import { Menu } from 'lucide-react'
 import { useMemo } from 'react'
+import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
 import {
@@ -33,13 +34,27 @@ import { type TopNavLink } from '../types'
 
 type TopNavProps = React.HTMLAttributes<HTMLElement> & {
   links: TopNavLink[]
+  /**
+   * Draw the menu button in place of the row on a wide screen too. The row
+   * stays in the page, unseen and out of reach, so its width can be read.
+   */
+  collapsed?: boolean
+  /** The row of links. */
+  navRef?: React.Ref<HTMLElement>
 }
 
 /**
  * 顶部导航栏组件
  * 在大屏幕显示水平导航，在小屏幕显示下拉菜单
  */
-export function TopNav({ className, links, ...props }: TopNavProps) {
+export function TopNav({
+  className,
+  links,
+  collapsed = false,
+  navRef,
+  ...props
+}: TopNavProps) {
+  const { t } = useTranslation()
   // 规范化链接，确保所有可选属性都有默认值
   const normalizedLinks = useMemo(
     () =>
@@ -55,9 +70,10 @@ export function TopNav({ className, links, ...props }: TopNavProps) {
   return (
     <>
       {/* 移动端下拉菜单 */}
-      <div className='lg:hidden'>
+      <div className={cn(!collapsed && 'lg:hidden')}>
         <DropdownMenu modal={false}>
           <DropdownMenuTrigger
+            aria-label={t('Toggle navigation menu')}
             render={<Button size='icon' variant='outline' className='size-7' />}
           >
             <Menu />
@@ -96,8 +112,11 @@ export function TopNav({ className, links, ...props }: TopNavProps) {
 
       {/* 桌面端水平导航 */}
       <nav
+        ref={navRef}
+        inert={collapsed}
         className={cn(
           'hidden items-center space-x-4 lg:flex lg:space-x-4 xl:space-x-6',
+          collapsed && 'invisible fixed start-0 top-0',
           className
         )}
         {...props}
