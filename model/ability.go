@@ -160,11 +160,14 @@ func getChannelQuery(group string, model string, retry int) (*gorm.DB, error) {
 	return channelQuery, nil
 }
 
+// GetChannel is the database path of GetRandomSatisfiedChannel and treats
+// attempted the same way.
 func GetChannel(
 	group string,
 	model string,
 	retry int,
 	filters []dto.ChannelFilter,
+	attempted ...int,
 ) (*Channel, error) {
 	var abilities []Ability
 	err := DB.Where(commonGroupCol+" = ? and model = ? and enabled = ?", group, model, true).Order("priority DESC, weight DESC").Find(&abilities).Error
@@ -202,6 +205,14 @@ func GetChannel(
 		abilities = lo.Filter(abilities, func(ability Ability, _ int) bool {
 			return ability.Priority == nil && targetPriority == 0 || ability.Priority != nil && *ability.Priority == targetPriority
 		})
+		if len(attempted) > 0 {
+			untried := lo.Filter(abilities, func(ability Ability, _ int) bool {
+				return !slices.Contains(attempted, ability.ChannelId)
+			})
+			if len(untried) > 0 {
+				abilities = untried
+			}
+		}
 	}
 	channel := Channel{}
 	if len(abilities) > 0 {
