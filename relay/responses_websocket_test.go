@@ -784,9 +784,9 @@ func TestResponsesWSErrorAttribution(t *testing.T) {
 // an upstream that reports its cost as the upstream of the cost tests does.
 type responsesWSExchange struct {
 	frames []string // the upstream's frames, in order
-	// late is a frame the upstream sends after the response ended, when no
-	// request owns it.
-	late     string
+	// late are frames the upstream sends after the response ended, when no
+	// request owns them. The client is read once more for them.
+	late     []string
 	cut      bool   // the upstream closes after its frames
 	settings string // the channel's other settings, as saved
 	group    string
@@ -826,10 +826,7 @@ func relayResponsesWSExchange(t *testing.T, db *gorm.DB, exchange responsesWSExc
 		if _, _, err = conn.ReadMessage(); err != nil {
 			return
 		}
-		frames := exchange.frames
-		if exchange.late != "" {
-			frames = append(append([]string{}, frames...), exchange.late)
-		}
+		frames := append(append([]string{}, exchange.frames...), exchange.late...)
 		for _, frame := range frames {
 			if conn.WriteMessage(websocket.TextMessage, []byte(frame)) != nil {
 				return
@@ -891,10 +888,13 @@ func relayResponsesWSExchange(t *testing.T, db *gorm.DB, exchange responsesWSExc
 			break
 		}
 		switch gjson.GetBytes(message, "type").String() {
-		case "response.completed", "error":
+		case "response.completed":
 			ended = true
+		case "error":
+			// An error of another stream does not end this response.
+			ended = !gjson.GetBytes(message, "stream_id").Exists()
 		}
-		if ended && exchange.late == "" {
+		if ended && len(exchange.late) == 0 {
 			break
 		}
 	}
@@ -918,11 +918,11 @@ func relayResponsesWSExchange(t *testing.T, db *gorm.DB, exchange responsesWSExc
 	return received, outcome
 }
 
-// The WebSocket route sends the client the upstream's frames. A channel's
-// response_drop_fields and upstream_cost_billing act on each of them as they
-// do on the events of a stream: the cost is read first, then the named
-// members are removed, and a frame that holds none of them is sent as it came.
-func TestResponsesWSDropFieldsAndUpstreamCost(t *testing.T) {
+// responsesWSPricedDB is the database of the cost tests with the prices the
+// exchanges of these tests are charged at: model m at ratios of 1, group
+// basic at 2 and plus at 3.
+func responsesWSPricedDB(t *testing.T) *gorm.DB {
+	t.Helper()
 	db := upstreamCostDB(t)
 	oldGroups, oldModels, oldCompletions := ratio_setting.GroupRatio2JSONString(), ratio_setting.ModelRatio2JSONString(), ratio_setting.CompletionRatio2JSONString()
 	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"basic":2,"plus":3}`))
@@ -938,6 +938,15 @@ func TestResponsesWSDropFieldsAndUpstreamCost(t *testing.T) {
 		require.NoError(t, ratio_setting.UpdateCompletionRatioByJSONString(oldCompletions))
 		require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{"perf_metrics_setting.enabled": oldSampling}))
 	})
+	return db
+}
+
+// The WebSocket route sends the client the upstream's frames. A channel's
+// response_drop_fields and upstream_cost_billing act on each of them as they
+// do on the events of a stream: the cost is read first, then the named
+// members are removed, and a frame that holds none of them is sent as it came.
+func TestResponsesWSDropFieldsAndUpstreamCost(t *testing.T) {
+	db := responsesWSPricedDB(t)
 
 	const (
 		// 0.000157 USD is 78.5 quota: 117.75 at 1.5 and 109.9 at 1.4.
@@ -996,7 +1005,7 @@ func TestResponsesWSDropFieldsAndUpstreamCost(t *testing.T) {
 		frames := responsesWSFrames(usable)
 		frames = append(frames[:1:1], append([]string{other}, frames[1:]...)...)
 		received, outcome := relayResponsesWSExchange(t, db, responsesWSExchange{
-			frames: frames, late: frames[3], group: "basic",
+			frames: frames, late: frames[3:], group: "basic",
 			settings: `{"response_drop_fields":["billing","response.billing"],"upstream_cost_billing":{"markup":1,"readers":[{"path":"billing.billed_cost_usd"}]}}`,
 		})
 		clean := responsesWSFrames("")
@@ -1083,5 +1092,121 @@ func TestResponsesWSDropFieldsAndUpstreamCost(t *testing.T) {
 		assert.Equal(t, basicCharged, outcome.log.Quota)
 		assert.Equal(t, basicCharged, outcome.spent)
 		assert.Equal(t, costRecord("0.000157", 1.5, false), outcome.record)
+	})
+}
+
+// While a channel charges by the upstream's cost, a frame of the upstream
+// that is no event of the Responses format, and none the route handles, is
+// written to the client on no path of the route: the cost readers read one
+// of the request's own stream, and nothing else does.
+func TestResponsesWSForeignFrames(t *testing.T) {
+	db := responsesWSPricedDB(t)
+	const (
+		// 0.000157 USD is 78.5 quota: 117.75 at 1.5.
+		basicCharged = 118
+		basicTable   = 2 * upstreamCostTableQuota
+
+		lastEvent = `{"path":"response.billing.billed_cost_usd","require":{"type":"response.completed","response.billing.status":"settled","response.billing.currency":"USD"}}`
+		ofReceipt = `{"path":"vendor.billing.billed_cost_usd","require":{"vendor.phase":"final","vendor.billing.status":"settled","vendor.billing.currency":"USD"}}`
+		setting   = `{"upstream_cost_billing":{"markup_by_group":{"basic":1.5},"readers":[` + lastEvent + `,` + ofReceipt + `]}}`
+	)
+	usable := upstreamCostBillingMember("settled", "USD", upstreamCostReported)
+	costRecord := map[string]any{"cost_usd": "0.000157", "markup": 1.5, "capped": false}
+	// A receipt that states another cost: 0.5 USD at 1.5 is 375000.
+	dearReceipt := upstreamCostReceipt("final", "settled", "USD", `"0.5"`)
+	relay := func(t *testing.T, settings string, frames ...string) ([]string, upstreamCostOutcome) {
+		t.Helper()
+		return relayResponsesWSExchange(t, db, responsesWSExchange{frames: frames, settings: settings, group: "basic"})
+	}
+
+	t.Run("without the setting every frame is written as it came", func(t *testing.T) {
+		events := responsesWSFrames(usable)
+		frames := []string{upstreamCostForeignLine, events[0], `keepalive`, events[1], dearReceipt, events[2]}
+		received, outcome := relay(t, `{}`, frames...)
+		assert.Equal(t, frames, received)
+		assert.Equal(t, basicTable, outcome.log.Quota)
+		assert.Nil(t, outcome.record)
+	})
+
+	t.Run("the events of the request's own stream are written, and no other frame of it", func(t *testing.T) {
+		events := responsesWSFrames(usable)
+		// The cost is read from the last event alone.
+		received, outcome := relay(t, strings.Replace(setting, `,`+ofReceipt, "", 1),
+			upstreamCostForeignLine, events[0], `keepalive`, events[1], dearReceipt, events[2])
+		assert.Equal(t, events, received)
+		assertNoForeignLine(t, strings.ReplaceAll(outcome.client, usable, ""))
+		assert.Equal(t, basicCharged, outcome.log.Quota)
+		assert.Equal(t, basicCharged, outcome.spent)
+		assert.Equal(t, costRecord, outcome.record)
+		assert.Equal(t, 1000, outcome.log.PromptTokens)
+		assert.Equal(t, 500, outcome.log.CompletionTokens)
+
+		// The caller's own log row holds none of it either.
+		logs, _, err := model.GetUserLogs(outcome.userID, model.LogFilter{}, 0, 10)
+		require.NoError(t, err)
+		require.Len(t, logs, 1)
+		assertNoForeignLine(t, logs[0].Other)
+		for _, withheld := range []string{"admin_info", "upstream_cost", "cost_usd", "0.000157", "markup", "capped"} {
+			assert.NotContains(t, logs[0].Other, withheld)
+		}
+	})
+
+	t.Run("a receipt of the request's own stream is read for its cost and not written", func(t *testing.T) {
+		events := responsesWSFrames("")
+		received, outcome := relay(t, setting, upstreamCostForeignLine, events[0], events[1],
+			upstreamCostReceipt("final", "settled", "USD", upstreamCostReported), events[2])
+		assert.Equal(t, events, received)
+		assert.Equal(t, basicCharged, outcome.log.Quota)
+		assert.Equal(t, costRecord, outcome.record)
+	})
+
+	t.Run("a foreign frame of another stream and one no request owns are neither written nor read", func(t *testing.T) {
+		events := responsesWSFrames(usable)
+		other := strings.Replace(dearReceipt, `{"type"`, `{"stream_id":"other","type"`, 1)
+		require.Contains(t, other, `"stream_id":"other"`)
+		received, outcome := relayResponsesWSExchange(t, db, responsesWSExchange{
+			frames: []string{events[0], other, events[1], events[2]}, settings: setting, group: "basic",
+			// The event that ended the response comes once more, after
+			// frames of the upstream's own.
+			late: []string{upstreamCostForeignLine, dearReceipt, events[2]},
+		})
+		assert.Equal(t, []string{events[0], events[1], events[2], events[2]}, received)
+		assert.Equal(t, basicCharged, outcome.log.Quota, "the receipt of another stream is no cost of this request")
+		assert.Equal(t, costRecord, outcome.record)
+	})
+
+	t.Run("an event type the channel names is written without the members the channel removes", func(t *testing.T) {
+		listed := `{"response_drop_fields":["vendor.api_key_id","response.billing"],` +
+			strings.Replace(setting, `{"upstream_cost_billing":{`, `"upstream_cost_billing":{"forward_event_types":["response.vendor.request"],`, 1)
+		events := responsesWSFrames(usable)
+		received, outcome := relay(t, listed, upstreamCostForeignLine, events[0], events[1], dearReceipt, events[2])
+		assert.Equal(t, append([]string{
+			strings.Replace(upstreamCostForeignLine, `"api_key_id":"22222222-2222-4222-8222-222222222222",`, "", 1),
+		}, responsesWSFrames("")...), received, "the receipt, which the channel does not name, stays withheld")
+		// Both carry a usable cost; the one read last is the request's.
+		assert.Equal(t, basicCharged, outcome.log.Quota)
+		assert.Equal(t, costRecord, outcome.record)
+	})
+
+	t.Run("an error that does not end the request is written as without the setting", func(t *testing.T) {
+		events := responsesWSFrames(usable)
+		frames := []string{events[0], `{"type":"error","stream_id":"other","status":429,"error":{"type":"rate_limit_error","message":"slow down"}}`, events[1], events[2]}
+		received, _ := relay(t, `{}`, frames...)
+		assert.Equal(t, frames, received)
+		received, outcome := relay(t, setting, frames...)
+		assert.Equal(t, frames, received)
+		assert.Equal(t, basicCharged, outcome.log.Quota)
+	})
+
+	t.Run("a connection cut after a foreign first frame is charged the table charge", func(t *testing.T) {
+		events := responsesWSFrames(usable)[:2]
+		_, plain := relayResponsesWSExchange(t, db, responsesWSExchange{frames: events, cut: true, settings: setting, group: "basic"})
+		require.Positive(t, plain.log.Quota)
+		received, cut := relayResponsesWSExchange(t, db, responsesWSExchange{
+			frames: append([]string{upstreamCostForeignLine}, events...), cut: true, settings: setting, group: "basic"})
+		assert.Equal(t, events, received)
+		assert.Equal(t, plain.log.Quota, cut.log.Quota)
+		assert.Equal(t, plain.spent, cut.spent)
+		assert.Equal(t, map[string]any{"reason": "no_reader_matched"}, cut.record)
 	})
 }
