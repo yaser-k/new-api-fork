@@ -19,6 +19,7 @@ import (
 
 	"github.com/MoeForge/moego/ojson"
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
 )
 
 func sendStreamData(c *gin.Context, info *relaycommon.RelayInfo, data string, forceFormat bool, thinkToContent bool) error {
@@ -149,6 +150,12 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	}
 
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
+		// A line that one of the channel's cost readers matched and that is
+		// no chat completion chunk is the upstream's own receipt: it is read
+		// and never forwarded.
+		if info.ObserveUpstreamCost(data) && !gjson.Get(data, "choices").Exists() && !gjson.Get(data, "usage").Exists() {
+			return
+		}
 		// An upstream error frame is handed on; it keeps connection details
 		// out as the release's error responses do.
 		if strings.Contains(data, `"error"`) {
@@ -409,6 +416,7 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 	if oaiError := simpleResponse.GetOpenAIError(); oaiError != nil && oaiError.Type != "" {
 		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
 	}
+	info.ObserveUpstreamCost(string(responseBody))
 
 	// On a channel whose interrupted_answer is "error", an answer the
 	// upstream stopped before any choice finished, without counting it, fails
