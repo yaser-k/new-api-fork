@@ -1171,6 +1171,79 @@ func TestComposeTieredTextQuotaKeepsToolCallSurcharges(t *testing.T) {
 	require.Equal(t, 14000, quota)
 }
 
+// A channel that takes its cost from the table needs the table charge at a
+// group ratio of 1. These are the cases a relayed request does not reach.
+func TestSettleUpstreamCostTableShareAtGroupRatioOne(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	// 10 $/1K calls: 5000 quota a call at a group ratio of 1.
+	operation_setting.SetToolPriceForTest(dto.BuildInToolImageGeneration, 10.0)
+	t.Cleanup(func() { operation_setting.DeleteToolPriceForTest(dto.BuildInToolImageGeneration) })
+
+	var settings dto.ChannelOtherSettings
+	require.NoError(t, common.UnmarshalJsonStr(`{"upstream_cost_billing":{"table_share":0.25,"markup":1.2}}`, &settings))
+	require.NotNil(t, settings.ChargesUpstreamCost())
+	usage := &dto.Usage{PromptTokens: 1000, CompletionTokens: 500, TotalTokens: 1500}
+	request := func(groupRatio, modelRatio float64) *relaycommon.RelayInfo {
+		return &relaycommon.RelayInfo{
+			OriginModelName: "o1",
+			UsingGroup:      "default",
+			StartTime:       time.Now(),
+			ChannelMeta:     &relaycommon.ChannelMeta{ChannelOtherSettings: settings},
+			PriceData: hosttypes.PriceData{
+				ModelRatio: modelRatio, CompletionRatio: 2,
+				GroupRatioInfo: hosttypes.GroupRatioInfo{GroupRatio: groupRatio},
+			},
+		}
+	}
+	unknown := map[string]any{"reason": relaycommon.UpstreamCostTableChargeUnknown}
+
+	t.Run("a table charge beyond one request's bound at a ratio of 1 stays, and notes no saturation", func(t *testing.T) {
+		// 2000 weighted tokens: 1,500,000,000 in the group, twice that at a
+		// group ratio of 1, which no request can be charged.
+		info := request(0.5, 1_500_000)
+		summary := calculateTextQuotaSummary(ctx, info, usage)
+		require.Equal(t, 1_500_000_000, summary.Quota)
+		require.Nil(t, info.QuotaClamp)
+
+		assert.Equal(t, unknown, settleUpstreamCost(ctx, info, &summary, usage, false, nil))
+		assert.Equal(t, 1_500_000_000, summary.Quota)
+		assert.False(t, summary.UpstreamCostBilling)
+		assert.Nil(t, info.QuotaClamp, "the charge itself was not saturated")
+	})
+
+	t.Run("the tool surcharge beside a billing expression enters at a ratio of 1", func(t *testing.T) {
+		info := request(2, 1)
+		info.ResponsesUsageInfo = &relaycommon.ResponsesUsageInfo{
+			BuiltInTools: map[string]*relaycommon.BuildInToolInfo{dto.BuildInToolImageGeneration: {CallCount: 1}},
+		}
+		info.TieredBillingSnapshot = &billingexpr.BillingSnapshot{BillingMode: "tiered_expr", GroupRatio: 2}
+		result := &billingexpr.TieredResult{ActualQuotaBeforeGroup: 1000, ActualQuotaAfterGroup: 2000}
+		summary := calculateTextQuotaSummary(ctx, info, usage)
+		summary.Quota = composeTieredTextQuota(info, summary, result.ActualQuotaAfterGroup, result)
+		// The expression's 1000 and the tool's 5000, both doubled.
+		require.Equal(t, 12_000, summary.Quota)
+
+		// At a ratio of 1 they are 6000: a quarter of it, plus a fifth.
+		assert.Equal(t, map[string]any{"cost_usd": "0.003", "markup": 1.2, "capped": false, "cost_from": "table", "table_share": 0.25},
+			settleUpstreamCost(ctx, info, &summary, usage, true, result))
+		assert.Equal(t, 1800, summary.Quota)
+		assert.True(t, summary.UpstreamCostBilling)
+	})
+
+	t.Run("an expression result that is no finite number leaves the table charge", func(t *testing.T) {
+		for _, before := range []float64{math.NaN(), math.Inf(1)} {
+			info := request(2, 1)
+			info.TieredBillingSnapshot = &billingexpr.BillingSnapshot{BillingMode: "tiered_expr", GroupRatio: 2}
+			summary := calculateTextQuotaSummary(ctx, info, usage)
+			summary.Quota = 2000
+
+			assert.Equal(t, unknown, settleUpstreamCost(ctx, info, &summary, usage, true, &billingexpr.TieredResult{ActualQuotaBeforeGroup: before}))
+			assert.Equal(t, 2000, summary.Quota)
+		}
+	})
+}
+
 func TestComposeTieredTextQuotaFallbackKeepsToolCallSurcharges(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	w := httptest.NewRecorder()
