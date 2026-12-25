@@ -396,6 +396,7 @@ func TestOpenaiHandlerToolCallTextTailStrip(t *testing.T) {
 		{name: "no tool call: unchanged", model: "model-a", content: `"Let me look.\n\n<|tool|function_calls"`},
 		{name: "literal not at the end: unchanged", model: "model-a", content: `"<|tool|function_calls and more"`, withTools: true},
 		{name: "model without an entry: unchanged", model: "model-b", content: `"Let me look.\n\n<|tool|function_calls"`, withTools: true},
+		{name: "a content that cannot be rewritten leaves the body as it came", model: "model-a", content: `"x","content":"Let me look.\n\n<|tool|function_calls"`, withTools: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
