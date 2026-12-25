@@ -358,6 +358,12 @@ func (s *Stream) Finish(c *gin.Context, info *relaycommon.RelayInfo, streamErr *
 	}
 	completeClaudeStreamUsage(c, info, s.ClaudeResponseInfo)
 
+	// An upstream that stopped without message_stop ends the client's stream
+	// with one error event in place of the closing frames below.
+	if helper.UpstreamStreamInterrupted(c, info) {
+		helper.SendStreamInterrupted(c, info)
+		return s.Usage, nil
+	}
 	switch info.RelayFormat {
 	case types.RelayFormatOpenAI:
 		if info.ShouldIncludeUsage {
