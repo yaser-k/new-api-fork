@@ -3359,7 +3359,50 @@ test('clearing the response fields to remove saves the settings without the list
   )
 })
 
-test('a channel without Claude-format answers does not offer response fields to remove', async () => {
+test('an OpenAI channel shows its saved response fields to remove, names the formats they cover and saves the edited list', async () => {
+  editingChannel = {
+    ...editingChannel,
+    type: 1,
+    settings: '{"response_drop_fields":["billing"]}',
+  }
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  const requestTab = screen.getByRole('tab', { name: /Request & Response/ })
+  expect(requestTab).toHaveAccessibleName(/Configured/)
+  await user.click(requestTab)
+  const paths = screen.getByRole('textbox', {
+    name: 'Response fields to remove',
+  })
+  expect(paths).toHaveValue('billing')
+  expect(paths).toHaveAccessibleDescription(
+    /Messages, Responses and Chat Completions/
+  )
+  expect(paths).toHaveAccessibleDescription(/response\.billing/)
+  fireEvent.change(paths, {
+    target: { value: 'billing\nresponse.billing' },
+  })
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalled())
+  const payload = put.mock.calls[0]?.[1] as { settings: string }
+  expect(JSON.parse(payload.settings).response_drop_fields).toEqual([
+    'billing',
+    'response.billing',
+  ])
+})
+
+test('a channel type without the field keeps its saved response fields to remove', async () => {
+  editingChannel = {
+    ...editingChannel,
+    type: 20,
+    settings: '{"response_drop_fields":["billing"]}',
+  }
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
   const user = userEvent.setup()
   render(<ConfigurationHarness currentRow={editingChannel} />)
   await screen.findByDisplayValue('Existing channel')
@@ -3367,6 +3410,10 @@ test('a channel without Claude-format answers does not offer response fields to 
   expect(
     screen.queryByRole('textbox', { name: 'Response fields to remove' })
   ).not.toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalled())
+  const payload = put.mock.calls[0]?.[1] as { settings: string }
+  expect(JSON.parse(payload.settings).response_drop_fields).toEqual(['billing'])
 })
 
 test('a channel shows its saved upstream cost billing and saves the edited setting', async () => {

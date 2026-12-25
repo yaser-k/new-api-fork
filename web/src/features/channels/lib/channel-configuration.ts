@@ -193,15 +193,15 @@ export function getChannelConfigurationState(
         (values.allow_service_tier ||
           values.allow_inference_geo ||
           values.upstream_end_user_id_field ||
-          values.upstream_cost_billing?.trim())) ||
+          values.upstream_cost_billing?.trim() ||
+          parseResponseDropFields(values.response_drop_fields).length > 0)) ||
       (openaiPassthrough &&
         (values.disable_store ||
           values.allow_safety_identifier ||
           values.allow_include_obfuscation)) ||
       (claudePassthrough &&
         (values.allow_speed ||
-          (values.type === 14 && values.claude_beta_query) ||
-          parseResponseDropFields(values.response_drop_fields).length > 0))
+          (values.type === 14 && values.claude_beta_query)))
     ),
     extraSettings: Boolean(
       values.proxy?.trim() ||
