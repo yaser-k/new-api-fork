@@ -163,7 +163,11 @@ export function ApiKeyGroupCombobox({
                 return (
                   <CommandItem
                     key={option.value}
-                    value={option.value}
+                    // The command list never marks an item whose value is
+                    // empty as selected, so the keyboard could not pick the
+                    // choice that stores the empty group. That item is known
+                    // by its label; what it stores stays empty.
+                    value={option.value || option.label}
                     data-auto-group-effect={isAutoOption ? 'option' : undefined}
                     onSelect={() => handleSelect(option.value)}
                     className={cn(

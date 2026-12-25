@@ -6780,6 +6780,7 @@
     "The gateway rejected this plugin": "La passerelle a rejeté ce plugin",
     "The guide must start with a level-1 heading": "Le guide doit commencer par un titre de niveau 1",
     "The installed plugin or the marketplace release changed after review.": "Le plugin installé ou la version du catalogue a changé depuis la vérification.",
+    "The key uses your account's group, and moves with it when that group changes.": "La clé utilise le groupe de votre compte et le suit quand ce groupe change.",
     "The keys and API addresses of the channels that use it": "Les clés et adresses d'API des canaux qui l'utilisent",
     "The language in the metadata does not match the file": "La langue des métadonnées ne correspond pas au fichier",
     "The legacy token stops working on {{date}}. Create a new token to replace it.": "L’ancien jeton cessera de fonctionner le {{date}}. Créez un nouveau jeton pour le remplacer.",

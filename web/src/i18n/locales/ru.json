@@ -6780,6 +6780,7 @@
     "The gateway rejected this plugin": "Шлюз отклонил этот плагин",
     "The guide must start with a level-1 heading": "Руководство должно начинаться с заголовка первого уровня",
     "The installed plugin or the marketplace release changed after review.": "После проверки изменился установленный плагин или версия в каталоге.",
+    "The key uses your account's group, and moves with it when that group changes.": "Ключ использует группу вашей учетной записи и меняет группу вместе с ней.",
     "The keys and API addresses of the channels that use it": "Ключи и адреса API каналов, которые его используют",
     "The language in the metadata does not match the file": "Язык в метаданных не совпадает с файлом",
     "The legacy token stops working on {{date}}. Create a new token to replace it.": "Устаревший токен перестанет работать {{date}}. Создайте новый токен ему на замену.",
