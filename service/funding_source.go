@@ -86,6 +86,11 @@ type SubscriptionFunding struct {
 	subscriptionId int
 	preConsumed    int64
 	settledDelta   int64
+	// endsWhenSpent: the subscription has no end date and ends at the settlement
+	// that leaves no unit on it. remainderReturned: the reservation was refused
+	// after it ended such a subscription and its remainder went to the balance.
+	endsWhenSpent     bool
+	remainderReturned bool
 	// 以下字段在 PreConsume 成功后填充，供 RelayInfo 同步使用
 	AmountTotal     int64
 	AmountUsedAfter int64
@@ -99,9 +104,11 @@ func (s *SubscriptionFunding) PreConsume(_ int) error {
 	// amount 参数被忽略，使用内部 s.amount（已在构造时根据 preConsumedQuota 计算）
 	res, err := model.PreConsumeUserSubscription(s.requestId, s.userId, s.modelName, 0, s.amount)
 	if err != nil {
+		s.remainderReturned = errors.Is(err, model.ErrSubscriptionRemainderReturned)
 		return err
 	}
 	s.subscriptionId = res.UserSubscriptionId
+	s.endsWhenSpent = res.NoEndDate
 	s.preConsumed = res.PreConsumed
 	s.AmountTotal = res.AmountTotal
 	s.AmountUsedAfter = res.AmountUsedAfter
@@ -114,7 +121,9 @@ func (s *SubscriptionFunding) PreConsume(_ int) error {
 }
 
 func (s *SubscriptionFunding) Settle(delta int) error {
-	if delta == 0 {
+	// An exact reservation still ends a subscription with no end date once its
+	// last unit is spent.
+	if delta == 0 && !s.endsWhenSpent {
 		s.settledDelta = 0
 		return nil
 	}

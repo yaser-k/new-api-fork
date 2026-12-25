@@ -24,11 +24,11 @@ import { parseQuotaFromDollars, quotaUnitsToDollars } from '@/lib/format'
 import type { SubscriptionPlan, PlanPayload } from '../types'
 
 export function getPlanFormSchema(t: TFunction) {
-  return z.object({
+  const fields = z.object({
     title: z.string().min(1, t('Please enter plan title')),
     subtitle: z.string().optional(),
     price_amount: z.coerce.number().min(0, t('Please enter amount')),
-    duration_unit: z.enum(['year', 'month', 'day', 'hour', 'custom']),
+    duration_unit: z.enum(['year', 'month', 'day', 'hour', 'custom', 'none']),
     duration_value: z.coerce.number().min(1),
     custom_seconds: z.coerce.number().min(0).optional(),
     quota_reset_period: z.enum([
@@ -50,6 +50,30 @@ export function getPlanFormSchema(t: TFunction) {
     stripe_price_id: z.string().optional(),
     creem_product_id: z.string().optional(),
     waffo_pancake_product_id: z.string().optional(),
+  })
+  // A plan with no time limit ends when its quota is used up, so it needs a
+  // quota and may not refill it. The server refuses the same two, in the same
+  // words.
+  return fields.superRefine((values, ctx) => {
+    if (values.duration_unit !== 'none') return
+    if (values.total_amount <= 0) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['total_amount'],
+        message: t(
+          'A plan with no time limit needs a total quota above 0: it ends when that quota is used up'
+        ),
+      })
+    }
+    if (values.quota_reset_period !== 'never') {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['quota_reset_period'],
+        message: t(
+          'A plan with no time limit cannot reset its quota: it ends when that quota is used up'
+        ),
+      })
+    }
   })
 }
 
