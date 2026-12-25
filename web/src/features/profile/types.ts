@@ -53,6 +53,8 @@ export interface UserProfile {
   phone_display?: string
   /** User group */
   group: string
+  /** The display names the operator gave the user's group, by language */
+  group_labels?: Record<string, string>
   /** Current quota balance */
   quota: number
   /** Total used quota */
