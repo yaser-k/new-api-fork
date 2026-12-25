@@ -55,6 +55,8 @@ export interface PaymentDisplayConfig {
   taxPercent: number
   /** Address of the page that explains purchases, linked from the purchase page; '' shows no link */
   helpLink?: string
+  /** Address the purchase page's notice line leads to; '' leaves it plain text */
+  noticeLink?: string
 }
 
 export interface SystemConfig {
@@ -79,6 +81,7 @@ export const DEFAULT_PAYMENT_DISPLAY_CONFIG: PaymentDisplayConfig = {
   topupPrice: 1,
   taxPercent: 0,
   helpLink: '',
+  noticeLink: '',
 }
 
 export const DEFAULT_CURRENCY_CONFIG: CurrencyConfig = {
