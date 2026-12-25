@@ -247,6 +247,27 @@ describe('overview setup guide', () => {
   })
 })
 
+describe('overview credit links', () => {
+  it('links the add-credits setup step to the credit page', async () => {
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 1, username: 'new-user', role: 1 })
+    await renderOverview()
+
+    expect(
+      await screen.findByRole('link', { name: /Add credits/ })
+    ).toHaveAttribute('href', '/credit')
+  })
+
+  it('links the balance card to the credit page', async () => {
+    await renderOverview()
+
+    expect(
+      await screen.findByRole('button', { name: 'Wallet' })
+    ).toHaveAttribute('href', '/credit')
+  })
+})
+
 describe('overview setup guide direction', () => {
   it('aligns the quick action text to the inline start, next to its icon', async () => {
     const user = userEvent.setup()
