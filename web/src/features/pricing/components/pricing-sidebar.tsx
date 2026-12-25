@@ -27,6 +27,7 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from '@/components/ui/collapsible'
+import { useIsAdmin } from '@/hooks/use-admin'
 import { getLobeIcon } from '@/lib/lobe-icon'
 import { cn } from '@/lib/utils'
 
@@ -39,7 +40,8 @@ import {
   getQuotaTypeLabels,
 } from '../constants'
 import { getModelQuotaType, parseTags } from '../lib/filters'
-import type { PricingModel, PricingVendor } from '../types'
+import { pricingGroupLabel } from '../lib/group-labels'
+import type { GroupLabels, PricingModel, PricingVendor } from '../types'
 
 type FilterOption = {
   value: string
@@ -70,6 +72,7 @@ export interface PricingSidebarProps {
   vendors: PricingVendor[]
   groups: string[]
   groupRatios?: Record<string, number>
+  groupLabels?: GroupLabels
   tags: string[]
   models: PricingModel[]
   hasActiveFilters: boolean
@@ -151,7 +154,8 @@ function FilterSection(props: FilterSectionProps) {
 export const PricingSidebar = memo(function PricingSidebar(
   props: PricingSidebarProps
 ) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const isAdmin = useIsAdmin()
   const counts = useMemo(() => {
     const vendors = new Map<string, number>()
     const tags = new Map<string, number>()
@@ -217,8 +221,12 @@ export const PricingSidebar = memo(function PricingSidebar(
     },
     ...props.groups.map((group) => ({
       value: group,
-      label: group,
-      suffix: formatGroupRatio(props.groupRatios?.[group]),
+      label:
+        pricingGroupLabel(group, props.groupLabels, i18n.language) ?? group,
+      // Group ratios are for administrators.
+      suffix: isAdmin
+        ? formatGroupRatio(props.groupRatios?.[group])
+        : undefined,
     })),
   ]
 
