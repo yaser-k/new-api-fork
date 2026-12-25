@@ -3038,6 +3038,7 @@
     "footer.new\u0061pi.projectAttributionSuffix": "すべての権利を留保します。プロジェクトコントリビューターにより設計・開発されています。",
     "For a stronger password": "より強いパスワードにするには",
     "For advanced custom channels this applies only to /v1/responses routes without protocol conversion.": "高度なカスタムチャネルでは、プロトコル変換を行わない /v1/responses ルートにのみ適用されます。",
+    "For an upstream that reports no cost, give table_share in place of readers: the cost is then that share of the table price at a group ratio of 1, such as 0.25 for a quarter. A setting holds readers or table_share, never both.": "コストを報告しない上流には、readers の代わりに table_share を指定します。コストは、グループ倍率 1 でのテーブル価格にその割合を掛けた額になります（例: 4 分の 1 なら 0.25）。設定には readers か table_share のどちらか一方だけを含めます。",
     "For channels added after May 10, 2025, no need to remove \".\" from model names during deployment": "2025 年 5 月 10 日以降に追加されたチャネルの場合、デプロイ時にモデル名から「.」を削除する必要はありません",
     "For GPT models that report cache writes, set separate prices for 30-minute and 12-hour writes.": "キャッシュ書き込み使用量を報告する GPT モデル向けに、30分と12時間の書き込み単価を個別に設定します。",
     "For private deployments, format: https://fastgpt.run/api/openapi": "プライベートデプロイメントの場合、形式: https://fastgpt.run/api/openapi",
