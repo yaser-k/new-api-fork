@@ -32,6 +32,7 @@ describe('payment display settings from /api/status', () => {
       planPriceByTopupPrice: false,
       topupPrice: 1,
       taxPercent: 0,
+      helpLink: '',
     })
   })
 
@@ -54,6 +55,7 @@ describe('payment display settings from /api/status', () => {
       planPriceByTopupPrice: true,
       topupPrice: 1250,
       taxPercent: 10,
+      helpLink: '',
     })
   })
 
@@ -70,8 +72,33 @@ describe('payment display settings from /api/status', () => {
       planPriceByTopupPrice: false,
       topupPrice: 1,
       taxPercent: 0,
+      helpLink: '',
     })
   })
+  test.each([
+    'https://docs.example.com/buying',
+    'http://docs.example.com/buying?lang=xx#units',
+    '/docs/buying',
+  ])('keeps the purchase help link %s', (link) => {
+    const config = mapStatusDataToConfig({ purchase_help_link: ` ${link} ` })
+
+    expect(config.payment?.helpLink).toBe(link)
+  })
+
+  test.each([
+    'javascript:alert(1)',
+    '//other.example.com/buying',
+    '/\\\\other.example.com',
+    'docs/buying',
+    'ftp://docs.example.com/buying',
+    7,
+    null,
+  ])('a purchase help link of %s is no link', (link) => {
+    const config = mapStatusDataToConfig({ purchase_help_link: link })
+
+    expect(config.payment?.helpLink).toBe('')
+  })
+
   test.each([-5, Number.POSITIVE_INFINITY])(
     'a tax percent of %s is no tax',
     (percent) => {
