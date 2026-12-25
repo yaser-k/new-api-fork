@@ -240,15 +240,59 @@ type SubscriptionOrder struct {
 	ProviderPayload string `json:"provider_payload" gorm:"type:text"`
 }
 
+// Insert stores the order. An order that still waits for its payment also gets
+// its row in the order history, so the buyer sees it there before it is paid.
 func (o *SubscriptionOrder) Insert() error {
 	if o.CreateTime == 0 {
 		o.CreateTime = common.GetTimestamp()
 	}
-	return DB.Create(o).Error
+	if o.Status != common.TopUpStatusPending {
+		return DB.Create(o).Error
+	}
+	return DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(o).Error; err != nil {
+			return err
+		}
+		return tx.Create(pendingSubscriptionTopUp(o)).Error
+	})
 }
 
+// pendingSubscriptionTopUp builds the order history row of an unpaid plan
+// order. The row names no payment provider and no top-up amount, so no top-up
+// callback can complete it: only the order itself moves it on.
+func pendingSubscriptionTopUp(order *SubscriptionOrder) *TopUp {
+	return &TopUp{
+		UserId:        order.UserId,
+		Amount:        0,
+		Money:         order.Money,
+		TradeNo:       order.TradeNo,
+		PaymentMethod: order.PaymentMethod,
+		CreateTime:    order.CreateTime,
+		Status:        common.TopUpStatusPending,
+	}
+}
+
+// Update saves the order. When the order has ended without a payment, its row
+// in the order history ends with it.
 func (o *SubscriptionOrder) Update() error {
-	return DB.Save(o).Error
+	if o.Status == common.TopUpStatusPending || o.Status == common.TopUpStatusSuccess {
+		return DB.Save(o).Error
+	}
+	return DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Save(o).Error; err != nil {
+			return err
+		}
+		return endSubscriptionTopUpTx(tx, o)
+	})
+}
+
+// endSubscriptionTopUpTx gives the still unpaid order history row of an order
+// the state the order ended in. An order placed before the row was written at
+// creation has none, and nothing changes for it.
+func endSubscriptionTopUpTx(tx *gorm.DB, order *SubscriptionOrder) error {
+	return tx.Model(&TopUp{}).
+		Where("trade_no = ? AND status = ?", order.TradeNo, common.TopUpStatusPending).
+		Update("status", order.Status).Error
 }
 
 func GetSubscriptionOrderByTradeNo(tradeNo string) *SubscriptionOrder {
@@ -580,8 +624,35 @@ func refreshSubscriptionUserGroupCache(userId int, operation string) {
 // expectedPaymentProvider guards against cross-gateway callback attacks (empty skips the check).
 // actualPaymentMethod updates the order's PaymentMethod to reflect the real payment type used (empty skips update).
 func CompleteSubscriptionOrder(tradeNo string, providerPayload string, expectedPaymentProvider string, actualPaymentMethod string) error {
+	completed, err := completeSubscriptionOrder(tradeNo, providerPayload, expectedPaymentProvider, actualPaymentMethod)
+	if err != nil {
+		return err
+	}
+	if completed != nil {
+		RecordLog(completed.UserId, LogTypeTopup, common.NewMessage("Subscription purchased, plan: {{plan}}, payment amount: {{amount}}, payment method: {{method}}", map[string]any{
+			"plan":   completed.PlanTitle,
+			"amount": fmt.Sprintf("%.2f", completed.Money),
+			"method": completed.PaymentMethod,
+		}))
+	}
+	return nil
+}
+
+// completedSubscriptionOrder is what a log line about a plan order that was
+// just completed says.
+type completedSubscriptionOrder struct {
+	UserId        int
+	PlanTitle     string
+	Money         float64
+	PaymentMethod string
+}
+
+// completeSubscriptionOrder completes a pending plan order and grants its
+// plan. It returns the order's details when this call completed it, and nil
+// when the order was complete already. The caller writes the log line.
+func completeSubscriptionOrder(tradeNo string, providerPayload string, expectedPaymentProvider string, actualPaymentMethod string) (*completedSubscriptionOrder, error) {
 	if tradeNo == "" {
-		return errors.New("tradeNo is empty")
+		return nil, errors.New("tradeNo is empty")
 	}
 	refCol := "`trade_no`"
 	if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
@@ -647,19 +718,20 @@ func CompleteSubscriptionOrder(tradeNo string, providerPayload string, expectedP
 		return nil
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if upgradeGroup != "" && logUserId > 0 {
 		refreshSubscriptionUserGroupCache(logUserId, common.LogText("subscription payment completion"))
 	}
-	if logUserId > 0 {
-		RecordLog(logUserId, LogTypeTopup, common.NewMessage("Subscription purchased, plan: {{plan}}, payment amount: {{amount}}, payment method: {{method}}", map[string]any{
-			"plan":   logPlanTitle,
-			"amount": fmt.Sprintf("%.2f", logMoney),
-			"method": logPaymentMethod,
-		}))
+	if logUserId <= 0 {
+		return nil, nil
 	}
-	return nil
+	return &completedSubscriptionOrder{
+		UserId:        logUserId,
+		PlanTitle:     logPlanTitle,
+		Money:         logMoney,
+		PaymentMethod: logPaymentMethod,
+	}, nil
 }
 
 func upsertSubscriptionTopUpTx(tx *gorm.DB, order *SubscriptionOrder) error {
@@ -719,7 +791,10 @@ func ExpireSubscriptionOrder(tradeNo string, expectedPaymentProvider string) err
 		}
 		order.Status = common.TopUpStatusExpired
 		order.CompleteTime = common.GetTimestamp()
-		return tx.Save(&order).Error
+		if err := tx.Save(&order).Error; err != nil {
+			return err
+		}
+		return endSubscriptionTopUpTx(tx, &order)
 	})
 }
 
