@@ -129,6 +129,29 @@ func TestSmokeTestExprRejectsTaskUsageWithoutSchema(t *testing.T) {
 	require.NoError(t, SmokeTestExpr(`tier("base", p * 2 + c * 8)`))
 }
 
+func TestValidateImagePriceMembers(t *testing.T) {
+	for _, tc := range []struct {
+		name, value, wantError string
+	}{
+		{name: "a member per part", value: `{"image-model":{"FAST":"speed=fast","VECTOR_ILLUSTRATION":"style=vector_illustration"}}`},
+		{name: "empty", value: `{}`},
+		{name: "not an object of models", value: `["FAST"]`, wantError: "must be an object of models"},
+		{name: "a lower case part", value: `{"image-model":{"fast":"speed=fast"}}`, wantError: `key part "fast" must be upper case`},
+		{name: "no value", value: `{"image-model":{"FAST":"speed"}}`, wantError: "must name <member>=<value>"},
+		{name: "no member", value: `{"image-model":{"FAST":"=fast"}}`, wantError: "must name <member>=<value>"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidateImagePriceMembers(tc.value)
+			if tc.wantError == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.wantError)
+		})
+	}
+}
+
 func TestSmokeTestExprExercisesInputVideoSeconds(t *testing.T) {
 	require.NoError(t, SmokeTestExpr(`tier("base", c * 7.5 + vid_sec * 490)`))
 
