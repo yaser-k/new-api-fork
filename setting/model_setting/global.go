@@ -42,6 +42,12 @@ type GlobalSettings struct {
 	// family whitelist but whose names already end in an effort word.
 	EffortTailModelIDs               []string                         `json:"effort_tail_model_ids"`
 	ChatCompletionsToResponsesPolicy ChatCompletionsToResponsesPolicy `json:"chat_completions_to_responses_policy"`
+	// PassThroughResponseHeaders names the headers of an upstream's response
+	// that reach the client beside the ones the gateway always copies: names
+	// separated by commas or line breaks. An entry ending in "*" matches
+	// every name that begins with the text before it, so "*" alone passes
+	// every header.
+	PassThroughResponseHeaders string `json:"pass_through_response_headers"`
 }
 
 // 默认配置
@@ -74,6 +80,29 @@ func init() {
 
 func GetGlobalSettings() *GlobalSettings {
 	return &globalSettings
+}
+
+// ShouldPassThroughResponseHeader reports whether an entry of
+// PassThroughResponseHeaders matches the header name. Entries are trimmed and
+// compared without regard to case; an empty entry matches nothing.
+func ShouldPassThroughResponseHeader(name string) bool {
+	entries := strings.FieldsFuncSeq(globalSettings.PassThroughResponseHeaders, func(r rune) bool { return r == ',' || r == '\n' })
+	for entry := range entries {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		if prefix, anyEnding := strings.CutSuffix(entry, "*"); anyEnding {
+			if len(name) >= len(prefix) && strings.EqualFold(name[:len(prefix)], prefix) {
+				return true
+			}
+			continue
+		}
+		if strings.EqualFold(name, entry) {
+			return true
+		}
+	}
+	return false
 }
 
 const thinkingBlacklistRegexPrefix = "re:"

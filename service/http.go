@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/setting/model_setting"
 
 	"github.com/gin-gonic/gin"
 )
@@ -23,10 +25,29 @@ func CloseResponseBodyGracefully(httpResponse *http.Response) {
 	}
 }
 
+// copiedUpstreamHeaders are the headers of an upstream's response that reach
+// the client: what describes the body, and the two headers a Codex client
+// reads from the upstream's stream.
+var copiedUpstreamHeaders = []string{
+	"Content-Type",
+	"Content-Encoding",
+	"Content-Language",
+	"Content-Disposition",
+	"X-Reasoning-Included",
+	"X-Codex-Turn-State",
+}
+
 // ShouldCopyUpstreamHeader checks whether a given upstream response header
-// should be copied to the client response. It returns false for Content-Length
-// (managed separately) and X-Oneapi-Request-Id (to preserve the local instance
-// ID). When the upstream header is X-Oneapi-Request-Id, the value is captured
+// should be copied to the client response. A header is copied when its name
+// is in copiedUpstreamHeaders or matches an entry of the
+// global.pass_through_response_headers option; names are compared without
+// regard to case. Everything else an upstream, its proxy or its CDN puts on a
+// response stays with the gateway: the account behind the response, its
+// rate-limit state, request ids, banners, cookies and browser policy.
+//
+// Whatever the option says, it returns false for Content-Length (managed
+// separately) and X-Oneapi-Request-Id (to preserve the local instance ID).
+// When the upstream header is X-Oneapi-Request-Id, the value is captured
 // into the Gin context for later logging.
 func ShouldCopyUpstreamHeader(c *gin.Context, k string, v []string) bool {
 	if strings.EqualFold(k, "Content-Length") {
@@ -38,7 +59,10 @@ func ShouldCopyUpstreamHeader(c *gin.Context, k string, v []string) bool {
 		}
 		return false
 	}
-	return true
+	if slices.ContainsFunc(copiedUpstreamHeaders, func(name string) bool { return strings.EqualFold(k, name) }) {
+		return true
+	}
+	return model_setting.ShouldPassThroughResponseHeader(k)
 }
 
 func IOCopyBytesGracefully(c *gin.Context, src *http.Response, data []byte) {

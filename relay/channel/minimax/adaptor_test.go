@@ -13,6 +13,8 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 
 	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestGetRequestURLForImageGeneration(t *testing.T) {
@@ -118,6 +120,36 @@ func TestDoResponseForImageGeneration(t *testing.T) {
 	if strings.Contains(body, `"image_urls"`) {
 		t.Fatalf("response body = %s, should not expose raw MiniMax image_urls payload", body)
 	}
+}
+
+// The adaptor's own copy of an upstream's headers follows the shared rule:
+// what an upstream's API, its proxy and its CDN put on an answer stays with
+// the gateway, down to a header nobody could have put on a list.
+func TestChatCompletionResponseCarriesNoUpstreamHeader(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	withheld := []string{
+		"Anthropic-Organization-Id", "Anthropic-Ratelimit-Requests-Remaining", "Anthropic-Ratelimit-Tokens-Reset", "Request-Id", "X-Request-Id",
+		"Openai-Organization", "Openai-Processing-Ms", "Openai-Version", "X-Ratelimit-Remaining-Tokens", "X-Ratelimit-Limit-Requests", "Retry-After",
+		"Cf-Ray", "Cf-Cache-Status", "Via", "Server", "X-Powered-By", "X-New-Api-Version", "Set-Cookie", "Access-Control-Allow-Origin",
+		"Strict-Transport-Security", "Alt-Svc", "Date", "Cache-Control", "X-Never-Listed-By-Anyone",
+	}
+	resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Language": {"en"}}, Body: ioNopCloser(`{"id":"chat-1"}`)}
+	for _, name := range withheld {
+		resp.Header.Set(name, "upstream "+name)
+	}
+
+	_, apiErr := handleChatCompletionResponse(c, resp, &relaycommon.RelayInfo{})
+
+	require.Nil(t, apiErr)
+	for _, name := range withheld {
+		assert.Empty(t, recorder.Header().Values(name), name)
+	}
+	assert.Equal(t, []string{"en"}, recorder.Header().Values("Content-Language"), "what describes the body goes with it")
+	assert.Equal(t, "application/json", recorder.Header().Get("Content-Type"))
+	assert.Equal(t, `{"id":"chat-1"}`, recorder.Body.String())
 }
 
 type nopReadCloser struct {
