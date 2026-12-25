@@ -626,3 +626,56 @@ usageProfiles: [
 	assert.Equal(t, legacy.Meta.UsageSchema, schema)
 	assert.Nil(t, examples)
 }
+
+func TestRegistryAddedModelsAreServedAsDeclaredOnes(t *testing.T) {
+	registry := NewRegistry()
+	_, err := registry.RegisterFactory(routingTestPluginSource("added", 0, `["added-declared"]`,
+		`protocols: [{name: "openai_responses", supports: ["stream", "sync", "background"]}],`,
+		routingProtocolExport("openai_responses")), Options{})
+	require.NoError(t, err)
+	_, err = registry.RegisterFactory(routingTestPluginSource("other", 0, `["Other-Model"]`, "", ""), Options{})
+	require.NoError(t, err)
+	before := registry.Generation().Number
+
+	registry.SetAddedModels(map[string][]string{
+		"added":   {" added-extra ", "other-model", "added-extra", "", "added-declared"},
+		"missing": {"ghost"},
+	})
+	generation := registry.Generation()
+	require.Greater(t, generation.Number, before)
+	plugin, ok := generation.Get("added")
+	require.True(t, ok)
+	// A model another plugin declares in any letter case, and one the plugin
+	// declares itself, give way to the declaration.
+	assert.Equal(t, []string{"added-declared", "added-extra"}, generation.Models(plugin))
+	assert.Equal(t, []string{"added-extra"}, generation.AddedModels("added"))
+	assert.Equal(t, []string{"added-declared"}, plugin.Meta.Models, "the plugin's own declaration is unchanged")
+	owner, ok := generation.GetByModel("added-extra")
+	require.True(t, ok)
+	assert.Equal(t, "added", owner.Meta.Key)
+	canonical, ok := generation.CanonicalModel("ADDED-EXTRA")
+	require.True(t, ok)
+	assert.Equal(t, "added-extra", canonical)
+	_, ok = generation.LookupEndpoint("POST", "/v1/responses", "added-extra")
+	assert.True(t, ok, "an added model is bound to the plugin's host protocols")
+	owner, ok = generation.GetByModel("Other-Model")
+	require.True(t, ok)
+	assert.Equal(t, "other", owner.Meta.Key)
+	_, ok = generation.LookupEndpoint("POST", "/v1/responses", "other-model")
+	assert.False(t, ok)
+	_, ok = generation.GetByModel("ghost")
+	assert.False(t, ok, "models of a plugin that is not loaded serve nothing")
+
+	registry.SetAddedModels(map[string][]string{"added": {"added-extra", "other-model", "added-declared"}, "missing": {"ghost"}})
+	assert.Equal(t, generation.Number, registry.Generation().Number, "the same models publish no new generation")
+
+	registry.SetAddedModels(nil)
+	generation = registry.Generation()
+	plugin, ok = generation.Get("added")
+	require.True(t, ok)
+	assert.Equal(t, []string{"added-declared"}, generation.Models(plugin))
+	_, ok = generation.GetByModel("added-extra")
+	assert.False(t, ok)
+	_, ok = generation.LookupEndpoint("POST", "/v1/responses", "added-extra")
+	assert.False(t, ok)
+}
