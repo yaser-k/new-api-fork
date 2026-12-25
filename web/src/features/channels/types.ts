@@ -134,17 +134,21 @@ export type UpstreamEndUserIdField =
   | 'metadata.user_id'
 
 /**
- * Charges a request the cost its upstream reports in the answer, times the
- * markup of its group, in place of the table charge. A group takes its entry
- * in markup_by_group, else markup; one with neither pays the table charge.
+ * Charges a request what it cost at the upstream, times the markup of its
+ * group, in place of the table charge. The cost is the one the upstream
+ * reports in the answer, found by readers, or table_share of the table charge
+ * at a group ratio of 1: a setting holds one of the two, never both. A group
+ * takes its entry in markup_by_group, else markup; one with neither pays the
+ * table charge.
  */
 export interface UpstreamCostBilling {
   markup?: number
   markup_by_group?: Record<string, number>
-  readers: Array<{
+  readers?: Array<{
     path: string
     require?: Record<string, string | number | boolean>
   }>
+  table_share?: number
   cap?: boolean
 }
 

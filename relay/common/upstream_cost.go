@@ -11,13 +11,17 @@ import (
 
 // Why a request was charged the table charge on a channel with
 // upstream_cost_billing, as the administrator's log row says it: its group has
-// no markup, or its answer gave no usable cost.
+// no markup, its answer gave no usable cost, or, where the cost is a share of
+// the table charge, the table charges the request nothing or its charge at a
+// group ratio of 1 cannot be told.
 const (
-	UpstreamCostGroupNotNamed     = "group_not_named"
-	UpstreamCostNoReaderMatched   = "no_reader_matched"
-	UpstreamCostRequirementFailed = "requirement_failed"
-	UpstreamCostValueUnparsable   = "value_unparsable"
-	UpstreamCostValueNotPositive  = "value_not_positive"
+	UpstreamCostGroupNotNamed      = "group_not_named"
+	UpstreamCostNoReaderMatched    = "no_reader_matched"
+	UpstreamCostRequirementFailed  = "requirement_failed"
+	UpstreamCostValueUnparsable    = "value_unparsable"
+	UpstreamCostValueNotPositive   = "value_not_positive"
+	UpstreamCostTableChargeZero    = "table_charge_zero"
+	UpstreamCostTableChargeUnknown = "table_charge_unknown"
 )
 
 // UpstreamCostReading is what one of the channel's upstream_cost_billing

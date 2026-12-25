@@ -3046,6 +3046,7 @@
     "footer.new\u0061pi.projectAttributionSuffix": "版權所有，由項目貢獻者設計與開發。",
     "For a stronger password": "讓密碼更強",
     "For advanced custom channels this applies only to /v1/responses routes without protocol conversion.": "進階自訂渠道僅對 /v1/responses 且不做協定轉換的路由生效。",
+    "For an upstream that reports no cost, give table_share in place of readers: the cost is then that share of the table price at a group ratio of 1, such as 0.25 for a quarter. A setting holds readers or table_share, never both.": "對於不回報成本的上游，以 table_share 取代 readers：成本即為分組倍率為 1 時價格表價格的該比例，例如 0.25 表示四分之一。一項設定只能包含 readers 或 table_share，不能同時包含兩者。",
     "For channels added after May 10, 2025, no need to remove \".\" from model names during deployment": "對於 2025 年 5 月 10 日之後新增的渠道，在部署時無需從模型名稱中移除 \".\"",
     "For GPT models that report cache writes, set separate prices for 30-minute and 12-hour writes.": "適用於上游回報快取寫入用量的 GPT 模型。按 30 分鐘和 12 小時分別設定寫入單價。",
     "For private deployments, format: https://fastgpt.run/api/openapi": "對於私有部署，格式為：https://fastgpt.run/api/openapi",
