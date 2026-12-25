@@ -32,8 +32,9 @@ import (
 
 // The upstream of these tests reports each request's cost in three shapes: a
 // "billing" member on a buffered answer, the same member on a Messages
-// stream's message_delta, and one receipt line that is no chat chunk before
-// a Chat Completions stream's [DONE].
+// stream's message_delta or in the response of a Responses stream's last
+// event, and one receipt line that is no chat chunk before a Chat Completions
+// stream's [DONE].
 const (
 	upstreamCostStartingQuota = 10_000_000
 	upstreamCostReservation   = 50_000
@@ -56,6 +57,7 @@ type upstreamCostUpstream int
 const (
 	chatUpstream upstreamCostUpstream = iota
 	messagesUpstream
+	responsesUpstream
 )
 
 // upstreamCostBillingMember is shape 1 and 2's member; cost is raw JSON.
@@ -80,6 +82,19 @@ func upstreamCostAnswer(upstream upstreamCostUpstream, stream bool, extra string
 		member = "," + extra
 	}
 	switch {
+	case upstream == responsesUpstream:
+		response := `{"id":"resp_1","object":"response","created_at":1710000000,"status":"completed","model":"m",` +
+			`"output":[{"id":"msg_1","type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","annotations":[],"text":"hello there"}]}],` +
+			`"usage":{"input_tokens":1000,"output_tokens":500,"total_tokens":1500}` + member + `}`
+		if !stream {
+			return response
+		}
+		return strings.Join([]string{
+			`data: {"type":"response.created","response":{"id":"resp_1","object":"response","created_at":1710000000,"status":"in_progress","model":"m","output":[]}}`,
+			`data: {"type":"response.output_text.delta","item_id":"msg_1","output_index":0,"content_index":0,"delta":"hello there"}`,
+			`data: {"type":"response.completed","response":` + response + `}`,
+			`data: [DONE]`,
+		}, "\n\n") + "\n\n"
 	case upstream == chatUpstream && !stream:
 		return `{"id":"c1","object":"chat.completion","created":1710000000,"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"hello there"},"finish_reason":"stop"}],` +
 			`"usage":{"prompt_tokens":1000,"completion_tokens":500,"total_tokens":1500}` + member + `}`
@@ -204,9 +219,12 @@ func relayUpstreamCostRequest(t *testing.T, db *gorm.DB, request upstreamCostReq
 		require.NoError(t, db.Create(&subscription).Error)
 	}
 
-	path := "/v1/chat/completions"
-	if request.client == types.RelayFormatClaude {
+	path, mode := "/v1/chat/completions", relayconstant.RelayModeChatCompletions
+	switch request.client {
+	case types.RelayFormatClaude:
 		path = "/v1/messages"
+	case types.RelayFormatOpenAIResponses:
+		path, mode = "/v1/responses", relayconstant.RelayModeResponses
 	}
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
@@ -229,7 +247,7 @@ func relayUpstreamCostRequest(t *testing.T, db *gorm.DB, request upstreamCostReq
 		OriginModelName: "m", UsingGroup: group, UserGroup: "default",
 		UserSetting:     dto.UserSetting{BillingPreference: preference},
 		ForcePreConsume: true, StartTime: time.Now(), IsStream: request.stream, DisablePing: true,
-		RelayFormat: request.client, RelayMode: relayconstant.RelayModeChatCompletions,
+		RelayFormat: request.client, RelayMode: mode,
 		ClaudeConvertInfo: &relaycommon.ClaudeConvertInfo{LastMessagesType: relaycommon.LastMessageTypeNone},
 		PriceData: hosttypes.PriceData{ModelRatio: 1, CompletionRatio: 1, CacheRatio: 0.1,
 			GroupRatioInfo: hosttypes.GroupRatioInfo{GroupRatio: request.groupRatio, GroupSpecialRatio: -1}},
@@ -258,6 +276,10 @@ func relayUpstreamCostRequest(t *testing.T, db *gorm.DB, request upstreamCostReq
 			resp.Header.Set("Content-Type", "text/event-stream")
 		}
 		switch {
+		case request.upstream == responsesUpstream && request.stream:
+			return openai.OaiResponsesStreamHandler(c, info, resp)
+		case request.upstream == responsesUpstream:
+			return openai.OaiResponsesHandler(c, info, resp)
 		case request.upstream == chatUpstream && request.stream:
 			return openai.OaiStreamHandler(c, info, resp)
 		case request.upstream == chatUpstream:
@@ -905,5 +927,215 @@ func TestUpstreamCostBillingMarkupByGroup(t *testing.T) {
 		require.NoError(t, common.UnmarshalJsonStr(logs[0].Other, &seen))
 		assert.Equal(t, "tiered_expr", seen["billing_mode"])
 		assert.Equal(t, float64(1), seen["group_ratio"])
+	})
+}
+
+// A Responses-format answer forwarded as it came states its cost in a member
+// of the buffered body or of a stream event. The readers are run on the
+// upstream's bytes, so a channel may read a member and keep it from the
+// client, and the charge is what the other two formats settle.
+func TestUpstreamCostBillingOnResponsesAnswers(t *testing.T) {
+	db := upstreamCostDB(t)
+	oldRatios := ratio_setting.GroupRatio2JSONString()
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"basic":2,"plus":3}`))
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(oldRatios)) })
+
+	const (
+		// 0.000157 USD is 78.5 quota: 117.75 at 1.5 and 109.9 at 1.4.
+		basicCharged = 118
+		plusCharged  = 110
+		// The table charge carries each group's ratio.
+		basicTable = 2 * upstreamCostTableQuota
+		plusTable  = 3 * upstreamCostTableQuota
+
+		// One reader for the buffered body and one for a stream's last event.
+		readers = `"readers":[` +
+			`{"path":"billing.billed_cost_usd","require":{"object":"response","billing.status":"settled","billing.currency":"USD"}},` +
+			`{"path":"response.billing.billed_cost_usd","require":{"type":"response.completed","response.billing.status":"settled","response.billing.currency":"USD"}}]`
+		byGroup       = `{"upstream_cost_billing":{"markup_by_group":{"basic":1.5,"plus":1.4},` + readers + `}}`
+		byGroupCapped = `{"upstream_cost_billing":{"cap":true,"markup_by_group":{"basic":1.5,"plus":1.4},` + readers + `}}`
+		readAndRemove = `{"response_drop_fields":["billing","response.billing"],"upstream_cost_billing":{"cap":true,"markup_by_group":{"basic":1.5,"plus":1.4},` + readers + `}}`
+	)
+	costRecord := func(cost string, markup float64, capped bool) map[string]any {
+		return map[string]any{"cost_usd": cost, "markup": markup, "capped": capped}
+	}
+	relay := func(t *testing.T, stream bool, settings, group, answer string) upstreamCostOutcome {
+		t.Helper()
+		return relayUpstreamCostRequest(t, db, upstreamCostRequest{
+			upstream: responsesUpstream, client: types.RelayFormatOpenAIResponses, stream: stream,
+			settings: settings, group: group, answer: answer,
+		})
+	}
+	shapes := []struct {
+		name   string
+		stream bool
+	}{{name: "buffered"}, {name: "streamed", stream: true}}
+
+	t.Run("without a usable cost the table charge stays", func(t *testing.T) {
+		for _, shape := range shapes {
+			off := relay(t, shape.stream, `{}`, "basic", upstreamCostUsable(responsesUpstream, shape.stream))
+			assert.Equal(t, basicTable, off.log.Quota, shape.name)
+			assert.Nil(t, off.record, shape.name)
+			assert.Contains(t, off.client, `"billed_cost_usd":"0.000157"`, "with the setting off the answer is sent as it came")
+
+			noMember := relay(t, shape.stream, byGroup, "basic", upstreamCostAnswer(responsesUpstream, shape.stream, ""))
+			assert.Equal(t, basicTable, noMember.log.Quota, shape.name)
+			assert.Equal(t, basicTable, noMember.spent, shape.name)
+			assert.Equal(t, map[string]any{"reason": "no_reader_matched"}, noMember.record, shape.name)
+
+			pending := relay(t, shape.stream, byGroup, "basic", upstreamCostAnswer(responsesUpstream, shape.stream, upstreamCostBillingMember("pending", "USD", upstreamCostReported)))
+			assert.Equal(t, basicTable, pending.log.Quota, shape.name)
+			assert.Equal(t, map[string]any{"reason": "requirement_failed"}, pending.record, shape.name)
+
+			unnamed := relay(t, shape.stream, byGroup, "default", upstreamCostUsable(responsesUpstream, shape.stream))
+			assert.Equal(t, upstreamCostTableQuota, unnamed.log.Quota, shape.name)
+			assert.Equal(t, map[string]any{"reason": "group_not_named"}, unnamed.record, shape.name)
+		}
+	})
+
+	t.Run("two groups are charged the cost at their own markup", func(t *testing.T) {
+		for _, shape := range shapes {
+			basic := relay(t, shape.stream, byGroup, "basic", upstreamCostUsable(responsesUpstream, shape.stream))
+			assert.Equal(t, "basic", basic.log.Group, shape.name)
+			assert.Equal(t, basicCharged, basic.log.Quota, shape.name)
+			assert.Equal(t, basicCharged, basic.spent, shape.name)
+			assert.Equal(t, basicCharged, basic.keySpent, shape.name)
+			assert.Equal(t, costRecord("0.000157", 1.5, false), basic.record, shape.name)
+			assert.Equal(t, 1000, basic.log.PromptTokens, shape.name)
+			assert.Equal(t, 500, basic.log.CompletionTokens, shape.name)
+
+			plus := relay(t, shape.stream, byGroup, "plus", upstreamCostUsable(responsesUpstream, shape.stream))
+			assert.Equal(t, "plus", plus.log.Group, shape.name)
+			assert.Equal(t, plusCharged, plus.log.Quota, shape.name)
+			assert.Equal(t, plusCharged, plus.spent, shape.name)
+			assert.Equal(t, costRecord("0.000157", 1.4, false), plus.record, shape.name)
+
+			// The event or body a reader matched is one of the format: it
+			// is sent like any other, as it came.
+			assert.Contains(t, basic.client, `"billed_cost_usd":"0.000157"`, shape.name)
+			if shape.stream {
+				events, data := sseEvents(basic.client)
+				assert.Equal(t, []string{"response.created", "response.output_text.delta", "response.completed"}, events)
+				assert.Len(t, data, 3)
+			} else {
+				assert.Equal(t, upstreamCostUsable(responsesUpstream, false), basic.client)
+			}
+		}
+	})
+
+	t.Run("the cap leaves the table charge when the marked-up cost is above it", func(t *testing.T) {
+		for _, shape := range shapes {
+			below := relay(t, shape.stream, byGroupCapped, "basic", upstreamCostUsable(responsesUpstream, shape.stream))
+			assert.Equal(t, basicCharged, below.log.Quota, shape.name)
+			assert.Equal(t, costRecord("0.000157", 1.5, false), below.record, shape.name)
+
+			// 0.01 USD at 1.5 is 7500, above the group's table charge of 3000.
+			costly := upstreamCostAnswer(responsesUpstream, shape.stream, upstreamCostBillingMember("settled", "USD", `"0.01"`))
+			above := relay(t, shape.stream, byGroupCapped, "basic", costly)
+			assert.Equal(t, basicTable, above.log.Quota, shape.name)
+			assert.Equal(t, basicTable, above.spent, shape.name)
+			assert.Equal(t, costRecord("0.01", 1.5, true), above.record, shape.name)
+
+			uncapped := relay(t, shape.stream, byGroup, "basic", costly)
+			assert.Equal(t, 7500, uncapped.log.Quota, shape.name)
+			assert.Equal(t, costRecord("0.01", 1.5, false), uncapped.record, shape.name)
+		}
+	})
+
+	t.Run("a reader that requires the event's type matches that event alone", func(t *testing.T) {
+		// The first event's response states another cost in the same member.
+		answer := strings.Replace(upstreamCostUsable(responsesUpstream, true), `"status":"in_progress","model":"m"`,
+			`"status":"in_progress","model":"m",`+upstreamCostBillingMember("settled", "USD", `"0.5"`), 1)
+		require.Contains(t, answer, `"billed_cost_usd":"0.5"`)
+
+		last := relay(t, true, byGroup, "basic", answer)
+		assert.Equal(t, basicCharged, last.log.Quota)
+		assert.Equal(t, costRecord("0.000157", 1.5, false), last.record)
+
+		// 0.5 USD at 1.5 is 375000: the later event's cost is not read.
+		first := relay(t, true, strings.Replace(byGroup, `"type":"response.completed"`, `"type":"response.created"`, 1), "basic", answer)
+		assert.Equal(t, 375000, first.log.Quota)
+		assert.Equal(t, costRecord("0.5", 1.5, false), first.record)
+	})
+
+	t.Run("a stream that is cut or fails before the last event is charged the table charge", func(t *testing.T) {
+		lines := strings.Split(upstreamCostUsable(responsesUpstream, true), "\n\n")
+		for name, answer := range map[string]string{
+			"cut":    strings.Join(lines[:2], "\n\n") + "\n\n",
+			"failed": strings.Join(lines[:2], "\n\n") + "\n\n" + `data: {"type":"response.failed","response":{"id":"resp_1","object":"response","status":"failed","model":"m","error":{"code":"server_error","message":"failed"},"usage":{"input_tokens":1000,"output_tokens":200,"total_tokens":1200}}}` + "\n\n",
+		} {
+			require.NotContains(t, answer, "billed_cost_usd", name)
+			off := relay(t, true, `{}`, "basic", answer)
+			require.Positive(t, off.log.Quota, name)
+			on := relay(t, true, byGroup, "basic", answer)
+			assert.Equal(t, off.log.Quota, on.log.Quota, name)
+			assert.Equal(t, off.log.Quota, on.spent, name)
+			assert.Equal(t, map[string]any{"reason": "no_reader_matched"}, on.record, name)
+			assert.Equal(t, off.client, on.client, name)
+		}
+	})
+
+	t.Run("a channel that reads a member and removes it charges by the cost and sends none of it", func(t *testing.T) {
+		for _, shape := range shapes {
+			for group, charged := range map[string]int{"basic": basicCharged, "plus": plusCharged} {
+				outcome := relay(t, shape.stream, readAndRemove, group, upstreamCostUsable(responsesUpstream, shape.stream))
+				assert.Equal(t, charged, outcome.log.Quota, shape.name)
+				assert.Equal(t, charged, outcome.spent, shape.name)
+				assert.Equal(t, "0.000157", outcome.record["cost_usd"], shape.name)
+				assert.Equal(t, false, outcome.record["capped"], shape.name)
+				for _, removed := range []string{"billing", "billed_cost_usd", "0.000157", "effective_discount_percent"} {
+					assert.NotContains(t, outcome.client, removed, shape.name)
+				}
+				// Nothing else is taken from the answer.
+				if !shape.stream {
+					assert.Equal(t, upstreamCostAnswer(responsesUpstream, false, ""), outcome.client)
+					continue
+				}
+				_, want := sseEvents(upstreamCostAnswer(responsesUpstream, true, ""))
+				events, got := sseEvents(outcome.client)
+				assert.Equal(t, want[:len(want)-1], got, "every event but the upstream's [DONE]")
+				assert.Equal(t, []string{"response.created", "response.output_text.delta", "response.completed"}, events)
+			}
+		}
+	})
+
+	t.Run("a subscription and a balance settle the same charge", func(t *testing.T) {
+		for _, shape := range shapes {
+			request := upstreamCostRequest{
+				upstream: responsesUpstream, client: types.RelayFormatOpenAIResponses, stream: shape.stream, settings: readAndRemove,
+				group: "basic", answer: upstreamCostUsable(responsesUpstream, shape.stream),
+			}
+			balance := relayUpstreamCostRequest(t, db, request)
+			request.subscription = true
+			plan := relayUpstreamCostRequest(t, db, request)
+			assert.Equal(t, basicCharged, balance.log.Quota, shape.name)
+			assert.Equal(t, basicCharged, balance.spent, shape.name)
+			assert.Equal(t, basicCharged, plan.log.Quota, shape.name)
+			assert.Equal(t, int64(basicCharged), plan.planUsed, shape.name)
+			assert.Zero(t, plan.spent, "a subscription-funded request leaves the balance alone")
+			assert.Equal(t, balance.keySpent, plan.keySpent, shape.name)
+			assert.Equal(t, "subscription", plan.other["billing_source"], shape.name)
+		}
+	})
+
+	t.Run("the log row for an administrator and for the caller", func(t *testing.T) {
+		for _, shape := range shapes {
+			outcome := relay(t, shape.stream, readAndRemove, "basic", upstreamCostUsable(responsesUpstream, shape.stream))
+			// The stored row is what an administrator is sent.
+			assert.Equal(t, costRecord("0.000157", 1.5, false), outcome.record, shape.name)
+
+			logs, _, err := model.GetUserLogs(outcome.userID, model.LogFilter{}, 0, 10)
+			require.NoError(t, err)
+			require.Len(t, logs, 1)
+			assert.Equal(t, basicCharged, logs[0].Quota, shape.name)
+			for _, withheld := range []string{"admin_info", "upstream_cost", "cost_usd", "0.000157", "markup", "capped"} {
+				assert.NotContains(t, logs[0].Other, withheld, shape.name)
+				assert.NotContains(t, outcome.client, withheld, shape.name)
+			}
+			var seen map[string]any
+			require.NoError(t, common.UnmarshalJsonStr(logs[0].Other, &seen))
+			assert.Equal(t, "tiered_expr", seen["billing_mode"], shape.name)
+			assert.Equal(t, float64(1), seen["group_ratio"], shape.name)
+		}
 	})
 }

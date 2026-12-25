@@ -35,12 +35,14 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
 	}
 
+	info.ObserveUpstreamCost(string(responseBody))
 	info.ObserveResponseModel(responsesResponse.Model)
 	responseBody = rewriteSGLangResponsesCreatedAt(info, responseBody, "created_at", responsesResponse.CreatedAt)
 
 	// The client's copy loses the tool call text tail of a message that a
-	// function call follows; usage and vendor tool counts read the upstream's
-	// body. A text that cannot be rewritten leaves the body as it came.
+	// function call follows, and the channel's response_drop_fields; usage,
+	// the upstream's cost and vendor tool counts read the upstream's body. A
+	// text that cannot be rewritten leaves the body as it came.
 	clientBody := responseBody
 	if tails := responsesToolCallTextTails(info); len(tails) > 0 {
 		edited, rewritten := responseBody, true
@@ -66,6 +68,7 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 			clientBody = edited
 		}
 	}
+	clientBody = info.DropResponseFieldsFromBody(clientBody)
 
 	// 写入新的 response body
 	service.IOCopyBytesGracefully(c, resp, clientBody)
@@ -106,6 +109,12 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	accumulator := service.NewResponsesUsageAccumulator(info)
 	var channelFailure *types.NewAPIError
 	tailFilter := newResponsesToolCallTailFilter(responsesToolCallTextTails(info))
+	// send writes one event to the client without the channel's
+	// response_drop_fields. Usage, the upstream's cost, the outcome and the
+	// tail filter have read the event as the upstream wrote it.
+	send := func(eventType string, data string) error {
+		return helper.ResponseChunkData(c, dto.ResponsesStreamResponse{Type: eventType}, info.DropResponseFields(data))
+	}
 
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 
@@ -116,6 +125,9 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			sr.Error(err)
 			return
 		}
+		// An event one of the channel's cost readers matched is an event of
+		// the format, and is sent like any other.
+		info.ObserveUpstreamCost(data)
 		if streamResponse.Response != nil {
 			data = string(rewriteSGLangResponsesCreatedAt(info, []byte(data), "response.created_at", streamResponse.Response.CreatedAt))
 		}
@@ -124,13 +136,13 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			channelFailure = service.ResponsesChannelFailure(&streamResponse)
 		}
 		if tailFilter == nil {
-			if err := helper.ResponseChunkData(c, streamResponse, data); err != nil {
+			if err := send(streamResponse.Type, data); err != nil {
 				sr.Stop(err)
 				return
 			}
 		} else {
 			for _, event := range tailFilter.Events(&streamResponse, data) {
-				if err := helper.ResponseChunkData(c, dto.ResponsesStreamResponse{Type: event.Type}, event.Data); err != nil {
+				if err := send(event.Type, event.Data); err != nil {
 					sr.Stop(err)
 					return
 				}
@@ -142,11 +154,11 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		}
 	})
 
-	// Events still held when the upstream ended, failed or was cut go out as
-	// they came.
+	// Events still held when the upstream ended, failed or was cut go out
+	// with the tail they came with.
 	if tailFilter != nil {
 		for _, event := range tailFilter.Release() {
-			if err := helper.ResponseChunkData(c, dto.ResponsesStreamResponse{Type: event.Type}, event.Data); err != nil {
+			if err := send(event.Type, event.Data); err != nil {
 				break
 			}
 		}
