@@ -653,8 +653,11 @@ func TestEveryResponsesStreamEventTypeArrivesBesideUpstreamCostBilling(t *testin
 		"response.shell_call_command.added", "response.shell_call_command.delta", "response.shell_call_command.done",
 		"response.shell_call_output_content.delta", "response.shell_call_output_content.done", "response.done", "response.error", "response.cancelled",
 		"response.canceled",
+		// The two the reference declared for a time and has withdrawn, which
+		// an upstream still streams a reasoning model's text in.
+		"response.reasoning.delta", "response.reasoning.done",
 	}
-	require.Len(t, names, 65)
+	require.Len(t, names, 67)
 	var events []string
 	for i, name := range names {
 		events = append(events, fmt.Sprintf(`{"type":%q,"sequence_number":%d}`, name, i))
