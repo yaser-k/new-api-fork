@@ -86,6 +86,7 @@ func isSensitiveURLQueryKey(key string) bool {
 		"secret",
 		"password",
 		"passwd",
+		"private_key",
 		"signature",
 		"sig",
 		"awsaccesskeyid",
