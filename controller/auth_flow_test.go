@@ -992,6 +992,7 @@ func TestOAuthLoginLegacyGitHubBindingMigratesAfterLoginVerification(t *testing.
 	for _, interference := range []string{"none", "pending id claimed by another account", "binding relinked meanwhile"} {
 		t.Run(interference, func(t *testing.T) {
 			setupSecurityEnrollmentTest(t)
+			mailbox := newSecurityMailbox(t)
 			existing := &model.User{Username: "legacy-github", Email: "legacy-github@example.com", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Group: "default", AffCode: "legacy-github", AuthVersion: 1, GitHubId: "octocat-legacy"}
 			require.NoError(t, model.DB.Create(existing).Error)
 			factor := &model.TwoFA{UserId: existing.Id, Secret: "JBSWY3DPEHPK3PXP", IsEnabled: true}
@@ -1026,7 +1027,7 @@ func TestOAuthLoginLegacyGitHubBindingMigratesAfterLoginVerification(t *testing.
 			}
 			code, err := totp.GenerateCode(factor.Secret, time.Now())
 			require.NoError(t, err)
-			body, err := common.Marshal(map[string]string{"flow_token": challenge.Data.FlowToken, "code": code})
+			body, err := common.Marshal(map[string]string{"flow_token": challenge.Data.FlowToken, "code": code, "language": "fa"})
 			require.NoError(t, err)
 			for attempt := range 2 {
 				response = securityEnrollmentRequest(http.MethodPost, "/api/user/login/verify", string(body), "", service.AuthIdentity{}, VerifyLogin)
@@ -1060,8 +1061,11 @@ func TestOAuthLoginLegacyGitHubBindingMigratesAfterLoginVerification(t *testing.
 			assert.Equal(t, existing.Id, audits[0].UserId)
 			assert.Equal(t, common.RoleCommonUser, audits[0].ActorRole)
 			assert.True(t, audits[0].Success)
-			// No SMTP server is configured in tests, so the notification attempt is recorded as failed.
-			assert.JSONEq(t, `{"provider":"github","legacy_migration":true,"legacy_id":"octocat-legacy","provider_user_id":"900001","verification_method":"2fa","success":true,"notification_failed":true}`, params[0])
+			assert.JSONEq(t, `{"provider":"github","legacy_migration":true,"legacy_id":"octocat-legacy","provider_user_id":"900001","verification_method":"2fa","success":true,"notification_failed":false}`, params[0])
+			// The account saved no language, so the notice follows the sign-in page.
+			mailbox.mutex.Lock()
+			defer mailbox.mutex.Unlock()
+			assert.Contains(t, strings.Join(mailbox.mail[existing.Email], "\n"), "حساب ورود متصل شد: GitHub")
 		})
 	}
 }

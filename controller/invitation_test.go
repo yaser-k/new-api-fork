@@ -449,6 +449,39 @@ func TestInvitationRegisterCreatesOneAccountWithTheInvitedEmail(t *testing.T) {
 	assert.Equal(t, invitationInvalidMessage, fixture.check(t, token).Message)
 }
 
+// A new account keeps the interface language of the sign-up page, with or
+// without an invitation, saved as the language preference writes it, when the
+// server writes that language; any other value saves none.
+func TestRegisterSavesThePageLanguageTheServerWrites(t *testing.T) {
+	fixture := setupInvitationTest(t)
+	for index, tc := range []struct{ page, saved string }{
+		{"fa", "fa"},
+		{"zhTW", "zhTW"},
+		{"zh-CN", "zhCN"},
+		{"en-GB", "en"},
+		{"fr", ""},
+		{"<b>", ""},
+		{"", ""},
+	} {
+		for _, invited := range []bool{false, true} {
+			username := fmt.Sprintf("page-lang-%d-%t", index, invited)
+			body := map[string]any{"username": username, "password": invitationTestPassword}
+			if invited {
+				_, token := fixture.invite(t, fmt.Sprintf("page-lang-%d@example.com", index), "en")
+				body["invite_token"] = token
+			}
+			if tc.page != "" {
+				body["language"] = tc.page
+			}
+			result := fixture.register(t, body)
+			require.True(t, result.Success, result.Message)
+			var user model.User
+			require.NoError(t, model.DB.Where("username = ?", username).First(&user).Error)
+			assert.Equal(t, tc.saved, user.GetSetting().Language, "page %q, invited %t", tc.page, invited)
+		}
+	}
+}
+
 func TestInvitationRefusesExpiredRevokedAndUnknownTokensAlike(t *testing.T) {
 	fixture := setupInvitationTest(t)
 	expiredId, expired := fixture.invite(t, "expired@example.com", "en")
