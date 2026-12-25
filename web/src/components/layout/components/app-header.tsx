@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import type { CSSProperties } from 'react'
+
 import { ConfigDrawer } from '@/components/config-drawer'
 import { LanguageSwitcher } from '@/components/language-switcher'
 import { NotificationPopover } from '@/components/notification-popover'
@@ -23,8 +25,10 @@ import { ProfileDropdown } from '@/components/profile-dropdown'
 import { Search } from '@/components/search'
 import { SystemUpdateAction } from '@/features/system-update/system-update-action'
 import { useHeaderDirection } from '@/hooks/use-header-direction'
+import { useHeaderFit } from '@/hooks/use-header-fit'
 import { useNotifications } from '@/hooks/use-notifications'
 import { useTopNavLinks } from '@/hooks/use-top-nav-links'
+import { cn } from '@/lib/utils'
 
 import { defaultTopNavLinks } from '../config/top-nav.config'
 import type { TopNavLink } from '../types'
@@ -112,10 +116,18 @@ export function AppHeader({
   // Notifications hook
   const notifications = useNotifications()
   const { linksDir } = useHeaderDirection()
+  const { fit, brandRef, groupRef, linksRef, placeRef } = useHeaderFit()
 
   return (
     <Header>
-      <div className='@container/system-brand flex min-w-0 flex-1 items-center gap-1'>
+      <div
+        ref={brandRef}
+        style={{ '--header-brand': `${fit.brandWidth}px` } as CSSProperties}
+        className={cn(
+          '@container/system-brand flex min-w-0 flex-1 items-center gap-1 lg:min-w-[var(--header-brand)]',
+          fit.collapsed && 'lg:flex-none'
+        )}
+      >
         <SystemBrand variant='inline' />
         <SystemUpdateAction presentation='version' />
       </div>
@@ -125,14 +137,22 @@ export function AppHeader({
       ) : null}
 
       {rightContent ?? (
-        <div className='ms-auto flex shrink-0 items-center gap-1 sm:gap-2'>
+        <div
+          ref={groupRef}
+          className='ms-auto flex shrink-0 items-center gap-1 sm:gap-2 lg:min-w-0 lg:shrink'
+        >
           {showTopNav && (
-            <div className='me-1 hidden lg:block'>
-              <TopNav links={links} dir={linksDir} />
+            <div ref={placeRef} className='me-1 hidden shrink-0 lg:block'>
+              <TopNav
+                links={links}
+                dir={linksDir}
+                collapsed={fit.collapsed}
+                navRef={linksRef}
+              />
             </div>
           )}
           {showSearch && (
-            <Search className='w-8 flex-none [&>span]:hidden sm:[&>span]:inline' />
+            <Search className='w-8 flex-none lg:@container lg:min-w-8 lg:shrink lg:overflow-hidden lg:pe-0 lg:[&>kbd]:hidden lg:@min-[10.5rem]:[&>kbd]:flex [&>span]:hidden sm:[&>span]:inline lg:[&>span]:hidden lg:@min-[7rem]:[&>span]:inline' />
           )}
           {showNotifications && (
             <NotificationPopover
