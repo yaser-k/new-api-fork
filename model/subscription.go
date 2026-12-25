@@ -11,6 +11,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/pkg/cachex"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/samber/hot"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
@@ -238,6 +239,11 @@ type SubscriptionOrder struct {
 	CompleteTime    int64  `json:"complete_time"`
 
 	ProviderPayload string `json:"provider_payload" gorm:"type:text"`
+
+	// TopupPrice is the top-up price (payment currency per US dollar) in
+	// effect when the order was placed, so the order history can show what
+	// the buyer paid after the price changes.
+	TopupPrice float64 `json:"topup_price" gorm:"default:0"`
 }
 
 // Insert stores the order. An order that still waits for its payment also gets
@@ -245,6 +251,9 @@ type SubscriptionOrder struct {
 func (o *SubscriptionOrder) Insert() error {
 	if o.CreateTime == 0 {
 		o.CreateTime = common.GetTimestamp()
+	}
+	if o.TopupPrice == 0 {
+		o.TopupPrice = operation_setting.Price
 	}
 	if o.Status != common.TopUpStatusPending {
 		return DB.Create(o).Error
@@ -269,6 +278,7 @@ func pendingSubscriptionTopUp(order *SubscriptionOrder) *TopUp {
 		PaymentMethod: order.PaymentMethod,
 		CreateTime:    order.CreateTime,
 		Status:        common.TopUpStatusPending,
+		TopupPrice:    order.TopupPrice,
 	}
 }
 
@@ -751,6 +761,7 @@ func upsertSubscriptionTopUpTx(tx *gorm.DB, order *SubscriptionOrder) error {
 				CreateTime:    order.CreateTime,
 				CompleteTime:  now,
 				Status:        common.TopUpStatusSuccess,
+				TopupPrice:    order.TopupPrice,
 			}
 			return tx.Create(&topup).Error
 		}
@@ -764,6 +775,9 @@ func upsertSubscriptionTopUpTx(tx *gorm.DB, order *SubscriptionOrder) error {
 	}
 	if topup.CreateTime == 0 {
 		topup.CreateTime = order.CreateTime
+	}
+	if topup.TopupPrice == 0 {
+		topup.TopupPrice = order.TopupPrice
 	}
 	topup.CompleteTime = now
 	topup.Status = common.TopUpStatusSuccess
