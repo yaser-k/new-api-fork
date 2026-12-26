@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { FILTER_ALL } from '../constants'
 import type {
+  BillingUsageSchema,
   GroupPrice,
   GroupPriceTier,
   GroupPriceValues,
@@ -28,11 +29,13 @@ import {
   BILLING_PRICING_VARS,
   requestRuleGroupsFromTrace,
   tryParseRequestRuleExpr,
+  type ParsedTaskTier,
   type ParsedTier,
   type RequestRuleGroup,
 } from './billing-expr'
 import { compileBillingExpression } from './billing-expression/parser'
 import { evaluateBillingCondition } from './billing-expression/runtime'
+import { withoutUnbilledTaskPrices } from './task-matrix-display'
 
 // ----------------------------------------------------------------------------
 // Group prices
@@ -153,9 +156,88 @@ function parsedTier(tier: GroupPriceTier): ParsedTier {
   return parsed
 }
 
-/** An expression price's tiers, as the tier parser reads an expression. */
-export function groupPriceTiers(price: GroupPrice | undefined): ParsedTier[] {
+/** Whether a price by plugin task usage comes with its tiers. */
+export function hasGroupTaskTiers(price: GroupPrice | undefined): boolean {
+  return Boolean(price?.task_tiers?.length)
+}
+
+/**
+ * The tiers of an expression price, as the tier parser reads an expression,
+ * or those of a price by plugin task usage, as the task tier reader reads
+ * one.
+ */
+export function groupPriceTiers(
+  price: GroupPrice | undefined
+): (ParsedTier | ParsedTaskTier)[] {
+  if (price?.task_tiers?.length) {
+    return withoutUnbilledTaskPrices(
+      price.task_tiers.map((tier) => ({
+        // Tier names are internal; tiers are named by their conditions.
+        label: '',
+        conditions: (tier.conditions ?? []).map((condition) => ({
+          field: condition.field,
+          value: condition.value,
+        })),
+        constant: tier.constant ?? 0,
+        unitPrices: Object.fromEntries(
+          tier.unit_prices.map((unitPrice) => [
+            unitPrice.field,
+            unitPrice.price,
+          ])
+        ),
+      }))
+    )
+  }
   return (price?.tiers ?? []).map(parsedTier)
+}
+
+/**
+ * The usage fields a price's task tiers are labelled by, shaped as the usage
+ * schema the task price display reads: the quantities the tiers bill and the
+ * values they are selected by. An enum lists only those values, so the
+ * display never names a fallback tier by the values it leaves.
+ */
+export function groupTaskUsageSchema(
+  price: GroupPrice | undefined
+): BillingUsageSchema {
+  const schema: BillingUsageSchema = {}
+  for (const tier of price?.task_tiers ?? []) {
+    for (const unitPrice of tier.unit_prices) {
+      schema[unitPrice.field] ??= {
+        type: 'number',
+        unit: unitPrice.unit,
+        ...(unitPrice.label ? { description: unitPrice.label } : {}),
+        ...(unitPrice.unit_label ? { unitLabel: unitPrice.unit_label } : {}),
+      }
+    }
+    for (const condition of tier.conditions ?? []) {
+      if (condition.boolean) {
+        schema[condition.field] ??= {
+          type: 'boolean',
+          ...(condition.field_label
+            ? { description: condition.field_label }
+            : {}),
+        }
+        continue
+      }
+      const definition = (schema[condition.field] ??= {
+        enum: [],
+        enumLabels: {},
+        ...(condition.field_label
+          ? { description: condition.field_label }
+          : {}),
+      })
+      if (definition.enum?.includes(condition.value)) continue
+      definition.enum = [...(definition.enum ?? []), condition.value]
+      if (condition.value_label) {
+        definition.enumLabels = {
+          ...definition.enumLabels,
+          [condition.value]: condition.value_label,
+        }
+      }
+    }
+  }
+  return schema
 }
 
 function tierInEffect(tier: GroupPriceTier, now: Date): boolean {
@@ -203,4 +285,18 @@ export function groupPriceRuleGroups(
         { cond: rule.condition, multiplier: rule.multiplier, matched: false },
       ])[0]
   )
+}
+
+/**
+ * The lowest and highest keyed price per image of a group, surcharges left
+ * out; undefined when it lists none.
+ */
+export function groupImagePriceRange(
+  price: GroupPrice | undefined
+): { min: number; max: number } | undefined {
+  const prices = (price?.image_prices ?? [])
+    .filter((imagePrice) => imagePrice.over_pixels == null)
+    .map((imagePrice) => imagePrice.per_image)
+  if (prices.length === 0) return undefined
+  return { min: Math.min(...prices), max: Math.max(...prices) }
 }
