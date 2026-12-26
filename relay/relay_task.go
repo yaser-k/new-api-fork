@@ -94,6 +94,9 @@ type TaskSubmitResult struct {
 	Quota          int
 	Immediate      *relaycommon.TaskInfo
 	PluginState    []byte
+	// Detached is set, with Platform and Quota alone, for a submission that
+	// goes on after its client is answered.
+	Detached *DetachedTaskSubmission
 	//PerCallPrice   types.PriceData
 }
 
@@ -436,7 +439,65 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		return nil, requestplugin.TaskError(apiErr)
 	}
 
-	// 9. 发送请求
+	// 9. 发送请求并解析上游响应。The controller presents the response after the
+	// durable task barrier and billing settlement.
+	var parsed *channel.TaskSubmitResponse
+	var taskErr *dto.TaskError
+	if after, timeout := taskSubmitDetachment(adaptor); after > 0 {
+		var detached *DetachedTaskSubmission
+		parsed, taskErr, detached = submitDetachableTask(c, adaptor, info, requestBody, after, timeout)
+		if detached != nil {
+			return &TaskSubmitResult{Platform: platform, Quota: info.PriceData.Quota, Detached: detached}, nil
+		}
+	} else {
+		parsed, taskErr = exchangeTaskSubmission(c, adaptor, info, requestBody)
+	}
+	if taskErr != nil {
+		return nil, taskErr
+	}
+
+	// 10. 提交后计费调整：让适配器根据上游实际返回调整 OtherRatios
+	finalQuota := info.PriceData.Quota
+	if parsed.Immediate != nil && parsed.Immediate.Status == model.TaskStatusFailure {
+		finalQuota = 0
+	} else if snap := info.TieredBillingSnapshot; snap != nil {
+		if parsed.Immediate != nil && parsed.Immediate.Status == model.TaskStatusSuccess && len(parsed.Immediate.UsageFacts) > 0 {
+			settlement, facts, err := service.EvaluateTaskCompletionUsage(snap, parsed.Immediate.UsageFacts, info.GetChannelID())
+			if err != nil {
+				logger.LogWarn(c, common.LogText("task immediate usage settlement failed; retaining reserved quota: %v", err))
+			} else {
+				finalQuota = settlement.ActualQuotaAfterGroup
+				snap.UsageFacts = facts
+				snap.EstimatedTier = settlement.MatchedTier
+				noteTaskQuotaClamp(info, settlement.Clamp)
+			}
+		}
+	} else {
+		if adjustedRatios := adaptor.AdjustBillingOnSubmit(info, parsed.TaskData); len(adjustedRatios) > 0 {
+			if adjustedQuota, ok := recalcQuotaFromRatios(info, adjustedRatios); ok {
+				// 基于调整后的 ratios 重新计算 quota
+				finalQuota = adjustedQuota
+				info.PriceData.ReplaceOtherRatios(adjustedRatios)
+				info.PriceData.Quota = finalQuota
+			}
+		}
+	}
+
+	info.PriceData.Quota = finalQuota
+
+	return &TaskSubmitResult{
+		UpstreamTaskID: parsed.UpstreamTaskID,
+		TaskData:       parsed.TaskData,
+		ClientResponse: parsed.ClientResponse,
+		Platform:       platform,
+		Quota:          finalQuota,
+		Immediate:      parsed.Immediate,
+		PluginState:    parsed.PluginState,
+	}, nil
+}
+
+// exchangeTaskSubmission sends a built submission and parses the reply.
+func exchangeTaskSubmission(c *gin.Context, adaptor channel.TaskAdaptor, info *relaycommon.RelayInfo, requestBody io.Reader) (*channel.TaskSubmitResponse, *dto.TaskError) {
 	// A plugin that declares submitIdempotent: false performs billable work
 	// as soon as the upstream receives its submission. Once the request was
 	// sent, a failed attempt is not retried on another channel: the first
@@ -482,8 +543,6 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		return nil, taskErr
 	}
 
-	// 10. Parse only. The controller presents the response after the durable
-	// task barrier and billing settlement.
 	parsed, taskErr := adaptor.ParseResponse(c, resp, info)
 	if taskErr != nil {
 		taskErr.NoRetry = taskErr.NoRetry || !idempotent
@@ -494,45 +553,7 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		taskErr.NoRetry = !idempotent
 		return nil, taskErr
 	}
-
-	// 11. 提交后计费调整：让适配器根据上游实际返回调整 OtherRatios
-	finalQuota := info.PriceData.Quota
-	if parsed.Immediate != nil && parsed.Immediate.Status == model.TaskStatusFailure {
-		finalQuota = 0
-	} else if snap := info.TieredBillingSnapshot; snap != nil {
-		if parsed.Immediate != nil && parsed.Immediate.Status == model.TaskStatusSuccess && len(parsed.Immediate.UsageFacts) > 0 {
-			settlement, facts, err := service.EvaluateTaskCompletionUsage(snap, parsed.Immediate.UsageFacts, info.GetChannelID())
-			if err != nil {
-				logger.LogWarn(c, common.LogText("task immediate usage settlement failed; retaining reserved quota: %v", err))
-			} else {
-				finalQuota = settlement.ActualQuotaAfterGroup
-				snap.UsageFacts = facts
-				snap.EstimatedTier = settlement.MatchedTier
-				noteTaskQuotaClamp(info, settlement.Clamp)
-			}
-		}
-	} else {
-		if adjustedRatios := adaptor.AdjustBillingOnSubmit(info, parsed.TaskData); len(adjustedRatios) > 0 {
-			if adjustedQuota, ok := recalcQuotaFromRatios(info, adjustedRatios); ok {
-				// 基于调整后的 ratios 重新计算 quota
-				finalQuota = adjustedQuota
-				info.PriceData.ReplaceOtherRatios(adjustedRatios)
-				info.PriceData.Quota = finalQuota
-			}
-		}
-	}
-
-	info.PriceData.Quota = finalQuota
-
-	return &TaskSubmitResult{
-		UpstreamTaskID: parsed.UpstreamTaskID,
-		TaskData:       parsed.TaskData,
-		ClientResponse: parsed.ClientResponse,
-		Platform:       platform,
-		Quota:          finalQuota,
-		Immediate:      parsed.Immediate,
-		PluginState:    parsed.PluginState,
-	}, nil
+	return parsed, nil
 }
 
 // recalcQuotaFromRatios 根据 adjustedRatios 重新计算 quota。
@@ -650,6 +671,9 @@ func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 // 仅当渠道类型为 Gemini 或 Vertex 时触发；其他渠道或出错时返回 nil。
 // 当非 OpenAI Video API 时，还会构建自定义格式的响应体。
 func tryRealtimeFetch(task *model.Task, isOpenAIVideoAPI bool) []byte {
+	if task.PrivateData.SubmitDeadline != 0 {
+		return nil
+	}
 	channelModel, err := model.GetChannelById(task.ChannelId, true)
 	if err != nil {
 		return nil

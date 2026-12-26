@@ -138,6 +138,8 @@ const (
 	TransformErrorResult   = pluginkit.TransformErrorResult
 	TransformErrorThrow    = pluginkit.TransformErrorThrow
 	TransformErrorTimeout  = pluginkit.TransformErrorTimeout
+	UnavailableGone        = pluginkit.UnavailableGone
+	UnavailableTemporary   = pluginkit.UnavailableTemporary
 	UpstreamKindNewAPI     = pluginkit.UpstreamKindNewAPI
 	UpstreamKindVendor     = pluginkit.UpstreamKindVendor
 )
