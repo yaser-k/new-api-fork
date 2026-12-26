@@ -62,11 +62,23 @@ const PLAN_ROW = {
   create_time: 1_750_000_000,
   status: 'pending',
 }
+// A plan order keeps the top-up price of the day it was placed.
+const PRICED_PLAN_ROW = {
+  id: 4,
+  user_id: 2,
+  amount: 0,
+  money: 50,
+  topup_price: 20_000,
+  trade_no: 'priced-plan-order',
+  payment_method: 'bank',
+  create_time: 1_750_000_000,
+  status: 'success',
+}
 
 vi.mock('../../hooks/use-billing-history', () => ({
   useBillingHistory: () => ({
-    records: [PACK_ROW, PLAN_ROW, CARD_ROW],
-    total: 3,
+    records: [PACK_ROW, PLAN_ROW, CARD_ROW, PRICED_PLAN_ROW],
+    total: 4,
     page: 1,
     pageSize: 10,
     keyword: '',
@@ -131,6 +143,23 @@ describe('order history rows of packs and plans', () => {
     })
   })
 
+  it("writes a plan row with the top-up price of the day the order was placed, not today's", () => {
+    showSite(
+      { quotaDisplayType: 'TOKENS', quotaPerUnit: 500_000 },
+      {
+        planPriceByTopupPrice: true,
+        topupPrice: 28_750,
+        currencyNames: { en: 'Coin' },
+      }
+    )
+    render(<BillingHistoryDialog open onOpenChange={() => undefined} />)
+
+    expect(rowFigures('priced-plan-order')).toMatchObject({
+      Amount: 'Subscription',
+      Payment: '1,000,000 Coin',
+    })
+  })
+
   it('on a site that prices plans in US dollars, writes a plan row in US dollars', () => {
     showSite({ quotaDisplayType: 'USD' }, {})
     render(<BillingHistoryDialog open onOpenChange={() => undefined} />)
@@ -142,6 +171,9 @@ describe('order history rows of packs and plans', () => {
     expect(rowFigures('card-order')).toMatchObject({ Payment: '12.5' })
     expect(rowFigures('plan-order')).toMatchObject({
       Amount: 'Subscription',
+      Payment: '$50.00',
+    })
+    expect(rowFigures('priced-plan-order')).toMatchObject({
       Payment: '$50.00',
     })
   })

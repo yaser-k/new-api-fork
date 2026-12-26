@@ -219,7 +219,11 @@ export function BillingHistoryDialog({
                   const planPrice = isPlanOrder
                     ? getPlanPrice(
                         record.money,
-                        payment,
+                        // The price of the day the order was placed, when the
+                        // row kept it, so a later price change leaves it be.
+                        record.topup_price
+                          ? { ...payment, topupPrice: record.topup_price }
+                          : payment,
                         paymentCurrencyName,
                         locale
                       )
