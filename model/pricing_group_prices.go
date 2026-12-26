@@ -156,9 +156,10 @@ type GroupPricing struct {
 // GroupPricingFor gives each row its prices in the groups it lists. groupRatio
 // holds the ratio of each group the viewer sees, after the viewer's own group
 // ratios; a listed group without one is priced at ratio 1. ownGroups are the
-// groups the viewer may use. Rows are copied; the shared pricing is not
-// changed.
-func GroupPricingFor(pricing []Pricing, groupRatio map[string]float64, ownGroups []string, now time.Time) []GroupPricing {
+// groups the viewer may use, and viewerGroup the user group the viewer's
+// requests are made in, empty when none is listed. Rows are copied; the shared
+// pricing is not changed.
+func GroupPricingFor(pricing []Pricing, groupRatio map[string]float64, ownGroups []string, viewerGroup string, now time.Time) []GroupPricing {
 	rows := make([]GroupPricing, 0, len(pricing))
 	imagePrices := keyedImagePrices(ratio_setting.GetModelPriceCopy())
 	for _, item := range pricing {
@@ -183,7 +184,7 @@ func GroupPricingFor(pricing []Pricing, groupRatio map[string]float64, ownGroups
 			SupportedEndpointTypes: item.SupportedEndpointTypes,
 			BillingMode:            item.BillingMode,
 			PricingVersion:         item.PricingVersion,
-			HeadlineGroup:          headlineGroup(item.EnableGroup, ownGroups, groupRatio),
+			HeadlineGroup:          headlineGroup(item.EnableGroup, viewerGroup, ownGroups, groupRatio),
 			TaskBilling:            !item.OrdinaryPricing && len(item.BillingUsageSchema) > 0,
 			GroupPrices:            prices,
 		})
@@ -191,11 +192,16 @@ func GroupPricingFor(pricing []Pricing, groupRatio map[string]float64, ownGroups
 	return rows
 }
 
-// headlineGroup picks the group the model card heads with: among the model's
+// headlineGroup picks the group the model card heads with: the viewer's own
+// user group when the model is enabled in it, as the viewer's requests are
+// made there unless another group is picked. Otherwise, among the model's
 // groups the viewer may use, or all of its groups when it has none of them,
 // the first with the lowest configured ratio, or the first group when none
 // has a ratio.
-func headlineGroup(enableGroups, ownGroups []string, groupRatio map[string]float64) string {
+func headlineGroup(enableGroups []string, viewerGroup string, ownGroups []string, groupRatio map[string]float64) string {
+	if viewerGroup != "" && slices.Contains(enableGroups, viewerGroup) {
+		return viewerGroup
+	}
 	candidates := make([]string, 0, len(enableGroups))
 	for _, group := range enableGroups {
 		if slices.Contains(ownGroups, group) {
