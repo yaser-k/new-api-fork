@@ -65,7 +65,8 @@ func TestPricingVisibleGroups(t *testing.T) {
 
 // The pricing page lists more groups than the viewer may use when every group
 // is shown, so the response also names the viewer's own groups for the card
-// headline, and a hidden group is listed only to viewers who may use it.
+// headline, and a hidden group is listed only to viewers who may use it. Group
+// labels follow the listed groups, so a hidden group's label stays hidden too.
 func TestPricingGroupsForViewer(t *testing.T) {
 	db := setupModelListControllerTestDB(t)
 	originalGroups := setting.UserUsableGroups2JSONString()
@@ -82,6 +83,7 @@ func TestPricingGroupsForViewer(t *testing.T) {
 	require.NoError(t, config.UpdateConfigFromMap(config.GlobalConfig.Get("general_setting"), map[string]string{
 		"pricing_show_all_groups": "true",
 		"pricing_hidden_groups":   `["internal"]`,
+		"pricing_group_labels":    `{"standard":{"en":"Standard"},"partner":{"en":"Partner","fr":"Partenaire"},"internal":{"en":"Internal"}}`,
 	}))
 	require.NoError(t, db.Create(&[]model.Ability{
 		{Model: "standard-model", Group: "standard", ChannelId: 1, Enabled: true},
@@ -96,12 +98,14 @@ func TestPricingGroupsForViewer(t *testing.T) {
 		wantOwn    []string
 		wantListed []string
 		wantModels []string
+		wantLabels []string
 	}{
 		{
 			name:       "visitor",
 			wantOwn:    []string{"standard"},
 			wantListed: []string{"partner", "standard"},
 			wantModels: []string{"partner-model", "standard-model"},
+			wantLabels: []string{"partner", "standard"},
 		},
 		{
 			name:       "signed-in user of another group",
@@ -109,6 +113,7 @@ func TestPricingGroupsForViewer(t *testing.T) {
 			wantOwn:    []string{"partner", "standard"},
 			wantListed: []string{"partner", "standard"},
 			wantModels: []string{"partner-model", "standard-model"},
+			wantLabels: []string{"partner", "standard"},
 		},
 		{
 			name:       "signed-in user of a hidden group",
@@ -116,6 +121,7 @@ func TestPricingGroupsForViewer(t *testing.T) {
 			wantOwn:    []string{"internal", "standard"},
 			wantListed: []string{"internal", "partner", "standard"},
 			wantModels: []string{"internal-model", "partner-model", "standard-model"},
+			wantLabels: []string{"internal", "partner", "standard"},
 		},
 	}
 
@@ -131,13 +137,16 @@ func TestPricingGroupsForViewer(t *testing.T) {
 			require.Equal(t, http.StatusOK, recorder.Code)
 
 			var response struct {
-				Data        []model.Pricing   `json:"data"`
-				UsableGroup map[string]string `json:"usable_group"`
-				OwnGroups   []string          `json:"own_groups"`
+				Data        []model.Pricing              `json:"data"`
+				UsableGroup map[string]string            `json:"usable_group"`
+				OwnGroups   []string                     `json:"own_groups"`
+				GroupLabels map[string]map[string]string `json:"group_labels"`
 			}
 			require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
 			assert.Equal(t, tt.wantOwn, response.OwnGroups)
 			assert.ElementsMatch(t, tt.wantListed, slices.Collect(maps.Keys(response.UsableGroup)))
+			assert.ElementsMatch(t, tt.wantLabels, slices.Collect(maps.Keys(response.GroupLabels)))
+			assert.Equal(t, map[string]string{"en": "Partner", "fr": "Partenaire"}, response.GroupLabels["partner"])
 			models := make([]string, 0, len(response.Data))
 			for _, item := range response.Data {
 				models = append(models, item.ModelName)
@@ -145,4 +154,58 @@ func TestPricingGroupsForViewer(t *testing.T) {
 			assert.ElementsMatch(t, tt.wantModels, models)
 		})
 	}
+}
+
+// Group labels are stored as one general setting. It is empty until set, a
+// value that is not an object of groups, each an object of labels by language
+// code, is refused when saved, and the pricing page then lists no labels.
+func TestPricingGroupLabelsOption(t *testing.T) {
+	db := setupModelListControllerTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.Option{}, &model.SystemTask{}))
+	originalGeneral := *operation_setting.GetGeneralSetting()
+	common.OptionMapRWMutex.Lock()
+	originalOptions := common.OptionMap
+	common.OptionMap = map[string]string{}
+	common.OptionMapRWMutex.Unlock()
+	t.Cleanup(func() {
+		*operation_setting.GetGeneralSetting() = originalGeneral
+		common.OptionMapRWMutex.Lock()
+		common.OptionMap = originalOptions
+		common.OptionMapRWMutex.Unlock()
+		model.InvalidatePricingCache()
+	})
+	const optionKey = "general_setting.pricing_group_labels"
+
+	stored, err := config.ConfigToMap(config.GlobalConfig.Get("general_setting"))
+	require.NoError(t, err)
+	assert.Equal(t, "{}", stored["pricing_group_labels"], "default value")
+
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/api/pricing", nil)
+	GetPricing(ctx)
+	require.Equal(t, http.StatusOK, recorder.Code)
+	var response map[string]common.RawMessage
+	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
+	assert.JSONEq(t, "{}", string(response["group_labels"]), "no labels set")
+
+	for _, value := range []string{
+		`not json`,
+		`[]`,
+		`null`,
+		`{"standard":"Standard"}`,
+		`{"standard":null}`,
+		`{"standard":{"en":1}}`,
+	} {
+		assert.Error(t, model.UpdateOption(optionKey, value), value)
+	}
+	stored, err = config.ConfigToMap(config.GlobalConfig.Get("general_setting"))
+	require.NoError(t, err)
+	assert.Equal(t, "{}", stored["pricing_group_labels"], "a refused value changes nothing")
+
+	value := `{"standard":{"en":"Standard","fr":"Standard FR"}}`
+	require.NoError(t, model.UpdateOption(optionKey, value))
+	stored, err = config.ConfigToMap(config.GlobalConfig.Get("general_setting"))
+	require.NoError(t, err)
+	assert.JSONEq(t, value, stored["pricing_group_labels"])
 }
