@@ -50,6 +50,11 @@ export type SubscriptionPlan = z.infer<typeof subscriptionPlanSchema>
 
 export interface PlanRecord {
   plan: SubscriptionPlan
+  /**
+   * Display names of the plan's upgrade group by interface language code;
+   * absent when the group has none or the server is older.
+   */
+  upgrade_group_labels?: Record<string, string>
 }
 
 // ============================================================================

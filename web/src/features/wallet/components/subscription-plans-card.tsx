@@ -55,6 +55,7 @@ import { SubscriptionPurchaseDialog } from '@/features/subscriptions/components/
 import {
   formatDuration,
   getPlanPrice,
+  getUpgradeGroupName,
   formatResetPeriod,
 } from '@/features/subscriptions/lib'
 import type {
@@ -579,7 +580,7 @@ export function SubscriptionPlansCard({
                   ? `${t('Purchase Limit')}: ${formatFixed(limit, 0, locale)}`
                   : null,
                 plan.upgrade_group
-                  ? `${t('Upgrade Group')}: ${plan.upgrade_group}`
+                  ? `${t('Upgrade Group')}: ${getUpgradeGroupName(p, i18n.language)}`
                   : null,
               ].filter(Boolean) as string[]
 
