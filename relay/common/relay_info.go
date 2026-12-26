@@ -1057,6 +1057,10 @@ type TaskRelayInfo struct {
 	// host. Driver hooks receive these as ctx.originTasks; presenters do not.
 	OriginTasks []OriginTaskRef
 
+	// SubmitStartedAt is when the first attempt of a submission that can
+	// outlive its client's request was sent; the retries share its times.
+	SubmitStartedAt time.Time
+
 	// LockedChannel holds the full channel object when the request is bound to
 	// a specific channel (e.g., remix on origin task's channel). Stored as any
 	// to avoid an import cycle with model; callers type-assert to *model.Channel.

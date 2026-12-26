@@ -3,6 +3,7 @@ package controller
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -86,7 +87,7 @@ type detachReply struct {
 	status int
 	header map[string]string
 	body   string
-	cut    bool // close the connection without an answer
+	cut    bool // close the connection, after the body when there is one
 }
 
 type detachRequest struct {
@@ -127,7 +128,7 @@ func newDetachUpstream() *detachUpstream {
 		select {
 		case reply := <-request.reply:
 			request.read()
-			if reply.cut {
+			if reply.cut && reply.status == 0 {
 				panic(http.ErrAbortHandler)
 			}
 			w.Header().Set("Content-Type", "application/json")
@@ -136,6 +137,10 @@ func newDetachUpstream() *detachUpstream {
 			}
 			w.WriteHeader(reply.status)
 			_, _ = io.WriteString(w, reply.body)
+			if reply.cut {
+				_ = http.NewResponseController(w).Flush()
+				panic(http.ErrAbortHandler)
+			}
 		case <-r.Context().Done():
 		case <-upstream.stopped:
 		}
@@ -148,10 +153,33 @@ func (u *detachUpstream) next(t *testing.T) *detachRequest {
 	select {
 	case request := <-u.requests:
 		return request
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		require.FailNow(t, "the upstream received no generation request")
 		return nil
 	}
+}
+
+// panicTransport answers as the upstream does with a body that panics when it
+// is read, like a fault in the gateway's own reading of a reply.
+type panicTransport struct{ http.RoundTripper }
+
+type panicBody struct{ io.ReadCloser }
+
+func (panicBody) Read([]byte) (int, error) { panic("reading the reply failed") }
+
+func (p panicTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	response, err := p.RoundTripper.RoundTrip(request)
+	if err == nil {
+		response.Body = panicBody{response.Body}
+	}
+	return response, err
+}
+
+func panicOnReplies(t *testing.T) {
+	client := service.GetHttpClient()
+	transport := client.Transport
+	client.Transport = panicTransport{transport}
+	t.Cleanup(func() { client.Transport = transport })
 }
 
 // detachBalance is everything a submission moves. Logs are the consume and
@@ -192,9 +220,11 @@ func setupDetachDatabase(t *testing.T) *gorm.DB {
 	require.NoError(t, i18n.Init())
 	service.InitHttpClient()
 
-	previousRetries, previousDisable, previousErrorLog, previousTimeout := common.RetryTimes, common.AutomaticDisableChannelEnabled, constant.ErrorLogEnabled, constant.TaskTimeoutMinutes
+	previousRetries, previousDisable, previousErrorLog := common.RetryTimes, common.AutomaticDisableChannelEnabled, constant.ErrorLogEnabled
+	previousTimeout, previousLimit := constant.TaskTimeoutMinutes, constant.TaskQueryLimit
 	previousAdaptor, previousReport, previousUnit := service.GetTaskAdaptorFunc, service.ReportTaskFunc, relay.TaskSubmitDetachUnit
-	common.RetryTimes, common.AutomaticDisableChannelEnabled, constant.ErrorLogEnabled, constant.TaskTimeoutMinutes = 1, false, false, 4320
+	common.RetryTimes, common.AutomaticDisableChannelEnabled, constant.ErrorLogEnabled = 1, false, false
+	constant.TaskTimeoutMinutes, constant.TaskQueryLimit = 4320, 1000
 	service.GetTaskAdaptorFunc = func(platform constant.TaskPlatform) service.TaskPollingAdaptor {
 		if adaptor := relay.GetTaskAdaptor(platform); adaptor != nil {
 			return adaptor
@@ -206,7 +236,8 @@ func setupDetachDatabase(t *testing.T) *gorm.DB {
 	withTieredBillingConfig(t, map[string]string{detachVideoModel: "tiered_expr", detachMockModel: "tiered_expr"}, map[string]string{detachVideoModel: price, detachMockModel: price})
 	pluginruntime.DefaultRegistry.SetAddedModels(map[string][]string{"openai-sync-video": {detachVideoModel}})
 	t.Cleanup(func() {
-		common.RetryTimes, common.AutomaticDisableChannelEnabled, constant.ErrorLogEnabled, constant.TaskTimeoutMinutes = previousRetries, previousDisable, previousErrorLog, previousTimeout
+		common.RetryTimes, common.AutomaticDisableChannelEnabled, constant.ErrorLogEnabled = previousRetries, previousDisable, previousErrorLog
+		constant.TaskTimeoutMinutes, constant.TaskQueryLimit = previousTimeout, previousLimit
 		service.GetTaskAdaptorFunc, service.ReportTaskFunc, relay.TaskSubmitDetachUnit = previousAdaptor, previousReport, previousUnit
 		pluginruntime.DefaultRegistry.SetAddedModels(nil)
 	})
@@ -359,7 +390,7 @@ func awaitDetachAnswer(t *testing.T, answers <-chan detachAnswer) detachAnswer {
 	case answer := <-answers:
 		require.NoError(t, answer.err)
 		return answer
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		require.FailNow(t, "the client is still waiting for the upstream")
 		return detachAnswer{}
 	}
@@ -543,6 +574,41 @@ func TestTaskSubmitDetachKeepsAnswersInsideTheWindow(t *testing.T) {
 	}
 }
 
+// A submission that ends without a stored task costs nothing, and nobody goes
+// on working for it.
+func TestTaskSubmitDetachWithoutATaskCostsNothing(t *testing.T) {
+	db := setupDetachDatabase(t)
+	t.Run("a panic inside the window", func(t *testing.T) {
+		panicOnReplies(t)
+		gateway := newDetachGateway(t, db, "wallet", detachWindow, false)
+		answers := gateway.sendVideo(t.Context())
+		gateway.upstream.next(t).reply <- detachVideo(5)
+		require.Error(t, (<-answers).err, "the panic reaches the handler, as before")
+		gateway.awaitBalance(t, detachBalance{Wallet: gateway.initial, Token: gateway.initial})
+		assert.Empty(t, gateway.tasks(t))
+	})
+	t.Run("a task that cannot be stored", func(t *testing.T) {
+		require.NoError(t, db.Callback().Create().Before("gorm:create").Register("detach_task_failure", func(tx *gorm.DB) {
+			if strings.HasSuffix(tx.Statement.Table, "tasks") {
+				_ = tx.AddError(errors.New("disk is full"))
+			}
+		}))
+		t.Cleanup(func() { require.NoError(t, db.Callback().Create().Remove("detach_task_failure")) })
+		gateway := newDetachGateway(t, db, "wallet", detachAtOnce, false)
+		answers := gateway.sendVideo(t.Context())
+		request := gateway.upstream.next(t)
+		answer := awaitDetachAnswer(t, answers)
+		assert.Equal(t, http.StatusInternalServerError, answer.status, answer.body)
+		select {
+		case <-request.left:
+		case <-time.After(2 * time.Second):
+			assert.Fail(t, "the upstream still works for nobody")
+		}
+		gateway.awaitBalance(t, detachBalance{Wallet: gateway.initial, Token: gateway.initial})
+		assert.Empty(t, gateway.tasks(t))
+	})
+}
+
 // After the window the client reads the task while the upstream works on; the
 // row holds what a polled task's row holds, and the answer finishes it.
 func TestTaskSubmitDetachFinishesTheTaskAfterTheClientWasAnswered(t *testing.T) {
@@ -587,9 +653,10 @@ func TestTaskSubmitDetachFinishesTheTaskAfterTheClientWasAnswered(t *testing.T) 
 				assert.Contains(t, []string{"queued", "in_progress"}, gjson.Get(polled, "status").Str, polled)
 
 				request.reply <- detachVideo(tc.seconds)
-				finished := gateway.awaitStatus(t, model.TaskStatusSuccess)
+				gateway.awaitStatus(t, model.TaskStatusSuccess)
+				service.ShutdownTaskSubmissions(t.Context())
 				gateway.awaitBalance(t, gateway.charged(tc.billed, tc.logs...))
-				finished = gateway.task(t)
+				finished := gateway.task(t)
 				assert.Equal(t, "100%", finished.Progress)
 				assert.Positive(t, finished.FinishTime)
 				assert.Equal(t, detachQuota(tc.billed), finished.Quota)
@@ -631,9 +698,11 @@ func TestTaskSubmitDetachFailsAndRefundsTheTask(t *testing.T) {
 			{"refused with 400", false, detachAtOnce, &detachReply{status: 400, body: `{"error":{"message":"` + secrets + `"}}`}, "Upstream request failed"},
 			{"refused with 503", false, detachAtOnce, &detachReply{status: 503, body: `{"error":{"message":"` + secrets + `"}}`}, "Upstream request failed"},
 			{"connection cut", false, detachAtOnce, &detachReply{cut: true}, "Upstream request failed"},
-			{"unreadable body", false, detachAtOnce, &detachReply{status: 200, body: `{"id":"job-1","videos":[`}, "Upstream request failed"},
+			{"a body that breaks off", false, detachAtOnce, &detachReply{status: 200, body: `{"id":"job-1","videos":[`, cut: true}, "Upstream request failed"},
+			{"unreadable body", false, detachAtOnce, &detachReply{status: 200, body: `{"id":"job-1","videos":[`}, "the upstream returned no finished video"},
 			{"the upstream's own failure", false, detachAtOnce, &detachReply{status: 200, body: `{"id":"job-1","request_id":"req-1","status":"failed","error":{"message":"` + secrets + `"}}`}, ""},
 			{"hook error", true, detachAtOnce, &detachReply{status: 200, body: `{"throws":true}`}, "Upstream request failed"},
+			{"panic", false, detachAtOnce, &detachReply{status: 200, body: `{}`}, "Upstream request failed"},
 			{"time limit", false, detachShortLimit, nil, "Task timed out"},
 		} {
 			t.Run(funding+"/"+tc.name, func(t *testing.T) {
@@ -643,6 +712,9 @@ func TestTaskSubmitDetachFailsAndRefundsTheTask(t *testing.T) {
 					registerDetachMock(t)
 					answers = gateway.sendMock
 				}
+				if tc.name == "panic" {
+					panicOnReplies(t)
+				}
 				pending := answers(t.Context())
 				request := gateway.upstream.next(t)
 				answer := awaitDetachAnswer(t, pending)
@@ -651,6 +723,7 @@ func TestTaskSubmitDetachFailsAndRefundsTheTask(t *testing.T) {
 					request.reply <- *tc.reply
 				}
 				gateway.awaitStatus(t, model.TaskStatusFailure)
+				service.ShutdownTaskSubmissions(t.Context())
 				want := gateway.charged(0, reserved, [2]int{model.LogTypeRefund, detachQuota(detachReserved)})
 				gateway.awaitBalance(t, want)
 				failed := gateway.task(t)
@@ -720,17 +793,27 @@ func TestTaskSubmitDetachAndThePoller(t *testing.T) {
 	for _, funding := range detachFundings {
 		t.Run(funding+"/a running submission", func(t *testing.T) {
 			gateway := newDetachGateway(t, db, funding, detachAtOnce, false)
-			request, _ := gateway.detach(t)
+			request, task := gateway.detach(t)
 			gateway.awaitBalance(t, gateway.charged(detachReserved, reserved))
+			// Not even a task timeout shorter than the submission ends it.
+			previousTimeout := constant.TaskTimeoutMinutes
+			constant.TaskTimeoutMinutes = 1
+			defer func() { constant.TaskTimeoutMinutes = previousTimeout }()
+			require.NoError(t, db.Model(&model.Task{}).Where("id = ?", task.ID).Update("submit_time", time.Now().Unix()-600).Error)
 			before := gateway.row(t)
 			for range 25 {
 				service.RunTaskPollingOnce(t.Context(), nil)
 			}
+			waiting := task
+			require.NoError(t, pollTaskPluginImageTask(t.Context(), &waiting))
+			assert.Equal(t, task.Status, waiting.Status)
 			assert.Equal(t, before, gateway.row(t))
 			assert.Zero(t, gateway.upstream.queries.Load())
 			gateway.awaitBalance(t, gateway.charged(detachReserved, reserved))
 			request.reply <- detachVideo(5)
 			gateway.awaitStatus(t, model.TaskStatusSuccess)
+			require.NoError(t, pollTaskPluginImageTask(t.Context(), &waiting))
+			assert.Equal(t, model.TaskStatus(model.TaskStatusSuccess), waiting.Status, "a client waiting for an image reads the finished row")
 		})
 
 		t.Run(funding+"/a row whose process died", func(t *testing.T) {
@@ -749,7 +832,8 @@ func TestTaskSubmitDetachAndThePoller(t *testing.T) {
 			for range 3 {
 				service.RunTaskPollingOnce(t.Context(), nil)
 			}
-			failed := gateway.awaitStatus(t, model.TaskStatusFailure)
+			failed := gateway.task(t)
+			assert.Equal(t, model.TaskStatus(model.TaskStatusFailure), failed.Status)
 			assert.Equal(t, "Task timed out", failed.FailReason)
 			gateway.awaitBalance(t, gateway.charged(0, reserved, refunded))
 			assert.Zero(t, gateway.upstream.queries.Load())
@@ -761,7 +845,7 @@ func TestTaskSubmitDetachAndThePoller(t *testing.T) {
 			gateway.awaitBalance(t, gateway.charged(detachReserved, reserved))
 			gateway.setDeadline(t, task.ID, time.Now().Add(-time.Second))
 			service.RunTaskPollingOnce(t.Context(), nil)
-			gateway.awaitStatus(t, model.TaskStatusFailure)
+			require.Equal(t, model.TaskStatus(model.TaskStatusFailure), gateway.task(t).Status)
 			before := gateway.row(t)
 			request.reply <- detachVideo(8)
 			service.ShutdownTaskSubmissions(t.Context())
@@ -935,13 +1019,15 @@ func TestTaskSubmitDetachOnTheOtherEntryPoints(t *testing.T) {
 		request := gateway.upstream.next(t)
 		answer := awaitDetachAnswer(t, answers)
 		assert.Contains(t, []string{"queued", "in_progress"}, gjson.Get(answer.body, "status").Str, answer.body)
-		assert.True(t, gateway.task(t).PrivateData.ResponsesBackground)
+		path := "/v1/responses/" + gjson.Get(answer.body, "id").Str
+		retrieved := gateway.get(t, path)
+		assert.Contains(t, []string{"queued", "in_progress"}, gjson.Get(retrieved, "status").Str, retrieved)
+		assert.True(t, gjson.Get(retrieved, "background").Bool(), retrieved)
 		request.reply <- detachVideo(5)
 		finished := gateway.awaitStatus(t, model.TaskStatusSuccess)
 		assert.True(t, finished.PrivateData.ResponsesBackground)
-		retrieved := gateway.get(t, "/v1/responses/"+gjson.Get(answer.body, "id").Str)
+		retrieved = gateway.get(t, path)
 		assert.Equal(t, "completed", gjson.Get(retrieved, "status").Str, retrieved)
-		assert.True(t, gjson.Get(retrieved, "background").Bool(), retrieved)
 	})
 	t.Run("native route", func(t *testing.T) {
 		registerDetachMock(t)

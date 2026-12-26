@@ -266,6 +266,8 @@ func main() {
 	} else if err := controller.WaitForAccountEmails(ctx); err != nil {
 		common.SysError(common.LogText("Timed out waiting for account emails during shutdown"))
 	}
+	// Submissions that outlived their client's request end in the same window.
+	service.ShutdownTaskSubmissions(ctx)
 	// Refunds run after their handler returned, and batch mode only keeps
 	// deltas in memory: wait for the first, then write the second.
 	billingWaitTimeout := time.Duration(common.GetEnvOrDefault("SHUTDOWN_BILLING_WAIT_SECONDS", 5)) * time.Second

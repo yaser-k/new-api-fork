@@ -347,6 +347,7 @@ func TestOpenAISyncVideoRefusesWhatItCannotBill(t *testing.T) {
 			{map[string]any{"id": "job-2", "status": "completed", "videos": []any{}}, "the upstream returned no finished video"},
 			{map[string]any{"id": "job-3", "status": "failed", "error": map[string]any{"message": "prompt rejected"}}, "prompt rejected"},
 			{map[string]any{"id": "job-4", "status": "failed", "error": map[string]any{"message": "fetch https://objects.upstream.example/in.png failed at API.Upstream.Example"}}, "fetch [link removed] failed at [upstream]"},
+			{map[string]any{"id": "job-5", "request_id": "req-5a", "status": "failed", "error": map[string]any{"message": "job-5 (request req-5a): prompt rejected"}}, "[id removed] (request [id removed]): prompt rejected"},
 		} {
 			parsed, err := callJSON(t, plugin, []string{"parseSubmitResponse"}, driver, map[string]any{"statusCode": 200, "headers": map[string]any{}, "body": tc.body})
 			require.NoError(t, err, "a parse error would retry the generation on another channel")

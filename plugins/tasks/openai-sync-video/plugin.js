@@ -9,10 +9,12 @@
 // channel's Models setting (see MODELS_FIELD below). Neither needs a new
 // version of this file.
 //
-// The submission is the generation: a finished answer becomes a SUCCESS task
-// at once and is never polled. The upstream's video link and request id are
-// kept in private plugin state, never in task data or a failure reason, and
-// the video is served only through the gateway's content route.
+// The submission is the generation: its answer is the finished task, which is
+// never polled. A client waits for it for submitDetach.afterSeconds and then
+// gets the unfinished task, while the gateway goes on waiting. The upstream's
+// video link and request id are kept in private plugin state, never in task
+// data or a failure reason, and the video is served only through the
+// gateway's content route.
 //
 // Some models answer with the file itself as base64, which the gateway never
 // stores. An upstream that keeps its files is asked for them again at each
@@ -188,6 +190,9 @@ export const meta = {
   // answers below, with which the upstream refuses before any work.
   submitIdempotent: false,
   submitRetryStatuses: [500, 503],
+  // A generation takes from seconds to many minutes, longer than a proxy in
+  // front of the gateway keeps a silent request open.
+  submitDetach: { afterSeconds: 10, timeoutSeconds: 900 },
   // An inline file can exceed the host's reply limit; the response headers
   // still say which stored file it is.
   submitOversizedReply: true,
@@ -552,7 +557,11 @@ export function parseSubmitResponse(ctx, resp) {
     taskData.status = status || "failed";
     if (resolution) taskData.resolution = resolution;
     let reason = "the upstream returned no finished video";
-    if (message) reason = withoutLinks(message, ctx.baseUrl);
+    if (message) {
+      reason = withoutLinks(message, ctx.baseUrl);
+      // An id of one to three characters says nothing and may be in any word.
+      for (const id of [trimmed(body.id), trimmed(body.request_id), storedID]) if (id.length > 3) reason = reason.split(id).join("[id removed]");
+    }
     else if (inline && !FAILURE_WORDS.includes(status)) reason = "the generated video file could not be kept";
     return { taskId: taskId, taskData: taskData, immediate: { status: "FAILURE", reason: reason } };
   }
