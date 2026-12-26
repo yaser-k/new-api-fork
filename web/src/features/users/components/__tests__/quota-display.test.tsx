@@ -423,7 +423,7 @@ it('updates the header unit and converted amounts together when currency setting
   }
 })
 
-it('labels raw quota mode as tokens without introducing a currency symbol', () => {
+it('labels raw quota mode as units without introducing a currency symbol', async () => {
   useSystemConfigStore.getState().setConfig({
     currency: { ...DEFAULT_CURRENCY_CONFIG, quotaDisplayType: 'TOKENS' },
   })
@@ -433,12 +433,16 @@ it('labels raw quota mode as tokens without introducing a currency symbol', () =
     </I18nextProvider>
   )
   expect(
-    screen.getByRole('columnheader', { name: 'Available Balance (Tokens)' })
+    screen.getByRole('columnheader', { name: 'Available Balance (units)' })
   ).toBeInTheDocument()
   expect(
     within(screen.getAllByRole('cell')[0]).getByText('100')
   ).toBeInTheDocument()
   expect(
     within(screen.getAllByRole('cell')[0]).getByText('200')
+  ).toBeInTheDocument()
+  await userEvent.click(screen.getByRole('button'))
+  expect(
+    await screen.findByRole('dialog', { name: 'Quota (units)' })
   ).toBeInTheDocument()
 })

@@ -82,7 +82,8 @@ const SITE_FIGURES: Record<CurrencyDisplayType, Record<string, string>> = {
     usd: '750,000',
     // A price on a site that counts balance in quota is the quota it uses.
     billing: '750,000 units',
-    label: 'Tokens',
+    // The quota a balance is counted in is named by the interface text "units".
+    label: 'units',
     local: '$50',
     digits: '4',
   },
