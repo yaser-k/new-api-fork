@@ -21,7 +21,8 @@ export type HeaderNavAccessConfig = {
   requireAuth: boolean
 }
 
-export type HeaderNavContactConfig = {
+/** A module shown as a link to an address the administrator sets. */
+export type HeaderNavLinkConfig = {
   enabled: boolean
   link: string
 }
@@ -33,8 +34,9 @@ export type HeaderNavModulesConfig = {
   rankings: HeaderNavAccessConfig
   docs: boolean
   about: boolean
-  contact: HeaderNavContactConfig
-  [key: string]: boolean | HeaderNavAccessConfig | HeaderNavContactConfig
+  contact: HeaderNavLinkConfig
+  subscriptions: HeaderNavLinkConfig
+  [key: string]: boolean | HeaderNavAccessConfig | HeaderNavLinkConfig
 }
 
 export type SidebarSectionConfig = {
@@ -58,6 +60,10 @@ export const HEADER_NAV_DEFAULT: HeaderNavModulesConfig = {
   docs: true,
   about: true,
   contact: {
+    enabled: false,
+    link: '',
+  },
+  subscriptions: {
     enabled: false,
     link: '',
   },
@@ -111,6 +117,7 @@ const cloneHeaderNavDefault = (): HeaderNavModulesConfig => ({
   pricing: { ...HEADER_NAV_DEFAULT.pricing },
   rankings: { ...HEADER_NAV_DEFAULT.rankings },
   contact: { ...HEADER_NAV_DEFAULT.contact },
+  subscriptions: { ...HEADER_NAV_DEFAULT.subscriptions },
 })
 
 const parseAccessModule = (
@@ -160,6 +167,7 @@ export function parseHeaderNavModules(
       pricing: { ...base.pricing },
       rankings: { ...base.rankings },
       contact: { ...base.contact },
+      subscriptions: { ...base.subscriptions },
     }
 
     Object.entries(parsed).forEach(([key, raw]) => {
@@ -171,10 +179,10 @@ export function parseHeaderNavModules(
         result.rankings = parseAccessModule(raw, base.rankings)
         return
       }
-      if (key === 'contact') {
+      if (key === 'contact' || key === 'subscriptions') {
         if (raw && typeof raw === 'object') {
           const record = raw as Record<string, unknown>
-          result.contact = {
+          result[key] = {
             enabled: toBoolean(record.enabled, false),
             link: typeof record.link === 'string' ? record.link : '',
           }
