@@ -125,6 +125,18 @@ type StreamScannerOption func(*streamScannerConfig)
 
 type streamScannerConfig struct {
 	isFirstResponse func(data string) bool
+	upstreamFormat  relaycommon.UpstreamStreamFormat
+}
+
+// WithUpstreamStreamFormat names the format of the upstream's stream, so
+// that a data line the channel's upstream_cost_billing makes foreign (see
+// RelayInfo.ForeignStreamLine) stops here: the cost readers read it, and it
+// is neither counted as an event of the stream nor handed to the data
+// handler. On a channel without the setting every line goes on as before.
+func WithUpstreamStreamFormat(format relaycommon.UpstreamStreamFormat) StreamScannerOption {
+	return func(cfg *streamScannerConfig) {
+		cfg.upstreamFormat = format
+	}
 }
 
 // WithFirstResponsePredicate delays info.SetFirstResponseTime until a
@@ -279,6 +291,7 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 	type streamEvent struct {
 		data      string
 		heartbeat bool
+		foreign   bool
 	}
 	streamChan := make(chan streamEvent, 10)
 	sr := newStreamResult(info.StreamStatus)
@@ -316,6 +329,14 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 					}
 					return
 				}
+				continue
+			}
+
+			if event.foreign {
+				// The readers run here, where the data handler runs theirs
+				// on the lines of the format.
+				info.ObserveUpstreamCost(event.data)
+				info.CountWithheldStreamLine(event.data)
 				continue
 			}
 
@@ -395,13 +416,16 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 				continue
 			}
 			if data != "[DONE]" {
-				if info.IsFirstResponsePending() && (cfg.isFirstResponse == nil || cfg.isFirstResponse(data)) {
-					info.SetFirstResponseTime()
+				foreign := cfg.upstreamFormat != 0 && info.ForeignStreamLine(cfg.upstreamFormat, data)
+				if !foreign {
+					if info.IsFirstResponsePending() && (cfg.isFirstResponse == nil || cfg.isFirstResponse(data)) {
+						info.SetFirstResponseTime()
+					}
+					info.ReceivedResponseCount++
 				}
-				info.ReceivedResponseCount++
 
 				select {
-				case streamChan <- streamEvent{data: data}:
+				case streamChan <- streamEvent{data: data, foreign: foreign}:
 				case <-ctx.Done():
 					return
 				case <-stopChan:
