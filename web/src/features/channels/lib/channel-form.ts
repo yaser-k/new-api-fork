@@ -303,6 +303,10 @@ export const channelFormSchema = z
     allow_speed: z.boolean().optional(), // Anthropic: speed mode control
     claude_beta_query: z.boolean().optional(), // Anthropic: beta query passthrough
     response_drop_fields: z.string().optional(), // Anthropic: JSON paths removed from forwarded answers, one per line
+    upstream_cost_billing: z
+      .string()
+      .optional()
+      .refine(isOptionalJsonObject, ERROR_MESSAGES.INVALID_JSON), // OpenAI/Anthropic: charge the cost the upstream reports, as a JSON object
     ollama_openai_chat: z.boolean().optional(), // Ollama: OpenAI-compatible /v1/chat/completions instead of native /api/chat
     disable_task_polling_sleep: z.boolean().optional(),
     // Upstream model update settings (stored in settings JSON)
@@ -512,6 +516,7 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   allow_speed: false,
   claude_beta_query: false,
   response_drop_fields: '',
+  upstream_cost_billing: '',
   ollama_openai_chat: false,
   disable_task_polling_sleep: false,
   upstream_model_update_check_enabled: false,
@@ -602,6 +607,7 @@ export function transformChannelToFormDefaults(
   let allowSpeed = false
   let claudeBetaQuery = false
   let responseDropFields = ''
+  let upstreamCostBilling = ''
   let ollamaOpenAIChat = false
   let disableTaskPollingSleep = false
   let upstreamModelUpdateCheckEnabled = false
@@ -636,6 +642,9 @@ export function transformChannelToFormDefaults(
       claudeBetaQuery = parsed.claude_beta_query === true
       responseDropFields = Array.isArray(parsed.response_drop_fields)
         ? parsed.response_drop_fields.join('\n')
+        : ''
+      upstreamCostBilling = isJsonObjectValue(parsed.upstream_cost_billing)
+        ? JSON.stringify(parsed.upstream_cost_billing, null, 2)
         : ''
       ollamaOpenAIChat = parsed.ollama_openai_chat === true
       disableTaskPollingSleep = parsed.disable_task_polling_sleep === true
@@ -710,6 +719,7 @@ export function transformChannelToFormDefaults(
     allow_speed: allowSpeed,
     claude_beta_query: claudeBetaQuery,
     response_drop_fields: responseDropFields,
+    upstream_cost_billing: upstreamCostBilling,
     ollama_openai_chat: ollamaOpenAIChat,
     disable_task_polling_sleep: disableTaskPollingSleep,
     allow_safety_identifier: allowSafetyIdentifier,
@@ -895,6 +905,18 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
     settingsObj.response_drop_fields = responseDropFields
   } else {
     delete settingsObj.response_drop_fields
+  }
+
+  // A channel type without the field keeps what it has saved.
+  if (FIELD_PASSTHROUGH_TYPES.has(formData.type)) {
+    const upstreamCostBilling = parseOptionalJson(
+      formData.upstream_cost_billing
+    )
+    if (isJsonObjectValue(upstreamCostBilling)) {
+      settingsObj.upstream_cost_billing = upstreamCostBilling
+    } else {
+      delete settingsObj.upstream_cost_billing
+    }
   }
 
   // Only the Anthropic adaptor supports forcing the Claude beta query.
