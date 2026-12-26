@@ -6780,6 +6780,7 @@
     "The gateway rejected this plugin": "ゲートウェイがこのプラグインを拒否しました",
     "The guide must start with a level-1 heading": "ガイドはレベル 1 の見出しで始めてください",
     "The installed plugin or the marketplace release changed after review.": "確認後に、インストール済みのプラグインまたはマーケットのバージョンが変更されました。",
+    "The key uses your account's group, and moves with it when that group changes.": "このキーはアカウントのグループを使用し、グループが変わるとそれに従います。",
     "The keys and API addresses of the channels that use it": "このプラグインを使うチャネルのキーと API アドレス",
     "The language in the metadata does not match the file": "メタデータの言語がファイルと一致しません",
     "The legacy token stops working on {{date}}. Create a new token to replace it.": "旧形式のトークンは {{date}} に使用できなくなります。新しいトークンを作成して置き換えてください。",
