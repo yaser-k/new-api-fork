@@ -99,6 +99,7 @@ type Meta struct {
 	Upstreams            []string                    `json:"upstreams,omitempty"`
 	SubmitIdempotent     *bool                       `json:"submitIdempotent,omitempty"`
 	SubmitRetryStatuses  []int                       `json:"submitRetryStatuses,omitempty"`
+	SubmitOversizedReply bool                        `json:"submitOversizedReply,omitempty"`
 	EarlyNativeError     bool                        `json:"earlyNativeError,omitempty"`
 	Routes               []Route                     `json:"routes"`
 	Protocols            []ProtocolClaim             `json:"protocols"`
@@ -809,7 +810,7 @@ func CompilePlugin(source string, options Options) (*LoadedPlugin, error) {
 
 // taskOnlyMetaFields are the manifest fields only a task part reads. A
 // provider without a task part may declare routes only for reads.
-var taskOnlyMetaFields = []string{"routes", "protocols", "fetchMode", "submitResponseTypes", "usageSchema", "usageExamples", "usageProfiles", "auth", "channelTypes", "upstreams", "earlyNativeError", "submitIdempotent", "submitRetryStatuses"}
+var taskOnlyMetaFields = []string{"routes", "protocols", "fetchMode", "submitResponseTypes", "usageSchema", "usageExamples", "usageProfiles", "auth", "channelTypes", "upstreams", "earlyNativeError", "submitIdempotent", "submitRetryStatuses", "submitOversizedReply"}
 
 // ProviderHooks are the optional credential, relay and channel exports of a
 // plugin.
@@ -978,7 +979,7 @@ func (e *UnknownMetaFieldError) Error() string {
 var metaFields = []string{
 	"requiredCapabilities", "submitResponseTypes", "sortPriority", "website", "apiVersion", "key", "name", "icon",
 	"description", "version", "author", "baseUrl", "channelTypes", "models", "fetchMode", "allowedHosts", "upstreams", "earlyNativeError",
-	"submitIdempotent", "submitRetryStatuses", "routes", "protocols", "usageSchema", "usageExamples", "usageProfiles", "auth", "relay", "configSchema", "optional",
+	"submitIdempotent", "submitRetryStatuses", "submitOversizedReply", "routes", "protocols", "usageSchema", "usageExamples", "usageProfiles", "auth", "relay", "configSchema", "optional",
 	"scope", "samples", "channelConfig", "keyHint",
 }
 
@@ -1113,6 +1114,11 @@ func decodeMeta(value any) (Meta, error) {
 	}
 	if meta.SubmitRetryStatuses, err = submitRetryStatusesMetaField(object); err != nil {
 		return Meta{}, err
+	}
+	if value, exists := object["submitOversizedReply"]; exists {
+		if meta.SubmitOversizedReply, ok = value.(bool); !ok {
+			return Meta{}, fmt.Errorf("plugin meta submitOversizedReply must be a boolean")
+		}
 	}
 	meta.Routes, err = decodeRoutes(object["routes"])
 	if err != nil {

@@ -2453,7 +2453,7 @@ func TestTaskSubmitReplyAboveTheLimitReachesAPluginThatTakesIt(t *testing.T) {
 	const limit = 1 << 20
 	source := strings.Replace(mockPlugin, `taskData: {accepted: true, status: resp.statusCode},`,
 		`taskData: {status: resp.statusCode, id: (resp.headers["X-Upstream-Request"] || [])[0], body: resp.body === null ? "null" : typeof resp.body, tooLarge: resp.bodyTooLarge === undefined ? "absent" : resp.bodyTooLarge},`, 1)
-	source = strings.Replace(source, `return {taskId: resp.body.id,`, `return {taskId: "upstream",`, 1)
+	source = strings.Replace(source, `taskId: resp.body.id,`, `taskId: "upstream",`, 1)
 	for _, tc := range []struct {
 		name, metadata string
 		size           int

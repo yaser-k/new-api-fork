@@ -123,6 +123,10 @@ type TaskContentRequest struct {
 	// then its media type.
 	ContentPath []any
 	MimeType    string
+	// Unavailable, when set, says there is nothing to fetch: the artifact is
+	// gone ("gone") or cannot be fetched for now ("temporary"). No other field
+	// is set with it.
+	Unavailable string
 }
 
 type TaskContentRequestProvider interface {

@@ -523,6 +523,7 @@ func (a *TaskAdaptor) ParseResponse(c *gin.Context, resp *http.Response, info *r
 		return nil, service.TaskErrorWrapperLocal(fmt.Errorf("unexpected SSE response for a JSON submission"), "plugin_submit_response_invalid", http.StatusBadGateway)
 	}
 	replyLimit := submitReplyLimit(c)
+	bodyTooLarge := false
 	if eventStream {
 		// Every failure after accepting this stream is non-retryable: the
 		// upstream may already have performed billable work.
@@ -542,12 +543,19 @@ func (a *TaskAdaptor) ParseResponse(c *gin.Context, resp *http.Response, info *r
 		var body []byte
 		body, err = io.ReadAll(io.LimitReader(resp.Body, replyLimit+1))
 		if err == nil && int64(len(body)) > replyLimit {
-			err = fmt.Errorf("task submit response exceeds size limit")
+			// A plugin that declares submitOversizedReply reads such a reply by
+			// its status and headers alone.
+			bodyTooLarge = a.plugin.Meta.SubmitOversizedReply
+			if !bodyTooLarge {
+				err = fmt.Errorf("task submit response exceeds size limit")
+			}
 		}
-		responseBody = string(body)
-		var decoded any
-		if err == nil && common.Unmarshal(body, &decoded) == nil {
-			responseBody = decoded
+		if !bodyTooLarge {
+			responseBody = string(body)
+			var decoded any
+			if err == nil && common.Unmarshal(body, &decoded) == nil {
+				responseBody = decoded
+			}
 		}
 	}
 	if err != nil {
@@ -557,7 +565,7 @@ func (a *TaskAdaptor) ParseResponse(c *gin.Context, resp *http.Response, info *r
 	}
 	headers := make(map[string][]string, len(resp.Header))
 	maps.Copy(headers, resp.Header)
-	parsed, err := a.plugin.CallParseSubmitResponse(c.Request.Context(), a.submitContext(c, info), pluginkit.SubmitResponse{StatusCode: resp.StatusCode, Headers: headers, Body: responseBody})
+	parsed, err := a.plugin.CallParseSubmitResponse(c.Request.Context(), a.submitContext(c, info), pluginkit.SubmitResponse{StatusCode: resp.StatusCode, Headers: headers, Body: responseBody, BodyTooLarge: bodyTooLarge})
 	if errors.Is(err, pluginkit.ErrSubmitClientResponse) {
 		return nil, service.TaskErrorWrapperLocal(err, "plugin_submit_response_invalid", http.StatusBadGateway)
 	}
@@ -1167,6 +1175,12 @@ func (a *TaskAdaptor) BuildContentRequest(ctx context.Context, task *model.Task,
 	descriptor, err := a.plugin.CallRequestDescriptor(fetchContext, "buildContentRequest", hookContext)
 	if err != nil {
 		return nil, err
+	}
+	if descriptor.Unavailable != "" {
+		if descriptor.URL != "" || (descriptor.Unavailable != pluginkit.UnavailableGone && descriptor.Unavailable != pluginkit.UnavailableTemporary) {
+			return nil, fmt.Errorf("plugin returned an invalid artifact unavailable value")
+		}
+		return &channel.TaskContentRequest{Unavailable: descriptor.Unavailable}, nil
 	}
 	method := strings.ToUpper(strings.TrimSpace(descriptor.Method))
 	if method == "" {
