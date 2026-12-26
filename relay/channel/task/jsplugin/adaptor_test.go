@@ -2433,6 +2433,96 @@ func TestTaskSubmitReplyLimitFollowsResultRetention(t *testing.T) {
 	}
 }
 
+// countingReader reports how much of an upstream reply the host read.
+type countingReader struct {
+	reader io.Reader
+	read   int
+}
+
+func (r *countingReader) Read(p []byte) (int, error) {
+	n, err := r.reader.Read(p)
+	r.read += n
+	return n, err
+}
+
+// TestTaskSubmitReplyAboveTheLimitReachesAPluginThatTakesIt keeps the size
+// error for every plugin but one that declares submitOversizedReply, which
+// gets the status and the headers instead. The host reads no more of the
+// reply than the limit and one byte.
+func TestTaskSubmitReplyAboveTheLimitReachesAPluginThatTakesIt(t *testing.T) {
+	const limit = 1 << 20
+	source := strings.Replace(mockPlugin, `taskData: {accepted: true, status: resp.statusCode},`,
+		`taskData: {status: resp.statusCode, id: (resp.headers["X-Upstream-Request"] || [])[0], body: resp.body === null ? "null" : typeof resp.body, tooLarge: resp.bodyTooLarge === undefined ? "absent" : resp.bodyTooLarge},`, 1)
+	source = strings.Replace(source, `return {taskId: resp.body.id,`, `return {taskId: "upstream",`, 1)
+	for _, tc := range []struct {
+		name, metadata string
+		size           int
+		wantData       string
+		wantErr        string
+	}{
+		{"a plugin without the declaration", "", 3 << 20, "", "task submit response exceeds size limit"},
+		{"a plugin that declares false", `submitOversizedReply: false, `, 3 << 20, "", "task submit response exceeds size limit"},
+		{"above the limit", `submitOversizedReply: true, `, 3 << 20, `{"status":200,"id":"req-1","body":"null","tooLarge":true}`, ""},
+		{"one byte above the limit", `submitOversizedReply: true, `, limit + 1, `{"status":200,"id":"req-1","body":"null","tooLarge":true}`, ""},
+		{"at the limit", `submitOversizedReply: true, `, limit, `{"status":200,"id":"req-1","body":"object","tooLarge":"absent"}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plugin, err := pluginruntime.CompilePlugin(strings.Replace(source, "apiVersion: 1,", "apiVersion: 1, "+tc.metadata, 1), pluginruntime.Options{})
+			require.NoError(t, err)
+			info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{}, TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
+			adaptor := New(plugin)
+			adaptor.Init(info)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+			const prefix, suffix = `{"id":"upstream-1","videos":[{"b64_video":"`, `"}]}`
+			reply := &countingReader{reader: strings.NewReader(prefix + strings.Repeat("A", tc.size-len(prefix)-len(suffix)) + suffix)}
+			parsed, taskErr := adaptor.ParseResponse(c, &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}, "X-Upstream-Request": {"req-1"}}, Body: io.NopCloser(reply)}, info)
+			assert.LessOrEqual(t, reply.read, limit+1, "the host never holds more than the limit")
+			if tc.wantErr != "" {
+				require.NotNil(t, taskErr)
+				assert.ErrorContains(t, taskErr.Error, tc.wantErr)
+				return
+			}
+			require.Nil(t, taskErr)
+			assert.JSONEq(t, tc.wantData, string(parsed.TaskData))
+		})
+	}
+}
+
+// buildContentRequest may name no request at all: the artifact is gone, or
+// cannot be read for now.
+func TestTaskAdaptorBuildContentRequestUnavailable(t *testing.T) {
+	task := &model.Task{TaskID: "task", Status: model.TaskStatusSuccess, Data: []byte(`{}`)}
+	for _, capability := range []string{"", `requiredCapabilities: ["json-order@1"], `} {
+		for _, tc := range []struct {
+			descriptor, wantError string
+		}{
+			{`{unavailable: "later"}`, "unavailable"},
+			{`{unavailable: "gone", url: "https://provider.example/a.mp4"}`, "unavailable"},
+			{`{unavailable: "gone"}`, ""},
+			{`{unavailable: "temporary"}`, ""},
+		} {
+			t.Run(capability+tc.descriptor, func(t *testing.T) {
+				source := strings.Replace(mockPlugin, `export function buildContentRequest() { throw new Error("artifact_not_found"); }`,
+					`export function buildContentRequest() { return `+tc.descriptor+`; }`, 1)
+				source = strings.Replace(source, "apiVersion: 1,", "apiVersion: 1, "+capability, 1)
+				plugin, err := pluginruntime.CompilePlugin(source, pluginruntime.Options{})
+				require.NoError(t, err)
+				adaptor := New(plugin)
+				adaptor.Init(&relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelBaseUrl: "https://provider.example", ApiKey: "key"}})
+				descriptor, err := adaptor.BuildContentRequest(t.Context(), task, "video", channel.TaskArtifactClientRequest{Method: http.MethodGet})
+				if tc.wantError != "" {
+					require.ErrorContains(t, err, tc.wantError)
+					return
+				}
+				require.NoError(t, err)
+				require.NotNil(t, descriptor)
+				assert.Empty(t, descriptor.URL)
+			})
+		}
+	}
+}
+
 func TestTaskSubmitStreamCancellationClosesReader(t *testing.T) {
 	plugin, err := pluginruntime.CompilePlugin(documentStreamPlugin, pluginruntime.Options{})
 	require.NoError(t, err)
