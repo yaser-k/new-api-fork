@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -504,6 +505,45 @@ func getUserGroupByIdTx(tx *gorm.DB, userId int) (string, error) {
 	return group, nil
 }
 
+// moveToRemainingSubscriptionGroupTx applies the subscription group order to a
+// user whose subscriptions ended while others stay active: the user's group
+// becomes the highest-ranked upgrade group among those that remain. ended
+// holds the upgrade groups of the subscriptions that ended, and endingId the
+// one of them still stored as active, if any. The group stays when the order
+// does not name it, names none of ended or none of the remaining groups, and
+// when it ranks above them all and above ended, so that no subscription that
+// ended gave it. It returns the new group, or "" when the group stays.
+func moveToRemainingSubscriptionGroupTx(tx *gorm.DB, order []string, userId int, now int64, endingId int, currentGroup string, ended ...string) (string, error) {
+	currentRank := slices.Index(order, currentGroup)
+	endedRank := -1
+	for _, group := range ended {
+		endedRank = max(endedRank, slices.Index(order, group))
+	}
+	if currentRank < 0 || endedRank < 0 {
+		return "", nil
+	}
+	var remaining []string
+	if err := tx.Model(&UserSubscription{}).
+		Where("user_id = ? AND status = ? AND end_time > ? AND id <> ? AND upgrade_group <> ''", userId, "active", now, endingId).
+		Pluck("upgrade_group", &remaining).Error; err != nil {
+		return "", err
+	}
+	target, targetRank := "", -1
+	for _, group := range remaining {
+		if rank := slices.Index(order, group); rank > targetRank {
+			target, targetRank = group, rank
+		}
+	}
+	if targetRank < 0 || targetRank == currentRank || (targetRank < currentRank && endedRank < currentRank) {
+		return "", nil
+	}
+	if err := tx.Model(&User{}).Where("id = ?", userId).
+		Update("group", target).Error; err != nil {
+		return "", err
+	}
+	return target, nil
+}
+
 func downgradeUserGroupForSubscriptionTx(tx *gorm.DB, sub *UserSubscription, now int64) (string, error) {
 	if tx == nil || sub == nil {
 		return "", errors.New("invalid downgrade args")
@@ -525,7 +565,15 @@ func downgradeUserGroupForSubscriptionTx(tx *gorm.DB, sub *UserSubscription, now
 		Order("end_time desc, id desc").
 		Limit(1).
 		Find(&activeSub)
+	order := operation_setting.GetSubscriptionGroupOrder()
 	if activeQuery.Error == nil && activeQuery.RowsAffected > 0 {
+		// Under a subscription group order the user moves to the highest group
+		// the remaining subscriptions give.
+		return moveToRemainingSubscriptionGroupTx(tx, order, sub.UserId, now, sub.Id, currentGroup, upgradeGroup)
+	}
+	// An ending never takes away a group the subscription did not give: one the
+	// subscription group order ranks above its own.
+	if rank := slices.Index(order, upgradeGroup); rank >= 0 && slices.Index(order, currentGroup) > rank {
 		return "", nil
 	}
 	// Determine the downgrade target: an explicit downgrade group takes precedence,
@@ -588,7 +636,9 @@ func CreateUserSubscriptionFromPlanTx(tx *gorm.DB, userId int, plan *Subscriptio
 		if err != nil {
 			return nil, err
 		}
-		if currentGroup != upgradeGroup {
+		// A plan never moves a user to a group the subscription group order
+		// ranks below the one the user is in.
+		if currentGroup != upgradeGroup && !operation_setting.SubscriptionGroupBelow(upgradeGroup, currentGroup) {
 			prevGroup = currentGroup
 			if err := tx.Model(&User{}).Where("id = ?", userId).
 				Update("group", upgradeGroup).Error; err != nil {
@@ -1267,9 +1317,19 @@ func ExpireDueSubscriptions(limit int) (int, error) {
 			userIds[sub.UserId] = struct{}{}
 		}
 	}
+	order := operation_setting.GetSubscriptionGroupOrder()
 	for userId := range userIds {
 		cacheGroup := ""
 		err := DB.Transaction(func(tx *gorm.DB) error {
+			// The subscription group order needs the groups of the subscriptions that end here.
+			var endedGroups []string
+			if len(order) > 0 {
+				if err := tx.Model(&UserSubscription{}).
+					Where("user_id = ? AND status = ? AND end_time > 0 AND end_time <= ?", userId, "active", now).
+					Pluck("upgrade_group", &endedGroups).Error; err != nil {
+					return err
+				}
+			}
 			res := tx.Model(&UserSubscription{}).
 				Where("user_id = ? AND status = ? AND end_time > 0 AND end_time <= ?", userId, "active", now).
 				Updates(map[string]any{
@@ -1289,7 +1349,17 @@ func ExpireDueSubscriptions(limit int) (int, error) {
 				Limit(1).
 				Find(&activeSub)
 			if activeQuery.Error == nil && activeQuery.RowsAffected > 0 {
-				return nil
+				// Under a subscription group order the user moves to the highest
+				// group the remaining subscriptions give.
+				if len(order) == 0 {
+					return nil
+				}
+				currentGroup, err := getUserGroupByIdTx(tx, userId)
+				if err != nil {
+					return err
+				}
+				cacheGroup, err = moveToRemainingSubscriptionGroupTx(tx, order, userId, now, 0, currentGroup, endedGroups...)
+				return err
 			}
 
 			// Find the most recently expired subscription that defines a group transition
@@ -1306,6 +1376,15 @@ func ExpireDueSubscriptions(limit int) (int, error) {
 			currentGroup, err := getUserGroupByIdTx(tx, userId)
 			if err != nil {
 				return err
+			}
+			// An ending never takes away a group the ended subscriptions did not
+			// give: one the subscription group order ranks above all of theirs.
+			endedRank := slices.Index(order, strings.TrimSpace(lastExpired.UpgradeGroup))
+			for _, group := range endedGroups {
+				endedRank = max(endedRank, slices.Index(order, group))
+			}
+			if endedRank >= 0 && slices.Index(order, currentGroup) > endedRank {
+				return nil
 			}
 			// An explicit downgrade group takes precedence; otherwise revert to the
 			// group held before purchase (legacy behavior, only when the subscription
