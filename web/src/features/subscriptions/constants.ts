@@ -28,6 +28,7 @@ export const DURATION_UNITS = [
   { value: 'day', labelKey: 'days' },
   { value: 'hour', labelKey: 'hours' },
   { value: 'custom', labelKey: 'Custom (seconds)' },
+  { value: 'none', labelKey: 'No time limit' },
 ] as const
 
 export const RESET_PERIODS = [

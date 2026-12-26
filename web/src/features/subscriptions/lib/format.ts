@@ -81,6 +81,7 @@ export function formatDuration(
 ): string {
   const count = (value: number) => formatFixed(value, 0, locale)
   const unit = plan?.duration_unit || 'month'
+  if (unit === 'none') return t('No time limit')
   const value = plan?.duration_value || 1
   const unitLabels: Record<string, string> = {
     year: t('years'),
@@ -127,6 +128,14 @@ export function formatResetPeriod(
     return `${count(seconds)} ${t('seconds')}`
   }
   return t('No Reset')
+}
+
+/**
+ * True for a subscription with no end date: it has no end time while it is
+ * active, and ends when its quota is used up.
+ */
+export function hasNoEndDate(subscription?: { end_time?: number }): boolean {
+  return !subscription?.end_time
 }
 
 /** Solar Hijri for a Persian locale from `toIntlLocale`, see `formatDisplayDate` */
