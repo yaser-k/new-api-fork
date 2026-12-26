@@ -167,14 +167,18 @@ type ChannelOtherSettings struct {
 	// finish reason or usage fails so that another channel can answer. Unset,
 	// such answers are billed on the estimate.
 	InterruptedAnswer InterruptedAnswerPolicy `json:"interrupted_answer,omitempty"`
-	// UpstreamCostBilling charges a request the cost its upstream reports in
-	// the answer, times the markup of its group, in place of the table charge.
-	// Unset, every request is charged the table charge.
+	// UpstreamCostBilling charges a request what it cost at the upstream,
+	// times the markup of its group, in place of the table charge: the cost
+	// the upstream reports in the answer, or a stated share of the table
+	// charge. Unset, every request is charged the table charge.
 	UpstreamCostBilling *UpstreamCostBilling `json:"upstream_cost_billing,omitempty"`
 }
 
-// UpstreamCostBilling is the upstream_cost_billing channel setting, for an
-// upstream that reports with every answer what that request cost.
+// UpstreamCostBilling is the upstream_cost_billing channel setting. It knows
+// a request's cost in one of two ways, and carries exactly one of them:
+// Readers, for an upstream that reports with every answer what that request
+// cost, or TableShare, for an upstream that reports none and sells at a fixed
+// share of the table's prices.
 type UpstreamCostBilling struct {
 	// Markup multiplies the reported cost for a group MarkupByGroup does not
 	// name: a finite number above 0. It may be left out when MarkupByGroup
@@ -185,14 +189,19 @@ type UpstreamCostBilling struct {
 	MarkupByGroup map[string]float64 `json:"markup_by_group,omitempty"`
 	// Readers say where an answer carries its cost. They are tried in order
 	// on a buffered answer and on every data line of a stream.
-	Readers []UpstreamCostReader `json:"readers"`
+	Readers []UpstreamCostReader `json:"readers,omitempty"`
+	// TableShare makes the request's cost the table charge it would have at
+	// a group ratio of 1, times this share: a finite number above 0. No
+	// answer is read for a cost and no line of a stream is kept from the
+	// client.
+	TableShare float64 `json:"table_share,omitempty"`
 	// Cap keeps the charge at or below the table charge.
 	Cap bool `json:"cap,omitempty"`
 	// ForwardEventTypes names event types of the upstream's own that a
 	// Messages or Responses stream forwards although they are none of the
-	// stream's format. While the setting is in force, an event of any other
-	// type that the format does not have is read by the readers and kept
-	// from the client.
+	// stream's format. While a setting with Readers is in force, an event of
+	// any other type that the format does not have is read by the readers
+	// and kept from the client.
 	ForwardEventTypes []string `json:"forward_event_types,omitempty"`
 	// malformed is why the saved value cannot be used; such a setting is off.
 	malformed error
@@ -235,7 +244,10 @@ func parseUpstreamCostBilling(data []byte) (UpstreamCostBilling, error) {
 	var markupByGroup map[string]*float64
 	var readers []map[string]json.RawMessage
 	var forwardEventTypes []*string
+	var tableShare *float64
 	_, hasMarkup := members["markup"]
+	_, hasReaders := members["readers"]
+	_, hasForwardEventTypes := members["forward_event_types"]
 	for member, value := range members {
 		var err error
 		switch member {
@@ -247,6 +259,10 @@ func parseUpstreamCostBilling(data []byte) (UpstreamCostBilling, error) {
 			err = kitutil.Unmarshal(value, &readers)
 		case "cap":
 			err = kitutil.Unmarshal(value, &billing.Cap)
+		case "table_share":
+			if kitutil.Unmarshal(value, &tableShare) != nil || tableShare == nil {
+				return billing, errTableShare
+			}
 		case "forward_event_types":
 			if kitutil.Unmarshal(value, &forwardEventTypes) != nil || strings.TrimSpace(string(value)) == "null" {
 				return billing, errForwardEventTypes
@@ -281,6 +297,22 @@ func parseUpstreamCostBilling(data []byte) (UpstreamCostBilling, error) {
 			return billing, errForwardEventTypes
 		}
 		billing.ForwardEventTypes = append(billing.ForwardEventTypes, *eventType)
+	}
+	if tableShare != nil {
+		if *tableShare <= 0 || math.IsNaN(*tableShare) || math.IsInf(*tableShare, 0) {
+			return billing, errTableShare
+		}
+		if hasReaders {
+			return billing, fmt.Errorf("upstream_cost_billing takes readers or table_share, not both")
+		}
+		if hasForwardEventTypes {
+			return billing, fmt.Errorf("upstream_cost_billing.forward_event_types needs readers: table_share reads no stream")
+		}
+		billing.TableShare = *tableShare
+		return billing, nil
+	}
+	if !hasReaders {
+		return billing, fmt.Errorf("upstream_cost_billing needs readers or table_share")
 	}
 	if len(readers) == 0 {
 		return billing, fmt.Errorf("upstream_cost_billing.readers must list at least one reader")
@@ -324,6 +356,9 @@ func parseUpstreamCostBilling(data []byte) (UpstreamCostBilling, error) {
 // event type names.
 var errForwardEventTypes = errors.New("upstream_cost_billing.forward_event_types must be a list of non-empty strings")
 
+// errTableShare refuses a table_share that is no share of the table charge.
+var errTableShare = errors.New("upstream_cost_billing.table_share must be a finite number above 0")
+
 // ValidateUpstreamCostBilling refuses a malformed upstream_cost_billing where
 // a channel is saved.
 func (s *ChannelOtherSettings) ValidateUpstreamCostBilling() error {
@@ -340,7 +375,10 @@ func (s *ChannelOtherSettings) ChargesUpstreamCost() *UpstreamCostBilling {
 		return nil
 	}
 	billing := s.UpstreamCostBilling
-	if billing.malformed != nil || len(billing.Readers) == 0 {
+	// One way to know the cost, never both and never neither.
+	reads := len(billing.Readers) > 0
+	derives := billing.TableShare > 0 && !math.IsInf(billing.TableShare, 0)
+	if billing.malformed != nil || reads == derives {
 		return nil
 	}
 	if len(billing.MarkupByGroup) == 0 &&
