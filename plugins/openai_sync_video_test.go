@@ -427,10 +427,11 @@ func TestOpenAISyncVideoAcceptsAFileNotAWord(t *testing.T) {
 			refused = append(refused, answer{name + " under " + word, true, syncVideoRequestID, map[string]any{"status": word, "request_id": syncVideoRequestID, "videos": []any{video}}, noVideo})
 		}
 	}
-	for _, member := range []string{"b64_video", "b64_json"} {
+	dataURL := map[string]any{"url": "data:video/mp4;base64," + syncVideoInlineBase64}
+	for name, video := range map[string]map[string]any{"b64_video": inline, "b64_json": {"b64_json": syncVideoInlineBase64}, "a data URL": dataURL} {
 		refused = append(refused,
-			answer{member + " without the lookup", false, syncVideoRequestID, map[string]any{"status": "succeeded", "request_id": syncVideoRequestID, "videos": []any{map[string]any{member: syncVideoInlineBase64}}, "usage": map[string]any{}}, notKept},
-			answer{member + " without a request id", true, "", map[string]any{"status": "succeeded", "videos": []any{map[string]any{member: syncVideoInlineBase64}}, "usage": map[string]any{}}, notKept})
+			answer{name + " without the lookup", false, syncVideoRequestID, map[string]any{"status": "succeeded", "request_id": syncVideoRequestID, "videos": []any{video}, "usage": map[string]any{}}, notKept},
+			answer{name + " without a request id", true, "", map[string]any{"status": "succeeded", "videos": []any{video}, "usage": map[string]any{}}, notKept})
 	}
 	for _, id := range []string{"..", "a\nb", strings.Repeat("a", 257)} {
 		refused = append(refused, answer{fmt.Sprintf("an unusable request id %.8q", id), true, id, map[string]any{"status": "succeeded", "videos": []any{inline}}, notKept})
@@ -462,6 +463,7 @@ func TestOpenAISyncVideoAcceptsAFileNotAWord(t *testing.T) {
 		{"a link with the lookup", true, "", map[string]any{"id": "job", "status": "completed", "request_id": syncVideoRequestID, "videos": []any{link}}, "job", map[string]any{"request_id": syncVideoRequestID, "video_url": syncVideoLink}},
 		{"an inline file, id in the body", true, "header-id", map[string]any{"status": "succeeded", "request_id": syncVideoRequestID, "videos": []any{inline}, "usage": map[string]any{}}, syncVideoRequestID, map[string]any{"request_id": syncVideoRequestID}},
 		{"an inline file, id in the header alone", true, syncVideoRequestID, map[string]any{"status": "succeeded", "videos": []any{map[string]any{"b64_json": syncVideoInlineBase64}}}, syncVideoRequestID, map[string]any{"request_id": syncVideoRequestID}},
+		{"a data URL is an inline file", true, "", map[string]any{"status": "completed", "request_id": syncVideoRequestID, "videos": []any{dataURL}}, syncVideoRequestID, map[string]any{"request_id": syncVideoRequestID}},
 		{"an unknown member under completed", true, "", map[string]any{"status": "completed", "request_id": syncVideoRequestID, "videos": []any{unknownMember}}, syncVideoRequestID, map[string]any{"request_id": syncVideoRequestID}},
 		{"an unknown member under succeeded, id in the header alone", true, syncVideoRequestID, map[string]any{"status": "Succeeded", "videos": []any{map[string]any{"source": map[string]any{"handle": "a"}}}}, syncVideoRequestID, map[string]any{"request_id": syncVideoRequestID}},
 	} {
