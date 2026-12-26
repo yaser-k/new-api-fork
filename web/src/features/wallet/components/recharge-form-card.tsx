@@ -38,7 +38,7 @@ import {
 import { usePaymentCurrencyName } from '@/hooks/use-payment-currency-name'
 import { usePurchaseHelpLink } from '@/hooks/use-purchase-help-link'
 import { toIntlLocale } from '@/i18n/languages'
-import { withPaymentCurrencyName } from '@/lib/currency'
+import { isolateCurrencySymbol, withPaymentCurrencyName } from '@/lib/currency'
 import { formatFixed, formatNumber } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { useSystemConfigStore } from '@/stores/system-config-store'
@@ -139,6 +139,9 @@ export function RechargeFormCard({
   const quotaAmounts =
     quotaStep === undefined ? undefined : { quotaPerUnit: quotaStep }
   const amountOffStep = !isTopupAmountOnStep(topupAmount, quotaStep)
+  // A site that counts balance in quota may name what a pack's number counts.
+  // The text "Pack_unit" ships empty: without a site's text, no word is shown.
+  const packUnit = quotaAmounts ? t('Pack_unit', { defaultValue: '' }) : ''
 
   useEffect(() => {
     // Empty string must survive, otherwise the field can never be cleared
@@ -292,8 +295,21 @@ export function RechargeFormCard({
                           onClick={() => onSelectPreset(preset)}
                         >
                           <div className='flex w-full flex-wrap items-center justify-between gap-x-2'>
-                            <div className='text-base font-semibold sm:text-lg'>
-                              {formatNumber(displayValue, locale)}
+                            <div
+                              data-slot='pack-amount'
+                              className='flex min-w-0 flex-wrap items-baseline gap-x-1'
+                            >
+                              <span className='text-base font-semibold sm:text-lg'>
+                                {formatNumber(displayValue, locale)}
+                              </span>
+                              {packUnit && (
+                                <>
+                                  {' '}
+                                  <span className='text-muted-foreground text-xs font-normal break-words sm:text-sm'>
+                                    {isolateCurrencySymbol(packUnit)}
+                                  </span>
+                                </>
+                              )}
                             </div>
                             {hasDiscount && (
                               <div className='text-xs font-medium text-green-600'>
