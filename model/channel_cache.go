@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -120,15 +121,20 @@ func SyncChannelCache(frequency int) {
 	}
 }
 
+// GetRandomSatisfiedChannel draws a channel of the priority the retry number
+// falls on. attempted names the channels the request already tried: they are
+// left out of the draw while that priority holds a channel that is not among
+// them, and they never change which priority is used.
 func GetRandomSatisfiedChannel(
 	group string,
 	model string,
 	retry int,
 	filters []dto.ChannelFilter,
+	attempted ...int,
 ) (*Channel, error) {
 	// if memory cache is disabled, get channel directly from database
 	if !common.MemoryCacheEnabled {
-		return GetChannel(group, model, retry, filters)
+		return GetChannel(group, model, retry, filters, attempted...)
 	}
 
 	channelSyncLock.RLock()
@@ -187,6 +193,15 @@ func GetRandomSatisfiedChannel(
 
 	if len(targetChannels) == 0 {
 		return nil, errors.New(fmt.Sprintf("no channel found, group: %s, model: %s, priority: %d", group, model, targetPriority))
+	}
+
+	if len(attempted) > 0 {
+		untried := slices.DeleteFunc(slices.Clone(targetChannels), func(channel *Channel) bool {
+			return slices.Contains(attempted, channel.Id)
+		})
+		if len(untried) > 0 {
+			targetChannels = untried
+		}
 	}
 
 	return PickWeightedChannel(targetChannels)
