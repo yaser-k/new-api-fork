@@ -29,7 +29,10 @@ import { translateServerText } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
 import { taskActionMapper, taskStatusMapper } from '../../lib/mappers'
-import { resolveTaskDetailAccess } from '../../lib/task-details'
+import {
+  resolveTaskDetailAccess,
+  resolveTaskPlatform,
+} from '../../lib/task-details'
 import type { TaskLog } from '../../types'
 import { PluginAuthorLink } from '../plugin-author-link'
 
@@ -90,6 +93,7 @@ export function TaskDetailsDialog(props: TaskDetailsDialogProps) {
   const plugin = access.plugin
   const runtime = access.runtime
   const properties = props.log.properties
+  const platform = resolveTaskPlatform(props.log)
 
   return (
     <Dialog
@@ -119,7 +123,9 @@ export function TaskDetailsDialog(props: TaskDetailsDialogProps) {
       <div className='space-y-3'>
         <DetailSection label={t('Basic Information')}>
           <DetailRow label={t('Task ID')} value={props.log.task_id} mono />
-          <DetailRow label={t('Platform')} value={props.log.platform} mono />
+          {platform ? (
+            <DetailRow label={t('Platform')} value={platform} mono />
+          ) : null}
           <DetailRow
             label={t('Action')}
             value={t(taskActionMapper.getLabel(props.log.action))}

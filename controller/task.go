@@ -467,6 +467,13 @@ func tasksToDto(tasks []*model.Task, fillUser bool, viewerRole int) []*dto.TaskD
 				item.FailReason = ""
 			}
 		}
+		if viewerRole < common.RoleAdminUser {
+			// A customer is not told which provider served the task, nor the
+			// name or the answer it has there.
+			item.Platform = string(task.PublicPlatform())
+			item.Properties = model.Properties{Input: task.Properties.Input, OriginModelName: task.Properties.OriginModelName}
+			item.Data = nil
+		}
 		if viewerRole >= common.RoleAdminUser {
 			adminInfo := &dto.TaskAdminInfo{}
 			if execution := task.PrivateData.Execution; execution != nil {
