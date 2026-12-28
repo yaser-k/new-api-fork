@@ -583,6 +583,16 @@ func TestSharedAddedModelMovesOnFromAPluginRefusal(t *testing.T) {
 			gateway.awaitBalance(t, gateway.paid(sharedCloudRate))
 		}
 	})
+	t.Run("the other plugin's best channel serves it", func(t *testing.T) {
+		gateway := newSharedGateway(t, db, "wallet", sharedSync, detachWindow)
+		lower := *gateway.cloudChannel
+		lower.Id, lower.Name, lower.Priority = 0, "lower-cloud", common.GetPointer(int64(-5))
+		require.NoError(t, db.Create(&lower).Error)
+		require.NoError(t, lower.AddAbilities(nil))
+		answer := gateway.submit(t, size)
+		require.Equal(t, http.StatusOK, answer.status, answer.body)
+		assert.Equal(t, gateway.cloudChannel.Id, gateway.task(t).ChannelId)
+	})
 	t.Run("a failed token exchange", func(t *testing.T) {
 		gateway := newSharedGateway(t, db, "wallet", sharedCloud, detachWindow)
 		gateway.upstream.answer(detachVideo(sharedSeconds))
@@ -608,6 +618,27 @@ func TestSharedAddedModelMovesOnFromAPluginRefusal(t *testing.T) {
 			assert.Empty(t, gateway.tasks(t))
 			gateway.awaitBalance(t, gateway.untouched())
 		}
+	})
+	t.Run("the other provider was busy", func(t *testing.T) {
+		gateway := newSharedGateway(t, db, "wallet", sharedCloud, detachWindow)
+		gateway.cloud.set(func(cloud *cloudStandIn) { cloud.reply = detachReply{status: http.StatusTooManyRequests, body: `{}`} })
+		answer := gateway.submit(t, size)
+		assert.Equal(t, http.StatusBadRequest, answer.status, answer.body)
+		assert.Contains(t, gjson.Get(answer.body, "message").Str, sizeRefusal, answer.body)
+		assert.Equal(t, 1, gateway.cloud.submissions())
+		assert.Zero(t, gateway.upstream.generations.Load())
+		gateway.awaitBalance(t, gateway.untouched())
+	})
+	t.Run("one refuses in its decoder", func(t *testing.T) {
+		gateway := newSharedGateway(t, db, "wallet", sharedSync, detachWindow)
+		answer := gateway.submit(t, `,"duration":8,"resolution":"1080p","metadata":{"resolution":"720p"}`)
+		assert.Equal(t, http.StatusBadRequest, answer.status, answer.body)
+		message := gjson.Get(answer.body, "message").Str
+		assert.Contains(t, message, sharedSync+": send duration or seconds, not both; "+sharedCloud+": ", answer.body)
+		assert.Contains(t, message, "metadata.resolution", answer.body)
+		assert.Zero(t, gateway.upstream.generations.Load())
+		assert.Zero(t, gateway.cloud.submissions())
+		gateway.awaitBalance(t, gateway.untouched())
 	})
 	for _, tc := range []struct {
 		name  string
@@ -649,7 +680,8 @@ func TestSharedNativeRouteMovesOnFromAPluginRefusal(t *testing.T) {
 	for _, key := range []string{"detach-mock", "detach-next"} {
 		source := strings.NewReplacer(`key: "detach-mock"`, `key: "`+key+`"`, "const url = ", strings.ReplaceAll(refusing, "KEY", key),
 			"requestBody: ctx.body.value};", `requestBody: Object.assign({decodedBy: "`+key+`"}, ctx.body.value)};`,
-			"body: {model: ctx.upstreamModel}};", "body: {model: ctx.upstreamModel, decodedBy: ctx.requestBody.decodedBy}};").Replace(detachMockPlugin)
+			"body: {model: ctx.upstreamModel}};", "body: {model: ctx.upstreamModel, decodedBy: ctx.requestBody.decodedBy}};",
+			"extractUsage() { ", `extractUsage(ctx) { if ((ctx.requestBody.refuseUsage || []).includes("`+key+`")) throw new Error("`+key+` has no price for this"); `).Replace(detachMockPlugin)
 		_, err := pluginruntime.DefaultRegistry.Register(source, pluginruntime.Options{})
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = pluginruntime.DefaultRegistry.Unregister(key) })
@@ -659,9 +691,10 @@ func TestSharedNativeRouteMovesOnFromAPluginRefusal(t *testing.T) {
 		served       string // the plugin whose request reached the upstream
 		message      []string
 	}{
-		{"neither refuses", `[]`, "detach-mock", nil},
-		{"the first refuses", `["detach-mock"]`, "detach-next", nil},
-		{"both refuse", `["detach-mock","detach-next"]`, "", []string{"detach-mock: ", "detach-mock does not take this", "; detach-next: ", "detach-next does not take this"}},
+		{"neither refuses", `"refuse":[]`, "detach-mock", nil},
+		{"the first refuses", `"refuse":["detach-mock"]`, "detach-next", nil},
+		{"the first refuses to price it", `"refuseUsage":["detach-mock"]`, "detach-next", nil},
+		{"both refuse", `"refuse":["detach-mock"],"refuseUsage":["detach-next"]`, "", []string{"detach-mock: ", "detach-mock does not take this", "; detach-next: plugin usage hook failed"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			gateway := newDetachGateway(t, db, "wallet", detachWindow, false)
@@ -682,7 +715,7 @@ func TestSharedNativeRouteMovesOnFromAPluginRefusal(t *testing.T) {
 			gateway.server.Config.Handler = router
 			bodies := gateway.upstream.answer(detachReply{status: http.StatusOK, body: `{"seconds":5}`})
 
-			answer := awaitDetachAnswer(t, gateway.send(t.Context(), "/detach-mock/submit", "application/json", []byte(`{"model":"`+detachMockModel+`","refuse":`+tc.refuse+`}`)))
+			answer := awaitDetachAnswer(t, gateway.send(t.Context(), "/detach-mock/submit", "application/json", []byte(`{"model":"`+detachMockModel+`",`+tc.refuse+`}`)))
 
 			if tc.served == "" {
 				assert.Equal(t, http.StatusBadRequest, answer.status, answer.body)

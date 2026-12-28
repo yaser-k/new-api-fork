@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	taskdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 )
@@ -216,6 +217,21 @@ func TaskErrorWrapper(err error, code string, statusCode int, upstreamURLs ...st
 	}
 
 	return taskError
+}
+
+// TaskPluginRefusalError answers a request that a plugin's own hooks refuse
+// before anything was sent for it. cause gives the reason in the plugin's
+// words when a hook threw it; without one the reason is err's text.
+func TaskPluginRefusalError(err, cause error, code string, upstreamURLs ...string) *taskdto.TaskError {
+	taskErr := TaskErrorWrapper(err, code, http.StatusBadRequest, upstreamURLs...)
+	taskErr.LocalError = true
+	reason := err.Error()
+	var hookErr *jsplugin.HookError
+	if errors.As(cause, &hookErr) && hookErr.Message != "" {
+		reason = hookErr.Message
+	}
+	taskErr.PluginRefusal = common.PublicErrorText(common.MaskSensitiveInfo(reason, upstreamURLs...))
+	return taskErr
 }
 
 // TaskErrorFromAPIError 将 PreConsumeBilling 返回的 NewAPIError 转换为 TaskError。

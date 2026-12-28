@@ -104,10 +104,10 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 					resolved, resolvedOK, requestBodyText := decoded.Result, decoded.Result != nil, decoded.RequestBodyText
 					resolvedModel, modelOK := resolved["model"].(string)
 					if callErr != nil || !resolvedOK || !modelOK || resolvedModel != pinned.Model {
-						return service.TaskErrorWrapperLocal(fmt.Errorf("final task plugin decoder rejected the pinned model"), "plugin_request_invalid", http.StatusBadRequest)
+						return service.TaskPluginRefusalError(fmt.Errorf("final task plugin decoder rejected the pinned model"), callErr, "plugin_request_invalid")
 					}
 					if _, forbidden := resolved["renderer"]; forbidden {
-						return service.TaskErrorWrapperLocal(fmt.Errorf("decoder must not return renderer"), "plugin_request_invalid", http.StatusBadRequest)
+						return service.TaskPluginRefusalError(fmt.Errorf("decoder must not return renderer"), nil, "plugin_request_invalid")
 					}
 					if body, present := resolved["requestBody"]; present {
 						c.Set("task_request", body)
@@ -138,10 +138,10 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 					resolvedModel, _ := resolved["model"].(string)
 					served, _, owned := model.ResolveTaskPluginModel(pinned.Generation, resolvedModel, pinned.Generation.Models(a.plugin))
 					if callErr != nil || !resolvedOK || kind != string(pluginruntime.RouteTypeSubmit) || !owned || served != c.GetString("resolved_task_model") {
-						return service.TaskErrorWrapperLocal(fmt.Errorf("final task plugin decoder rejected the pinned model"), "plugin_request_invalid", http.StatusBadRequest)
+						return service.TaskPluginRefusalError(fmt.Errorf("final task plugin decoder rejected the pinned model"), callErr, "plugin_request_invalid")
 					}
 					if _, forbidden := resolved["renderer"]; forbidden {
-						return service.TaskErrorWrapperLocal(fmt.Errorf("decoder must not return renderer"), "plugin_request_invalid", http.StatusBadRequest)
+						return service.TaskPluginRefusalError(fmt.Errorf("decoder must not return renderer"), nil, "plugin_request_invalid")
 					}
 					requestContext.RequestBody = resolved["requestBody"]
 					c.Set(pluginruntime.ContextKeyRouteRequest, requestContext)
@@ -166,9 +166,7 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 		// utils.fetch failures in the build hook name the host fetched: the
 		// channel base URL or one of the plugin's allowed hosts, which an
 		// installed plugin may point at private hosts.
-		taskErr := service.TaskErrorWrapper(err, "plugin_request_invalid", http.StatusBadRequest, append(common.UpstreamAddresses(c), a.plugin.Meta.AllowedHosts...)...)
-		taskErr.LocalError = true
-		return taskErr
+		return service.TaskPluginRefusalError(err, err, "plugin_request_invalid", append(common.UpstreamAddresses(c), a.plugin.Meta.AllowedHosts...)...)
 	}
 	return nil
 }

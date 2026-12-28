@@ -6808,6 +6808,7 @@
     "The plugin no longer offers this model": "插件已不再提供这个模型",
     "The plugin no longer suggests where it runs, so this instance does not run. Choose another place for it.": "插件不再给出适用范围，这个实例已停止生效。请为它另选生效范围。",
     "The plugin of this channel does not report a balance": "该渠道的插件不提供余额。",
+    "The plugin refused the request": "插件拒绝了该请求",
     "The plugin rejected key line {{line}}: {{error}}": "插件拒绝了第 {{line}} 行的密钥：{{error}}",
     "The plugin rejected the key: {{error}}": "插件拒绝了该密钥：{{error}}",
     "The plugin, version or language in the metadata does not match": "元数据里的插件、版本或语言和当前版本不一致",

@@ -2430,6 +2430,60 @@ func TestPrepareTaskPluginEndpointFiltersEachSharedCandidate(t *testing.T) {
 	}
 }
 
+// A plugin that refused a request runs it on no channel any more, while a
+// channel that serves the next candidate too stays eligible for that one.
+func TestRefuseTaskPluginLeavesItsChannels(t *testing.T) {
+	var candidates []jsplugin.ProtocolBinding
+	for _, key := range []string{"refuse-alpha", "refuse-beta", "refuse-gamma"} {
+		_, err := jsplugin.DefaultRegistry.Register(taskResponsesPluginSource(key, 0, `["refuse-shared-model"]`, `["sync"]`, `renderFinal:function(){return {};}`, `return {model:ctx.model}`), jsplugin.Options{})
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, jsplugin.DefaultRegistry.Unregister(key)) })
+	}
+	generation := jsplugin.DefaultRegistry.Generation()
+	candidates = generation.LookupEndpointCandidates(http.MethodPost, "/v1/responses", "refuse-shared-model")
+	require.Len(t, candidates, 3)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	c.Set(jsplugin.ContextKeyPinnedEndpoint, jsplugin.PinnedEndpoint{Generation: generation, Plugin: candidates[0].Plugin, Candidates: candidates})
+	c.Set(jsplugin.ContextKeyPinnedPlugin, jsplugin.PinnedPlugin{Generation: generation, Plugin: candidates[0].Plugin})
+	c.Set("expected_task_plugin_key", "refuse-alpha")
+	service.AppendTaskPluginIdentityFilter(c, "refuse-alpha")
+	channel := func(channelType int, setting kitdto.ChannelSettings) *model.Channel {
+		bound := &model.Channel{Type: channelType, Key: "sk"}
+		bound.SetSetting(setting)
+		return bound
+	}
+	only := func(key string) *model.Channel {
+		return channel(constant.ChannelTypeTaskPlugin, kitdto.ChannelSettings{TaskPluginKey: key})
+	}
+	gateway := channel(constant.ChannelTypeNewAPI, kitdto.ChannelSettings{TaskExtendPluginKeys: []string{"refuse-alpha", "refuse-gamma"}})
+	eligible := func(channel *model.Channel) bool {
+		served, _ := model.ChannelSatisfiesFilters(channel, "refuse-shared-model", service.GetChannelConstraints(c).Filters)
+		return served
+	}
+	require.True(t, eligible(only("refuse-alpha")))
+	require.False(t, TaskPluginMovesOn(c))
+
+	RefuseTaskPlugin(c, "alpha takes no size")
+	assert.True(t, TaskPluginMovesOn(c))
+	assert.False(t, eligible(only("refuse-alpha")))
+	assert.True(t, eligible(only("refuse-beta")))
+	assert.True(t, eligible(gateway))
+	assert.Equal(t, "refuse-alpha", c.GetString("expected_task_plugin_key"), "the pin stays until a channel is found")
+	require.Nil(t, SetupContextForSelectedChannel(c, gateway, "refuse-shared-model"))
+	assert.Equal(t, "refuse-gamma", c.GetString("expected_task_plugin_key"))
+	assert.False(t, TaskPluginMovesOn(c))
+
+	RefuseTaskPlugin(c, "gamma takes no size")
+	assert.True(t, TaskPluginMovesOn(c))
+	assert.False(t, eligible(gateway))
+	require.Nil(t, SetupContextForSelectedChannel(c, only("refuse-beta"), "refuse-shared-model"))
+	RefuseTaskPlugin(c, "alpha takes no size")
+	assert.False(t, TaskPluginMovesOn(c), "no candidate is left")
+	refusals, _ := common.GetContextKeyType[*jsplugin.PluginRefusals](c, jsplugin.ContextKeyPluginRefusals)
+	assert.Equal(t, "refuse-alpha, refuse-beta: alpha takes no size; refuse-gamma: gamma takes no size", refusals.String())
+}
+
 func setupChannelRoutingTestDB(t *testing.T, dialect string) *gorm.DB {
 	t.Helper()
 	dsn := ""

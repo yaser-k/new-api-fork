@@ -62,7 +62,57 @@ const (
 	// stored body of a task submission: the task adaptor then runs the
 	// plugin's decoder again on every attempt.
 	ContextKeyRequestRefreshed = "task_plugin_request_refreshed"
+	// ContextKeyPluginRefusals holds the *PluginRefusals of a task request:
+	// the plugins its next attempt leaves out.
+	ContextKeyPluginRefusals = "task_plugin_refusals"
 )
+
+// PluginRefusals collects why plugins refused a request, each reason once with
+// the plugins that gave it. A nil value holds none.
+type PluginRefusals struct {
+	reasons []string
+	keys    map[string][]string // by reason
+}
+
+func (r *PluginRefusals) Add(key, reason string) {
+	if r.keys == nil {
+		r.keys = make(map[string][]string)
+	}
+	if _, seen := r.keys[reason]; !seen {
+		r.reasons = append(r.reasons, reason)
+	}
+	r.keys[reason] = append(r.keys[reason], key)
+}
+
+func (r *PluginRefusals) Has(key string) bool {
+	return slices.Contains(r.plugins(), key)
+}
+
+func (r *PluginRefusals) plugins() []string {
+	if r == nil {
+		return nil
+	}
+	return slices.Concat(slices.Collect(maps.Values(r.keys))...)
+}
+
+// Shared reports whether more than one plugin refused.
+func (r *PluginRefusals) Shared() bool { return len(r.plugins()) > 1 }
+
+// String is the client's text: the reason of a single plugin, or every reason
+// behind the keys of the plugins that gave it.
+func (r *PluginRefusals) String() string {
+	if r == nil {
+		return ""
+	}
+	if !r.Shared() {
+		return strings.Join(r.reasons, "")
+	}
+	parts := make([]string, 0, len(r.reasons))
+	for _, reason := range r.reasons {
+		parts = append(parts, strings.Join(r.keys[reason], ", ")+": "+reason)
+	}
+	return strings.Join(parts, "; ")
+}
 
 type PinnedPlugin struct {
 	Generation *RoutingGeneration

@@ -898,6 +898,59 @@ func TestStructuredSubmitPreservesRetryPolicy(t *testing.T) {
 	}
 }
 
+// A plugin's own refusal moves a request on to another candidate only where
+// the request may leave its channel, and asks no plugin twice.
+func TestPluginRefusalKeepsTheRequestsChannelRules(t *testing.T) {
+	refusal := &dto.TaskError{Code: "plugin_request_invalid", Message: "hook failed: no size", PluginRefusal: "no size", StatusCode: http.StatusBadRequest, LocalError: true}
+	shared := func(keys ...string) *gin.Context {
+		c := taskSubmissionTestContext()
+		pinned := pluginruntime.PinnedEndpoint{Generation: pluginruntime.DefaultRegistry.Generation()}
+		for _, key := range keys {
+			pinned.Candidates = append(pinned.Candidates, pluginruntime.ProtocolBinding{Plugin: &pluginruntime.LoadedPlugin{Meta: pluginruntime.Meta{Key: key}}})
+		}
+		pinned.Plugin = pinned.Candidates[0].Plugin
+		c.Set(pluginruntime.ContextKeyPinnedEndpoint, pinned)
+		c.Set("expected_task_plugin_key", keys[0])
+		return c
+	}
+	stop := service.PolicyDecision{Action: "stop", Reason: "status_not_retryable", Source: "system"}
+	for _, tc := range []struct {
+		name   string
+		keys   []string
+		pinned bool
+		want   service.PolicyDecision
+	}{
+		{name: "another candidate", keys: []string{"first", "second"}, want: service.PolicyDecision{Action: "retry", Reason: "plugin_refused", Source: "plugin"}},
+		{name: "no other candidate", keys: []string{"first"}, want: stop},
+		{name: "a token's own channel", keys: []string{"first", "second"}, pinned: true, want: service.PolicyDecision{Action: "stop", Reason: "pinned_channel", Source: "channel_constraint"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := shared(tc.keys...)
+			if tc.pinned {
+				service.GetChannelConstraints(c).AddPin(dto.ChannelPin{ChannelId: 1, RetryMode: dto.PinRetrySingleAttempt})
+			}
+			middleware.RefuseTaskPlugin(c, refusal.PluginRefusal)
+			assert.Equal(t, tc.want, decideTaskRetry(c, refusal, 1))
+			assert.Equal(t, "stop", decideTaskRetry(c, refusal, 0).Action)
+			assert.Equal(t, stop, decideTaskRetry(shared(tc.keys...), &dto.TaskError{StatusCode: http.StatusBadRequest}, 1), "an upstream's 400")
+		})
+	}
+
+	t.Run("the channel of an earlier task", func(t *testing.T) {
+		retryTimes := common.RetryTimes
+		common.RetryTimes = 1
+		t.Cleanup(func() { common.RetryTimes = retryTimes })
+		attempts := 0
+		_, taskErr := executeTaskSubmissionWith(shared("first", "second"), taskSubmissionRelayInfo(nil), func(*gin.Context, *relaycommon.RelayInfo) (*relay.TaskSubmitResult, *dto.TaskError) {
+			attempts++
+			return nil, refusal
+		})
+		require.NotNil(t, taskErr)
+		assert.Equal(t, 1, attempts)
+		assert.Equal(t, refusal.Message, taskErr.Message)
+	})
+}
+
 func TestAcceptedSubmitStreamNeverRetries(t *testing.T) {
 	c := taskSubmissionTestContext()
 	assert.Equal(t, service.PolicyDecision{Action: "stop", Reason: "task_accepted", Source: "system"}, decideTaskRetry(c, &dto.TaskError{StatusCode: 502, LocalError: true, NoRetry: true}, 3))

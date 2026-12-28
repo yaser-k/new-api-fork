@@ -6808,6 +6808,7 @@
     "The plugin no longer offers this model": "Le plugin ne propose plus ce modèle",
     "The plugin no longer suggests where it runs, so this instance does not run. Choose another place for it.": "Le plugin ne propose plus de portée, cette instance ne s’applique donc plus. Choisissez-lui une autre portée.",
     "The plugin of this channel does not report a balance": "Le plugin de ce canal ne fournit pas de solde.",
+    "The plugin refused the request": "Le plugin a refusé la requête",
     "The plugin rejected key line {{line}}: {{error}}": "Le plugin a refusé la clé de la ligne {{line}} : {{error}}",
     "The plugin rejected the key: {{error}}": "Le plugin a refusé la clé : {{error}}",
     "The plugin, version or language in the metadata does not match": "Le plugin, la version ou la langue des métadonnées ne correspond pas",

@@ -6808,6 +6808,7 @@
     "The plugin no longer offers this model": "Plugin không còn cung cấp mô hình này",
     "The plugin no longer suggests where it runs, so this instance does not run. Choose another place for it.": "Plugin không còn gợi ý phạm vi áp dụng nên phiên bản này không chạy. Hãy chọn phạm vi khác cho nó.",
     "The plugin of this channel does not report a balance": "Plugin của kênh này không cung cấp số dư.",
+    "The plugin refused the request": "Plugin đã từ chối yêu cầu",
     "The plugin rejected key line {{line}}: {{error}}": "Plugin đã từ chối khóa ở dòng {{line}}: {{error}}",
     "The plugin rejected the key: {{error}}": "Plugin đã từ chối khóa: {{error}}",
     "The plugin, version or language in the metadata does not match": "Plugin, phiên bản hoặc ngôn ngữ trong siêu dữ liệu không khớp",

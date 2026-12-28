@@ -6808,6 +6808,7 @@
     "The plugin no longer offers this model": "The plugin no longer offers this model",
     "The plugin no longer suggests where it runs, so this instance does not run. Choose another place for it.": "The plugin no longer suggests where it runs, so this instance does not run. Choose another place for it.",
     "The plugin of this channel does not report a balance": "This channel's plugin does not report a balance.",
+    "The plugin refused the request": "The plugin refused the request",
     "The plugin rejected key line {{line}}: {{error}}": "The plugin rejected the key on line {{line}}: {{error}}",
     "The plugin rejected the key: {{error}}": "The plugin rejected the key: {{error}}",
     "The plugin, version or language in the metadata does not match": "The plugin, version or language in the metadata does not match",

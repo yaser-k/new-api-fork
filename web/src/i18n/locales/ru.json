@@ -6808,6 +6808,7 @@
     "The plugin no longer offers this model": "Плагин больше не предоставляет эту модель",
     "The plugin no longer suggests where it runs, so this instance does not run. Choose another place for it.": "Плагин больше не предлагает область действия, поэтому этот экземпляр не работает. Выберите для него другую область.",
     "The plugin of this channel does not report a balance": "Плагин этого канала не сообщает баланс.",
+    "The plugin refused the request": "Плагин отклонил запрос",
     "The plugin rejected key line {{line}}: {{error}}": "Плагин отклонил ключ в строке {{line}}: {{error}}",
     "The plugin rejected the key: {{error}}": "Плагин отклонил ключ: {{error}}",
     "The plugin, version or language in the metadata does not match": "Плагин, версия или язык в метаданных не совпадают",

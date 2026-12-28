@@ -239,9 +239,8 @@ func PrepareTaskPluginRoute() gin.HandlerFunc {
 			resolvedBodyText json.RawMessage
 			queries          []taskPluginQuery
 			collectQuery     bool
-			failures         []string
+			refusals         pluginruntime.PluginRefusals
 		)
-		rejectedPlugins := make(map[string][]string)
 		for _, candidate := range eligible {
 			candidateContext := requestContext
 			candidateContext.Params = pluginruntime.RouteParams(c.Params, candidate.Route)
@@ -305,10 +304,7 @@ func PrepareTaskPluginRoute() gin.HandlerFunc {
 						detail,
 						time.Since(hookStarted).Milliseconds()),
 				)
-				if _, seen := rejectedPlugins[detail]; !seen {
-					failures = append(failures, detail)
-				}
-				rejectedPlugins[detail] = append(rejectedPlugins[detail], candidate.Plugin.Meta.Key)
+				refusals.Add(candidate.Plugin.Meta.Key, detail)
 				continue
 			}
 			accepted = append(accepted, candidate)
@@ -350,14 +346,10 @@ func PrepareTaskPluginRoute() gin.HandlerFunc {
 			return
 		}
 		if len(accepted) == 0 {
-			if len(eligible) > 1 {
-				for index, detail := range failures {
-					failures[index] = strings.Join(rejectedPlugins[detail], ", ") + ": " + detail
-				}
-			}
-			abortTaskPluginRouteErrorDetail(c, http.StatusBadRequest, strings.Join(failures, "; "))
+			abortTaskPluginRouteErrorDetail(c, http.StatusBadRequest, refusals.String())
 			return
 		}
+		c.Set(pluginruntime.ContextKeyPluginRefusals, &refusals)
 
 		owner := accepted[0]
 		pinned.Plugin, pinned.Route, pinned.Candidates = owner.Plugin, owner.Route, accepted
@@ -892,8 +884,7 @@ func PrepareTaskPluginEndpoint() gin.HandlerFunc {
 		accepted := make([]pluginruntime.ProtocolBinding, 0, len(candidates))
 		var resolved map[string]any
 		var resolvedBodyText json.RawMessage
-		var failures []string
-		rejectedPlugins := make(map[string][]string)
+		var refusals pluginruntime.PluginRefusals
 		for _, candidate := range candidates {
 			candidateContext := protocolContext
 			candidateContext.Protocol = candidate.Protocol
@@ -926,10 +917,7 @@ func PrepareTaskPluginEndpoint() gin.HandlerFunc {
 			if detail != "" {
 				logger.LogWarn(c, common.LogText("task_plugin subsystem=endpoint event=prepare_rejected generation=%d plugin=%q stage=parse_request reason=%s err=%q elapsed_ms=%d",
 					pinned.Generation.Number, candidate.Plugin.Meta.Key, reason, detail, time.Since(hookStarted).Milliseconds()))
-				if _, seen := rejectedPlugins[detail]; !seen {
-					failures = append(failures, detail)
-				}
-				rejectedPlugins[detail] = append(rejectedPlugins[detail], candidate.Plugin.Meta.Key)
+				refusals.Add(candidate.Plugin.Meta.Key, detail)
 				continue
 			}
 			accepted = append(accepted, candidate)
@@ -940,14 +928,10 @@ func PrepareTaskPluginEndpoint() gin.HandlerFunc {
 			}
 		}
 		if len(accepted) == 0 {
-			if len(candidates) > 1 {
-				for index, detail := range failures {
-					failures[index] = strings.Join(rejectedPlugins[detail], ", ") + ": " + detail
-				}
-			}
-			abortWithOpenAiMessage(c, http.StatusBadRequest, strings.Join(failures, "; "))
+			abortWithOpenAiMessage(c, http.StatusBadRequest, refusals.String())
 			return
 		}
+		c.Set(pluginruntime.ContextKeyPluginRefusals, &refusals)
 		pinned.Candidates = accepted
 		pinned.Plugin = accepted[0].Plugin
 		pinned.Protocol = accepted[0].Protocol
@@ -1843,6 +1827,38 @@ func sanitizedTaskPluginError(status int, detail string) dto.TaskPluginError {
 		taskErr.Message = common.PublicErrorText(detail)
 	}
 	return taskErr
+}
+
+// RefuseTaskPlugin notes that the pinned plugin refused the request before
+// anything was sent for it. The plugin's channels stop to qualify; the next
+// channel selected pins the plugin it executes.
+func RefuseTaskPlugin(c *gin.Context, reason string) {
+	refusals, exists := common.GetContextKeyType[*pluginruntime.PluginRefusals](c, pluginruntime.ContextKeyPluginRefusals)
+	if !exists {
+		refusals = &pluginruntime.PluginRefusals{}
+		c.Set(pluginruntime.ContextKeyPluginRefusals, refusals)
+	}
+	refusals.Add(c.GetString("expected_task_plugin_key"), reason)
+	if next := nextTaskPluginCandidate(c, refusals); next != "" {
+		service.AppendTaskPluginIdentityFilter(c, next)
+	}
+}
+
+// TaskPluginMovesOn reports whether the pinned plugin refused the request
+// while another plugin that may execute it did not.
+func TaskPluginMovesOn(c *gin.Context) bool {
+	refusals, _ := common.GetContextKeyType[*pluginruntime.PluginRefusals](c, pluginruntime.ContextKeyPluginRefusals)
+	return refusals.Has(c.GetString("expected_task_plugin_key")) && nextTaskPluginCandidate(c, refusals) != ""
+}
+
+func nextTaskPluginCandidate(c *gin.Context, refusals *pluginruntime.PluginRefusals) string {
+	_, candidates := pinnedCandidatePlugins(c)
+	for _, candidate := range candidates {
+		if candidate != nil && !refusals.Has(candidate.Meta.Key) {
+			return candidate.Meta.Key
+		}
+	}
+	return ""
 }
 
 func taskPluginHookDetail(err error) string {

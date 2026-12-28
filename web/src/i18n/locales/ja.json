@@ -6808,6 +6808,7 @@
     "The plugin no longer offers this model": "プラグインはこのモデルを提供しなくなりました",
     "The plugin no longer suggests where it runs, so this instance does not run. Choose another place for it.": "プラグインが適用範囲を示さなくなったため、このインスタンスは動作しません。別の適用範囲を選んでください。",
     "The plugin of this channel does not report a balance": "このチャネルのプラグインは残高を提供していません。",
+    "The plugin refused the request": "プラグインがリクエストを拒否しました",
     "The plugin rejected key line {{line}}: {{error}}": "プラグインが {{line}} 行目のキーを拒否しました：{{error}}",
     "The plugin rejected the key: {{error}}": "プラグインがキーを拒否しました：{{error}}",
     "The plugin, version or language in the metadata does not match": "メタデータのプラグイン、バージョン、言語のいずれかが一致しません",
