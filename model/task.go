@@ -137,6 +137,10 @@ type TaskPrivateData struct {
 	// ResultDiscarded marks an immediate result delivered inline by openai_image
 	// or a route with retainResult: false. Retrieval treats the task as missing.
 	ResultDiscarded bool `json:"result_discarded,omitempty"`
+	// SubmitDeadline is set while the task's submission itself still runs: the
+	// Unix time after which nobody can be working on it any more. The poller
+	// queries no such task, and fails one it finds unfinished after that time.
+	SubmitDeadline int64 `json:"submit_deadline,omitempty"`
 	// CredentialAccount is the account of the plugin credential that
 	// submitted the task, which polls the task and fetches its content.
 	CredentialAccount string `json:"credential_account,omitempty"`
@@ -277,7 +281,7 @@ func (p TaskPrivateData) Value() (driver.Value, error) {
 		p.Execution == nil && p.BillingSource == "" && p.SubscriptionId == 0 &&
 		p.TokenId == 0 && p.NodeName == "" && p.BillingContext == nil &&
 		!p.ResponsesBackground && len(p.PluginState) == 0 && p.PollFailures == 0 &&
-		!p.ResultDiscarded && p.RequestPlugins == nil {
+		!p.ResultDiscarded && p.SubmitDeadline == 0 && p.RequestPlugins == nil {
 		return nil, nil
 	}
 	// 同 Properties.Value:string 避免 PG simple protocol 的 bytea 编码。

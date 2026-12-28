@@ -54,10 +54,19 @@ type RequestDescriptor struct {
 	// artifact's bytes are a base64 string at that path of the JSON reply.
 	ContentPath []any  `json:"contentPath"`
 	MimeType    string `json:"mimeType"`
+	// Unavailable is read from buildContentRequest only: there is nothing to
+	// fetch, for good (UnavailableGone) or for now (UnavailableTemporary).
+	Unavailable string `json:"unavailable"`
 	// BodyText is the body as JSON.stringify wrote it, for a plugin that
 	// preserves JSON order: the upstream gets the members in that order.
 	BodyText json.RawMessage `json:"-"`
 }
+
+// The values of RequestDescriptor.Unavailable.
+const (
+	UnavailableGone      = "gone"
+	UnavailableTemporary = "temporary"
+)
 
 // orderedRequestDescriptor is RequestDescriptor as a plugin that preserves
 // JSON order returns it: decoded from the JSON.stringify text of the result,
@@ -77,6 +86,7 @@ type orderedRequestDescriptor struct {
 
 	ContentPath []any  `json:"contentPath"`
 	MimeType    string `json:"mimeType"`
+	Unavailable string `json:"unavailable"`
 }
 
 // RequestPart is one part of a multipart request descriptor.
@@ -104,7 +114,7 @@ func (p *LoadedPlugin) CallRequestDescriptor(ctx context.Context, hook string, a
 		ResponseType: ordered.ResponseType, URL: ordered.URL, Method: ordered.Method, Headers: ordered.Headers,
 		Credentialless: ordered.Credentialless, Action: ordered.Action, Model: ordered.Model,
 		RewriteModel: ordered.RewriteModel, BodyType: ordered.BodyType, Parts: ordered.Parts,
-		ContentPath: ordered.ContentPath, MimeType: ordered.MimeType,
+		ContentPath: ordered.ContentPath, MimeType: ordered.MimeType, Unavailable: ordered.Unavailable,
 	}
 	switch {
 	case len(ordered.Body) == 0 || string(ordered.Body) == "null":
@@ -139,11 +149,14 @@ type TaskResult struct {
 	State json.RawMessage `json:"-"`
 }
 
-// SubmitResponse is the upstream reply parseSubmitResponse reads.
+// SubmitResponse is the upstream reply parseSubmitResponse reads. BodyTooLarge
+// marks a reply above the host's limit, whose Body is nil: only a plugin with
+// submitOversizedReply receives one.
 type SubmitResponse struct {
-	StatusCode int
-	Headers    map[string][]string
-	Body       any
+	StatusCode   int
+	Headers      map[string][]string
+	Body         any
+	BodyTooLarge bool
 }
 
 // SubmitResult is what parseSubmitResponse returns. TaskData is the hook's
@@ -161,7 +174,11 @@ type SubmitResult struct {
 // A result of the wrong shape, without a taskId or with clientResponse
 // (ErrSubmitClientResponse) is a *ResultError; other errors are the hook's.
 func (p *LoadedPlugin) CallParseSubmitResponse(ctx context.Context, driver map[string]any, response SubmitResponse) (SubmitResult, error) {
-	value, err := p.Engine.Call(ctx, "parseSubmitResponse", driver, map[string]any{"statusCode": response.StatusCode, "headers": response.Headers, "body": response.Body})
+	reply := map[string]any{"statusCode": response.StatusCode, "headers": response.Headers, "body": response.Body}
+	if response.BodyTooLarge {
+		reply["bodyTooLarge"] = true
+	}
+	value, err := p.Engine.Call(ctx, "parseSubmitResponse", driver, reply)
 	if err != nil {
 		return SubmitResult{}, err
 	}
