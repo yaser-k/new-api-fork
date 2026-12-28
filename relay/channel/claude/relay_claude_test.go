@@ -656,6 +656,136 @@ func TestOpenAIChatRequestToClaudeMessages_ClaudeOpus48ThinkingUsesAdaptiveHighE
 	require.Nil(t, claudeRequest.TopK)
 }
 
+// A Claude upstream that closes before message_stop was cut short: the client
+// gets everything received, then one error event in its own format instead of
+// a usage chunk, written by StreamErrorData, which ends an OpenAI-format stream
+// with [DONE] after it. Billing still covers what was delivered.
+func TestClaudeStreamHandlerUpstreamInterruption(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+
+	started := "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-test\",\"content\":[],\"usage\":{\"input_tokens\":10,\"output_tokens\":1}}}\n\n" +
+		"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n" +
+		"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"partial answer\"}}\n\n"
+	finished := started +
+		"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n" +
+		"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":5}}\n\n" +
+		"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+	upstreamError := "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n"
+
+	tests := []struct {
+		name         string
+		format       types.RelayFormat
+		body         string
+		wantContains []string
+		wantMissing  []string
+	}{
+		{
+			name:         "openai client: cut ends with one error frame, not a usage chunk",
+			format:       types.RelayFormatOpenAI,
+			body:         started,
+			wantContains: []string{"partial answer", `"code":"stream_interrupted"`},
+			wantMissing:  []string{`"prompt_tokens"`},
+		},
+		{
+			name:         "claude client: cut ends with an error event",
+			format:       types.RelayFormatClaude,
+			body:         started,
+			wantContains: []string{"partial answer", "event: error\n", `"type":"api_error"`},
+			wantMissing:  []string{"message_stop"},
+		},
+		{
+			name:         "openai client: an upstream error after output is the only error frame",
+			format:       types.RelayFormatOpenAI,
+			body:         started + upstreamError,
+			wantContains: []string{"partial answer", `"overloaded_error"`, "data: [DONE]"},
+			wantMissing:  []string{"stream_interrupted", `"prompt_tokens"`},
+		},
+		{
+			name:         "claude client: an upstream error after output is the only error event",
+			format:       types.RelayFormatClaude,
+			body:         started + upstreamError,
+			wantContains: []string{"partial answer", "event: error\n", `"type":"overloaded_error"`},
+			wantMissing:  []string{"stream_interrupted", "api_error"},
+		},
+		{
+			name:         "openai client: message_stop without [DONE] is complete",
+			format:       types.RelayFormatOpenAI,
+			body:         finished,
+			wantContains: []string{"partial answer", "data: [DONE]"},
+			wantMissing:  []string{"stream_interrupted"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+			info := &relaycommon.RelayInfo{
+				RelayFormat:        tt.format,
+				ShouldIncludeUsage: true,
+				ChannelMeta:        &relaycommon.ChannelMeta{UpstreamModelName: "claude-test"},
+			}
+
+			usage, apiErr := ClaudeStreamHandler(c, &http.Response{Body: io.NopCloser(strings.NewReader(tt.body))}, info)
+			require.Nil(t, apiErr)
+			require.NotNil(t, usage)
+			assert.Equal(t, 10, usage.PromptTokens)
+			assert.Positive(t, usage.CompletionTokens)
+
+			got := recorder.Body.String()
+			for _, want := range tt.wantContains {
+				assert.Contains(t, got, want)
+			}
+			for _, missing := range tt.wantMissing {
+				assert.NotContains(t, got, missing)
+			}
+			errorFrames := strings.Count(got, "data: {\"error\"") + strings.Count(got, "data: {\"type\":\"error\"")
+			assert.LessOrEqual(t, errorFrames, 1, "one error frame, not two")
+			if strings.Contains(got, `"code":"stream_interrupted"`) {
+				assert.True(t, strings.HasSuffix(got, "\"code\":\"stream_interrupted\"}}\n\ndata: [DONE]\n\n"), "the error frame is the last before [DONE]")
+			}
+		})
+	}
+}
+
+// A stream the upstream ends without a single event gets the interruption
+// frame only on a channel that charges such failures. With
+// no_charge_empty_failure on, WaiveEmptyStreamFailure fails the attempt so
+// another channel can answer, which any byte written here would prevent.
+func TestClaudeStreamHandlerLeavesNoEventStreamToTheWaiver(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+
+	for _, noCharge := range []bool{true, false} {
+		t.Run(fmt.Sprintf("no_charge_empty_failure=%v", noCharge), func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			info := &relaycommon.RelayInfo{
+				RelayFormat: types.RelayFormatClaude,
+				DisablePing: true,
+				ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude-test"},
+			}
+			info.ChannelSetting.NoChargeEmptyFailure = noCharge
+
+			_, apiErr := ClaudeStreamHandler(c, &http.Response{Body: io.NopCloser(strings.NewReader(""))}, info)
+			require.Nil(t, apiErr)
+			require.True(t, info.StreamStatus.EndedWithoutEvent())
+
+			if noCharge {
+				assert.Empty(t, recorder.Body.String())
+				assert.False(t, info.StreamStatus.WroteAfterNoEvent(c.Writer.Size()), "the attempt can still move to another channel")
+				return
+			}
+			assert.Contains(t, recorder.Body.String(), "event: error\n")
+			assert.Contains(t, recorder.Body.String(), "upstream stream ended before the response completed")
+		})
+	}
+}
+
 // An Anthropic-style thinking object in a Chat Completions body drives the
 // upstream thinking when neither reasoning_effort nor reasoning is set.
 func TestOpenAIChatRequestToClaudeMessages_ChatThinkingObject(t *testing.T) {

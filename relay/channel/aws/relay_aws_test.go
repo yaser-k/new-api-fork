@@ -594,8 +594,9 @@ func TestAwsStreamHandlerStopsAtClientCancellation(t *testing.T) {
 		usage *dto.Usage
 	}
 	results := make(chan handlerResult, 1)
+	info := newAwsTestRelayInfo()
 	go func() {
-		err, usage := awsStreamHandler(c, newAwsTestRelayInfo(), adaptor)
+		err, usage := awsStreamHandler(c, info, adaptor)
 		results <- handlerResult{err: err, usage: usage}
 	}()
 
@@ -626,6 +627,8 @@ func TestAwsStreamHandlerStopsAtClientCancellation(t *testing.T) {
 	require.NotNil(t, result.usage)
 	assert.Equal(t, bodyLengthBeforeCancel, responseWriter.Body.Len())
 	assert.NotContains(t, responseWriter.Body.String(), "[DONE]")
+	assert.Equal(t, relaycommon.StreamEndReasonClientGone, info.StreamStatus.EndReason)
+	assert.False(t, info.StreamStatus.HasErrors(), "a client that left is not an upstream interruption")
 
 	release()
 	select {
@@ -633,6 +636,65 @@ func TestAwsStreamHandlerStopsAtClientCancellation(t *testing.T) {
 		require.Error(t, producerErr)
 	case <-time.After(5 * time.Second):
 		t.Fatal("upstream producer did not observe the closed stream")
+	}
+}
+
+// A Bedrock event stream that closes or breaks before message_stop was cut
+// short: the client gets one error event instead of a usage chunk, followed by
+// [DONE] as StreamErrorData ends every OpenAI-format stream that fails, and
+// what was delivered is still billed. A broken event stream carries the base's
+// own invoke error; a stream that just closes carries stream_interrupted.
+func TestAwsStreamHandlerReportsUpstreamInterruption(t *testing.T) {
+	originalRelayTimeout := common.RelayTimeout
+	common.RelayTimeout = 0
+	t.Cleanup(func() {
+		common.RelayTimeout = originalRelayTimeout
+	})
+
+	tests := []struct {
+		name    string
+		trailer []byte
+		reason  relaycommon.StreamEndReason
+		code    string
+	}{
+		{name: "closed mid-answer", reason: relaycommon.StreamEndReasonEOF, code: "stream_interrupted"},
+		{name: "broken event stream", trailer: []byte("not an event stream message"), reason: relaycommon.StreamEndReasonScannerErr, code: "aws_invoke_error"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			client := newAwsTestClient(awsHTTPClientFunc(func(request *http.Request) (*http.Response, error) {
+				var body bytes.Buffer
+				for _, event := range []string{
+					`{"type":"message_start","message":{"id":"msg_test","type":"message","role":"assistant","model":"claude-test","content":[],"usage":{"input_tokens":100,"output_tokens":1}}}`,
+					`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+					`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"partial"}}`,
+				} {
+					if err := writeAwsStreamEvent(&body, event); err != nil {
+						return nil, err
+					}
+				}
+				body.Write(test.trailer)
+				return newAwsStreamResponse(request, io.NopCloser(bytes.NewReader(body.Bytes()))), nil
+			}))
+			adaptor := &Adaptor{AwsClient: client, AwsReq: newAwsStreamInput()}
+			recorder := httptest.NewRecorder()
+			c := newAwsTestContext(recorder, context.Background())
+			info := newAwsTestRelayInfo()
+
+			handlerErr, usage := awsStreamHandler(c, info, adaptor)
+
+			require.Nil(t, handlerErr)
+			require.NotNil(t, usage)
+			assert.Equal(t, 100, usage.PromptTokens)
+			assert.Positive(t, usage.CompletionTokens)
+			body := recorder.Body.String()
+			assert.Contains(t, body, "partial")
+			assert.Equal(t, 1, strings.Count(body, `data: {"error"`), "one error frame, not two")
+			assert.True(t, strings.HasSuffix(body, "\"code\":\""+test.code+"\"}}\n\ndata: [DONE]\n\n"), "the error frame is the last before [DONE]")
+			assert.NotContains(t, body, `"prompt_tokens"`)
+			assert.Equal(t, test.reason, info.StreamStatus.EndReason)
+			assert.True(t, info.StreamStatus.ResponseFailed())
+		})
 	}
 }
 
