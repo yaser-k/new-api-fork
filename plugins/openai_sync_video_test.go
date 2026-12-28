@@ -657,7 +657,7 @@ func TestOpenAISyncVideoSubmissionManifest(t *testing.T) {
 	assert.Equal(t, false, manifest["submitIdempotent"])
 	assert.Equal(t, map[string]any{"afterSeconds": float64(10), "timeoutSeconds": float64(900)}, manifest["submitDetach"])
 	assert.Equal(t, true, manifest["submitOversizedReply"])
-	assert.Equal(t, "2.1.0", manifest["version"])
+	assert.Equal(t, "2.1.1", manifest["version"])
 }
 
 // TestOpenAISyncVideoChannelModelTable reads each model's price keys from the

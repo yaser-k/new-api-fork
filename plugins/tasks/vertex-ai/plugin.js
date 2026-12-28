@@ -65,18 +65,18 @@ export const meta = {
     seconds: {
       type: "number",
       unit: "second",
-      description: { en: "Video generation unit price", zh: "视频生成单价" },
+      description: { en: "Video generation unit price", fa: "قیمت ساخت ویدئو", zh: "视频生成单价" },
     },
     // Requested video output resolution.
     resolution: {
       enum: ["720p", "1080p", "4k"],
       enumLabels: { "720p": { en: "720p", zh: "720p" }, "1080p": { en: "1080p", zh: "1080p" }, "4k": { en: "4k", zh: "4k" } },
-      description: { en: "Output video resolution", zh: "输出视频分辨率" },
+      description: { en: "Output video resolution", fa: "وضوح ویدئو", zh: "输出视频分辨率" },
     },
     // Whether audio is generated. Default true. Audio and muted tiers have different prices.
     generate_audio: {
       type: "boolean",
-      description: { en: "Whether audio is generated", zh: "是否生成音频" },
+      description: { en: "Whether audio is generated", fa: "ساخت صدا", zh: "是否生成音频" },
     },
   },
   usageExamples: [

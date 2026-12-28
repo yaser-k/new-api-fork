@@ -940,3 +940,84 @@ func TestVertexAIServesAChannelWithoutABaseURL(t *testing.T) {
 		})
 	}
 }
+
+// The pricing page labels a video price in the reader's language: its data
+// carries each plugin's Persian texts, for customers beside the listed prices.
+func TestAddedVideoModelPriceReadsInPersian(t *testing.T) {
+	db := modelManagementDB(t, "sqlite", "")
+	require.NoError(t, db.Create(&model.Ability{Model: detachVideoModel, Group: "default", ChannelId: 1, Enabled: true}).Error)
+	t.Cleanup(func() { shareAddedModel(); model.InvalidatePricingCache() })
+	for _, tc := range []struct {
+		plugin, price string
+		customer      []string
+		labels        map[string]string
+	}{
+		{sharedSync, `u("tier") == "DRAFT" ? tier("draft", u("videos") * 0.3) : tier("base", u("seconds") * 0.1)`,
+			[]string{"حالت ساخت", "پیش\u200cنویس", "قیمت هر ویدئو", "ویدئو", "قیمت ساخت ویدئو"},
+			map[string]string{
+				"seconds":                 "قیمت ساخت ویدئو",
+				"videos":                  "قیمت هر ویدئو",
+				"videos unit":             "ویدئو",
+				"resolution":              "وضوح ویدئو",
+				"resolution NONE":         "همۀ وضوح\u200cها",
+				"tier":                    "حالت ساخت",
+				"tier NONE":               "همۀ حالت\u200cها",
+				"tier STD":                "استاندارد",
+				"tier PRO":                "Pro",
+				"tier DRAFT":              "پیش\u200cنویس",
+				"modifier":                "گزینۀ ساخت",
+				"modifier NONE":           "بدون گزینه",
+				"modifier AUDIO":          "با صدا",
+				"modifier VIDEO_INPUT":    "ورودی ویدئو",
+				"modifier IMAGE_TO_VIDEO": "تصویر به ویدئو",
+				"modifier TEXT_TO_VIDEO":  "متن به ویدئو",
+				"modifier VOICE_CONTROL":  "کنترل صدا",
+				"modifier JOB":            "کار",
+			}},
+		{sharedCloud, `u("generate_audio") == true ? tier("audio", u("seconds") * 0.4) : tier("muted", u("seconds") * 0.2)`,
+			[]string{"ساخت صدا", "قیمت ساخت ویدئو", "قیمت ساخت ویدئو"},
+			map[string]string{"seconds": "قیمت ساخت ویدئو", "resolution": "وضوح ویدئو", "generate_audio": "ساخت صدا"}},
+	} {
+		t.Run(tc.plugin, func(t *testing.T) {
+			shareAddedModel(tc.plugin)
+			withTieredBillingConfig(t, map[string]string{detachVideoModel: "tiered_expr"}, map[string]string{detachVideoModel: tc.price})
+			model.InvalidatePricingCache()
+
+			var texts []string
+			read := func(text pluginruntime.LocalizedText) {
+				if text != nil {
+					texts = append(texts, text.Text("fa"))
+				}
+			}
+			for _, row := range modelSquareData[[]model.GroupPricing](t, GetPricing, "/api/pricing", "default") {
+				for _, tier := range row.GroupPrices["default"].TaskTiers {
+					for _, condition := range tier.Conditions {
+						read(condition.FieldLabel)
+						read(condition.ValueLabel)
+					}
+					for _, price := range tier.UnitPrices {
+						read(price.Label)
+						read(price.UnitLabel)
+					}
+				}
+			}
+			assert.Equal(t, tc.customer, texts)
+
+			labels := map[string]string{}
+			admin := func(c *gin.Context) { c.Set("role", common.RoleAdminUser); GetPricing(c) }
+			for field, schema := range pricingByModelName(modelSquareData[[]model.Pricing](t, admin, "/api/pricing", "default"))[detachVideoModel].BillingUsageSchema {
+				labels[field] = schema.Description.Text("fa")
+				if schema.UnitLabel != nil {
+					labels[field+" unit"] = schema.UnitLabel.Text("fa")
+				}
+				for value, label := range schema.EnumLabels {
+					// A resolution such as 720P is its own label in every language.
+					if text := label.Text("fa"); text != value {
+						labels[field+" "+value] = text
+					}
+				}
+			}
+			assert.Equal(t, tc.labels, labels)
+		})
+	}
+}
