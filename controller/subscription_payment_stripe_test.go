@@ -105,7 +105,7 @@ func openStripeCheckoutTestDB(t *testing.T) *gorm.DB {
 	return db
 }
 
-func TestStripeSubscriptionCheckoutReturnsToTheCreditPage(t *testing.T) {
+func TestStripeSubscriptionCheckoutReturnsToTheBillingPage(t *testing.T) {
 	confirmPaymentComplianceForTest(t)
 	fake := useFakeStripeCheckout(t)
 	db := openStripeCheckoutTestDB(t)
@@ -141,8 +141,8 @@ func TestStripeSubscriptionCheckoutReturnsToTheCreditPage(t *testing.T) {
 	assert.Equal(t, "https://checkout.stripe.test/cs_test_1", response.Data.PayLink)
 
 	form := fake.lastForm(t)
-	assert.Equal(t, "https://dashboard.example.com/credit", form.Get("success_url"))
-	assert.Equal(t, "https://dashboard.example.com/credit", form.Get("cancel_url"))
+	assert.Equal(t, "https://dashboard.example.com/billing", form.Get("success_url"))
+	assert.Equal(t, "https://dashboard.example.com/billing", form.Get("cancel_url"))
 	assert.Equal(t, "subscription", form.Get("mode"))
 	assert.Equal(t, "price_monthly", form.Get("line_items[0][price]"))
 
@@ -151,7 +151,7 @@ func TestStripeSubscriptionCheckoutReturnsToTheCreditPage(t *testing.T) {
 	assert.Equal(t, stripeTradeNo("cs_test_1"), order.TradeNo)
 }
 
-func TestStripeTopUpCheckoutCancelsToTheCreditPage(t *testing.T) {
+func TestStripeTopUpCheckoutCancelsToTheBillingPage(t *testing.T) {
 	fake := useFakeStripeCheckout(t)
 	originalPriceID := setting.StripePriceId
 	t.Cleanup(func() { setting.StripePriceId = originalPriceID })
@@ -163,5 +163,5 @@ func TestStripeTopUpCheckoutCancelsToTheCreditPage(t *testing.T) {
 
 	form := fake.lastForm(t)
 	assert.Equal(t, "https://dashboard.example.com/usage-logs", form.Get("success_url"))
-	assert.Equal(t, "https://dashboard.example.com/credit", form.Get("cancel_url"))
+	assert.Equal(t, "https://dashboard.example.com/billing", form.Get("cancel_url"))
 }

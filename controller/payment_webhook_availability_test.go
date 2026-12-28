@@ -269,8 +269,8 @@ func assertEpayCallbacksVerifyBeforeSettlement(t *testing.T, cases []epayCallbac
 		{
 			name: "subscription return", path: "/api/subscription/epay/return", handler: SubscriptionEpayReturn,
 			status:           http.StatusFound,
-			rejectedLocation: "https://dashboard.example.com/credit?pay=fail",
-			pendingLocation:  "https://dashboard.example.com/credit?pay=pending",
+			rejectedLocation: "https://dashboard.example.com/billing?pay=fail",
+			pendingLocation:  "https://dashboard.example.com/billing?pay=pending",
 		},
 	}
 	router := gin.New()

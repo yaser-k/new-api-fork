@@ -106,7 +106,7 @@ describe('the menu item that leads to the wallet page', () => {
 
     const titles = sidebar.result.current.navGroups
       .flatMap((group) => group.items)
-      .filter((item) => 'url' in item && item.url === '/credit')
+      .filter((item) => 'url' in item && item.url === '/billing')
       .map((item) => item.title)
     expect(titles).toEqual(['Buy a plan'])
   })
@@ -183,7 +183,7 @@ describe('the menu item, where only the page has a text', () => {
 
     const titles = sidebar.result.current.navGroups
       .flatMap((group) => group.items)
-      .filter((item) => 'url' in item && item.url === '/credit')
+      .filter((item) => 'url' in item && item.url === '/billing')
       .map((item) => item.title)
     expect(titles).toEqual(['Balance page'])
   })
