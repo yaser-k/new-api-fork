@@ -49,6 +49,7 @@ func basePricingBody(t *testing.T) []byte {
 		"group_ratio":        groupRatio,
 		"usable_group":       usableGroup,
 		"own_groups":         slices.Sorted(maps.Keys(usableGroup)),
+		"group_labels":       map[string]map[string]string{},
 		"supported_endpoint": model.GetSupportedEndpointMap(),
 		"auto_groups":        service.GetUserAutoGroup(""),
 		"model_order":        service.BuildModelSquareOrder(pricing),
