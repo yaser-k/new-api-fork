@@ -12,7 +12,9 @@ import (
 	"github.com/MoeForge/moego/ojson"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
+	"github.com/QuantumNous/new-api/relay/channel/openai"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
@@ -20,7 +22,11 @@ import (
 	kitreasoning "github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
+	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/model_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/QuantumNous/new-api/setting/system_setting"
 	hosttypes "github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -44,6 +50,293 @@ func (*imageReservation) Refund(*gin.Context)        {}
 func (*imageReservation) NeedsRefund() bool          { return false }
 
 func (s *imageReservation) ReserveBeforeSubmit(quota int) error { return s.Reserve(quota) }
+
+// settlingImageReservation records the quota a request settles to.
+type settlingImageReservation struct {
+	imageReservation
+	settled *int
+}
+
+func (s *settlingImageReservation) Settle(quota int) error {
+	s.settled = &quota
+	return nil
+}
+
+func setImageModelPrices(t *testing.T, prices string) {
+	t.Helper()
+	previous := ratio_setting.ModelPrice2JSONString()
+	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(prices))
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(previous)) })
+}
+
+// newImageHelperRequest prepares an OpenAI-channel image request whose pricing
+// step already reserved priceAtReserve, as PrepareRequestBilling does.
+func newImageHelperRequest(t *testing.T, body, upstreamURL string, other dto.ChannelOtherSettings, priceAtReserve float64, billing relaycommon.BillingSettler) (*gin.Context, *httptest.ResponseRecorder, *relaycommon.RelayInfo) {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", strings.NewReader(body))
+	c.Request.Header.Set("Content-Type", "application/json")
+	common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeOpenAI)
+	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, upstreamURL)
+	common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, other)
+	request, err := helper.GetAndValidOpenAIImageRequest(c, relayconstant.RelayModeImagesGenerations)
+	require.NoError(t, err)
+	info := &relaycommon.RelayInfo{Request: request, OriginModelName: request.Model, RelayMode: relayconstant.RelayModeImagesGenerations,
+		RequestURLPath: c.Request.URL.Path, Billing: billing,
+		PriceData: hosttypes.PriceData{UsePrice: true, ModelPrice: priceAtReserve, GroupRatioInfo: hosttypes.GroupRatioInfo{GroupRatio: 1}},
+	}
+	return c, recorder, info
+}
+
+func TestImageRequestKeyedPricesSelectTheRequestedSizeAndQuality(t *testing.T) {
+	service.InitHttpClient()
+	setImageModelPrices(t, `{
+		"keyed-image":0.02,"keyed-image#1024X1024":0.0254,"keyed-image#2048X2048":0.05,"keyed-image#2048X2048+LOW":0.04,"keyed-image#LOW":0.01,"keyed-image#HIGH":0.03,
+		"styled-image":0.02,"styled-image#1024X1024":0.0254,"styled-image#VECTOR_ILLUSTRATION":0.06,
+		"unpriced-keyed#1024X1024":0.0254,
+		"flat-image":0.03,
+		"edit-keyed":0.02,"edit-keyed#1024X1024":0.0254,"edit-keyed#EDITS":0.05,"edit-keyed#EDITS#1024X1024":0.06,
+		"edits-only":0.04,
+		"tier-image":0.02,"tier-image#0.5K":0.01,"tier-image#1K":0.02,"tier-image#2K":0.04,
+		"fast-image":0.03,"fast-image#1K":0.03,"fast-image#1K+FAST":0.02,"fast-image#FAST+2K":0.035,
+		"fast-unmapped":0.03,"fast-unmapped#1K":0.03,"fast-unmapped#1K+FAST":0.02,
+		"big-image":0.02,"big-image#OVER_2610000PX":0.01,
+		"big-sized":0.02,"big-sized#2048X2048":0.04,"big-sized#OVER_2610000PX":0.01}`)
+	saved := map[string]string{}
+	require.NoError(t, config.GlobalConfig.SaveToDB(func(key, value string) error {
+		saved[key] = value
+		return nil
+	}))
+	t.Cleanup(func() { require.NoError(t, config.GlobalConfig.LoadFromDB(saved)) })
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		billing_setting.ImagePriceMembersOption: `{"fast-image":{"FAST":"speed=fast"}}`,
+	}))
+	setSpeed := map[string]any{"operations": []any{map[string]any{"path": "speed", "mode": "set", "value": "fast"}}}
+	deleteSize := map[string]any{"operations": []any{map[string]any{"path": "size", "mode": "delete"}}}
+	for _, tc := range []struct {
+		name, body  string
+		override    map[string]any
+		ratioBilled bool
+		// edits sends the request on the edits route, billed by the
+		// model's EDITS row when it has one, as ModelPriceHelper does.
+		edits bool
+		// passThrough forwards the client's body as it came.
+		passThrough bool
+		wantPrice   float64
+		wantError   string
+	}{
+		{name: "size key", body: `{"model":"keyed-image","prompt":"p","size":"1024x1024"}`, wantPrice: 0.0254},
+		{name: "size and quality key", body: `{"model":"keyed-image","prompt":"p","size":"2048x2048","quality":"low"}`, wantPrice: 0.04},
+		{name: "quality key", body: `{"model":"keyed-image","prompt":"p","quality":"low"}`, wantPrice: 0.01},
+		{name: "no key named pays the model's own price", body: `{"model":"keyed-image","prompt":"p"}`, wantPrice: 0.02},
+		{name: "size without a price is refused", body: `{"model":"keyed-image","prompt":"p","size":"4096x4096"}`, wantError: "has no image price for 4096X4096"},
+		{name: "separate size and quality prices are refused", body: `{"model":"keyed-image","prompt":"p","size":"1024x1024","quality":"low"}`, wantError: "prices image 1024X1024 and LOW separately; set a price for 1024X1024+LOW"},
+		{name: "a priced size with a quality without a rate is refused", body: `{"model":"keyed-image","prompt":"p","size":"1024x1024","quality":"medium"}`, wantError: "has no image price for 1024X1024+MEDIUM"},
+		{name: "a quality without a rate is refused", body: `{"model":"keyed-image","prompt":"p","quality":"medium"}`, wantError: "has no image price for MEDIUM"},
+		{name: "a style the model does not price is ignored", body: `{"model":"keyed-image","prompt":"p","size":"1024x1024","style":"vivid"}`, wantPrice: 0.0254},
+		{name: "a size the body lacks keeps the client's", body: `{"model":"keyed-image","prompt":"p","size":"1024x1024"}`, override: deleteSize, wantPrice: 0.0254},
+		{name: "a style key is selected by style", body: `{"model":"styled-image","prompt":"p","style":"vector_illustration"}`, wantPrice: 0.06},
+		{name: "a style priced apart from the size it is asked with is refused", body: `{"model":"styled-image","prompt":"p","size":"1024x1024","style":"vector_illustration"}`, wantError: "prices image 1024X1024 and VECTOR_ILLUSTRATION separately"},
+		{name: "a style the model does not price is refused on a model that prices styles", body: `{"model":"styled-image","prompt":"p","style":"anime"}`, wantError: "has no image price for ANIME"},
+		{name: "an input image leaves a model with style keys priced by its size", body: `{"model":"styled-image","prompt":"p","size":"1024x1024","image":"https://example.com/reference.png"}`, wantPrice: 0.0254},
+		{name: "a model with style keys still prices its size", body: `{"model":"styled-image","prompt":"p","size":"1024x1024"}`, wantPrice: 0.0254},
+		{name: "a 0.5K tier", body: `{"model":"tier-image","prompt":"p","size":"0.5k"}`, wantPrice: 0.01},
+		{name: "a 2K tier", body: `{"model":"tier-image","prompt":"p","size":"2K"}`, wantPrice: 0.04},
+		{name: "FAST is not selected without its member", body: `{"model":"fast-image","prompt":"p","size":"1k"}`, wantPrice: 0.03},
+		{name: "FAST is selected by the member the channel's override sends", body: `{"model":"fast-image","prompt":"p","size":"1k"}`, override: setSpeed, wantPrice: 0.02},
+		{name: "FAST is selected by the member a passed-through body sends", body: `{"model":"fast-image","prompt":"p","size":"2k","speed":"FAST"}`, passThrough: true, wantPrice: 0.035},
+		{name: "FAST with a size it has no price for is refused", body: `{"model":"fast-image","prompt":"p","size":"0.5k"}`, override: setSpeed, wantError: "has no image price for 0.5K+FAST"},
+		{name: "FAST without a configured member refuses the model", body: `{"model":"fast-unmapped","prompt":"p","size":"1k"}`, wantError: "has image prices for FAST, which no request member is configured to select"},
+		{name: "OVER_2610000PX is added above its pixels", body: `{"model":"big-image","prompt":"p","size":"2048x2048"}`, wantPrice: 0.03},
+		{name: "OVER_2610000PX is not added at or below its pixels", body: `{"model":"big-image","prompt":"p","size":"1024x1024"}`, wantPrice: 0.02},
+		{name: "OVER_2610000PX on megapixels above it", body: `{"model":"big-image","prompt":"p","size":"4mp"}`, wantPrice: 0.03},
+		{name: "OVER_2610000PX adds to a keyed size", body: `{"model":"big-sized","prompt":"p","size":"2048x2048"}`, wantPrice: 0.05},
+		{name: "OVER_2610000PX with a tier is refused", body: `{"model":"big-image","prompt":"p","size":"2k"}`, wantError: "adds OVER_2610000PX to images of more than 2610000 pixels"},
+		{name: "OVER_2610000PX without a size is refused", body: `{"model":"big-image","prompt":"p"}`, wantError: "adds OVER_2610000PX"},
+		{name: "OVER_2610000PX on megapixels either side of it is refused", body: `{"model":"big-image","prompt":"p","size":"2.5MP"}`, wantError: "adds OVER_2610000PX"},
+		{name: "keyed prices without a price of the model's own are refused", body: `{"model":"unpriced-keyed","prompt":"p","size":"1024x1024"}`, ratioBilled: true, wantError: "has keyed image prices but no per-call price of its own"},
+		{name: "a model without keyed prices is priced as today", body: `{"model":"flat-image","prompt":"p","size":"4096x4096"}`, wantPrice: 0.03},
+		{name: "edits rows do not price generations", body: `{"model":"edit-keyed","prompt":"p","size":"1024x1024"}`, wantPrice: 0.0254},
+		{name: "the edits route pays the edits price", body: `{"model":"edit-keyed","prompt":"p","image":"https://example.com/in.png"}`, edits: true, wantPrice: 0.05},
+		{name: "the edits route selects among the edits keys", body: `{"model":"edit-keyed","prompt":"p","size":"1024x1024","image":"https://example.com/in.png"}`, edits: true, wantPrice: 0.06},
+		{name: "an edits-only model pays its per-image price on the edits route", body: `{"model":"edits-only","prompt":"p","image":"https://example.com/in.png"}`, edits: true, wantPrice: 0.04},
+		{name: "an input image on generations for a model that prices edits apart is refused", body: `{"model":"edit-keyed","prompt":"p","size":"1024x1024","image":"https://example.com/in.png"}`, wantError: "prices image edits apart from generations"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			received := make(chan []byte, 1)
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				received <- body
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadGateway)
+				_, _ = io.WriteString(w, `{"error":{"message":"fixture upstream failure","type":"upstream_error"}}`)
+			}))
+			t.Cleanup(upstream.Close)
+			billingModel := ojson.Get(tc.body, "model").String()
+			if _, priced := ratio_setting.GetModelPrice(billingModel+"#EDITS", false); tc.edits && priced {
+				billingModel += "#EDITS"
+			}
+			ownPrice, _ := ratio_setting.GetModelPrice(billingModel, false)
+			c, _, info := newImageHelperRequest(t, tc.body, upstream.URL, dto.ChannelOtherSettings{}, ownPrice, &imageReservation{held: 10000, limit: 500000})
+			info.BillingModelName = billingModel
+			if tc.edits {
+				info.RelayMode = relayconstant.RelayModeImagesEdits
+			}
+			if tc.passThrough {
+				common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{PassThroughBodyEnabled: true})
+			}
+			if tc.override != nil {
+				common.SetContextKey(c, constant.ContextKeyChannelParamOverride, tc.override)
+			}
+			if tc.ratioBilled {
+				info.PriceData.UsePrice = false
+			}
+
+			apiErr := ImageHelper(c, info)
+
+			require.NotNil(t, apiErr)
+			if tc.wantError != "" {
+				assert.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
+				assert.Equal(t, types.ErrorCodeModelPriceError, apiErr.GetErrorCode())
+				assert.Contains(t, apiErr.Error(), tc.wantError)
+				assert.True(t, types.IsSkipRetryError(apiErr))
+				assert.Empty(t, received, "a request without a price never reaches the upstream")
+				return
+			}
+			require.Len(t, received, 1)
+			sent := <-received
+			if operations, overridden := tc.override["operations"].([]any); overridden {
+				switch operations[0].(map[string]any)["path"] {
+				case "size":
+					assert.False(t, ojson.GetBytes(sent, "size").Exists(), "the override removed the size from the body")
+				case "speed":
+					assert.Equal(t, "fast", ojson.GetBytes(sent, "speed").String(), "the override sent the member that selects FAST")
+				}
+			}
+			assert.InDelta(t, tc.wantPrice, info.PriceData.ModelPrice, 1e-12)
+			assert.InDelta(t, common.QuotaFromFloat(tc.wantPrice*common.QuotaPerUnit), info.PriceData.QuotaToPreConsume, 1)
+		})
+	}
+}
+
+// TestImageRequestSettlesAnImageTheGatewayCouldNotFetch covers a per-image
+// answer whose only link stopped answering: the client receives an error and
+// the request settles the image the upstream billed instead of refunding it.
+func TestImageRequestSettlesAnImageTheGatewayCouldNotFetch(t *testing.T) {
+	database := setupRelayChannelDB(t)
+	require.NoError(t, database.AutoMigrate(&model.User{}, &model.Token{}, &model.Log{}))
+	previousLogDB, previousRedis := model.LOG_DB, common.RedisEnabled
+	model.LOG_DB, common.RedisEnabled = database, false
+	fetchSetting := system_setting.GetFetchSetting()
+	previousFetchSetting := *fetchSetting
+	fetchSetting.AllowPrivateIp = true
+	fetchSetting.AllowedPorts = []string{"1-65535"}
+	t.Cleanup(func() {
+		model.LOG_DB, common.RedisEnabled = previousLogDB, previousRedis
+		*fetchSetting = previousFetchSetting
+	})
+	service.InitHttpClient()
+	setImageModelPrices(t, `{"per-image":0.0254}`)
+	objectStore := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	t.Cleanup(objectStore.Close)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"created":1761480000,"data":[{"url":"`+objectStore.URL+`/object/a.png?Expires=1&Signature=cut"}],"id":"0b9d","request_id":"7c2f","billing":{"status":"settled","billed_cost_usd":"0.025400","currency":"USD"}}`)
+	}))
+	t.Cleanup(upstream.Close)
+	reservation := &settlingImageReservation{imageReservation: imageReservation{held: 12700, limit: 500000}}
+	c, recorder, info := newImageHelperRequest(t, `{"model":"per-image","prompt":"p","size":"1024x1024"}`, upstream.URL,
+		dto.ChannelOtherSettings{}, 0.0254, reservation)
+
+	apiErr := ImageHelper(c, info)
+
+	require.NotNil(t, apiErr)
+	assert.True(t, errors.Is(apiErr, openai.ErrGeneratedImageUndelivered))
+	assert.Equal(t, http.StatusBadGateway, apiErr.StatusCode)
+	assert.True(t, types.IsSkipRetryError(apiErr))
+	assert.NotContains(t, apiErr.Error(), objectStore.URL)
+	assert.Empty(t, recorder.Body.String())
+	require.NotNil(t, reservation.settled, "the billed image settles instead of being refunded")
+	assert.Equal(t, common.QuotaFromFloat(0.0254*common.QuotaPerUnit), *reservation.settled)
+}
+
+// TestImageRequestSettlesTokensAndImagesFromOneAnswer settles the answers of
+// 2026-12-09 by billing expressions: a model priced per token and per image
+// at once bills both from one answer, and a per-token model with rates per
+// size tier bills the rates of the size the request names. The client
+// receives the images without the upstream's billing record.
+func TestImageRequestSettlesTokensAndImagesFromOneAnswer(t *testing.T) {
+	database := setupRelayChannelDB(t)
+	require.NoError(t, database.AutoMigrate(&model.User{}, &model.Token{}, &model.Log{}))
+	previousLogDB, previousRedis := model.LOG_DB, common.RedisEnabled
+	model.LOG_DB, common.RedisEnabled = database, false
+	t.Cleanup(func() { model.LOG_DB, common.RedisEnabled = previousLogDB, previousRedis })
+	service.InitHttpClient()
+	saved := map[string]string{}
+	require.NoError(t, config.GlobalConfig.SaveToDB(func(key, value string) error {
+		saved[key] = value
+		return nil
+	}))
+	t.Cleanup(func() { require.NoError(t, config.GlobalConfig.LoadFromDB(saved)) })
+	// Token prices are $/1M; $0.01 per image is image_count * 10000.
+	const mixed = `tier("base", p * 5 + img_o * 40 + image_count * 10000)`
+	const perTier = `lower(param("size") ?? "") == "2k" ? tier("2k", p * 5 + img_o * 80) : lower(param("size") ?? "") == "4k" ? tier("4k", p * 5 + img_o * 160) : tier("1k", p * 5 + img_o * 40)`
+	modes, expressions := map[string]string{"mixed-image": "tiered_expr", "tier-tokens": "tiered_expr"}, map[string]string{"mixed-image": mixed, "tier-tokens": perTier}
+	modesJSON, err := common.Marshal(modes)
+	require.NoError(t, err)
+	expressionsJSON, err := common.Marshal(expressions)
+	require.NoError(t, err)
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		"billing_setting.billing_mode": string(modesJSON),
+		"billing_setting.billing_expr": string(expressionsJSON),
+	}))
+	// The per-token answer measured on 2026-12-09, and the same with two images.
+	const oneImage = `{"created":1765238400,"background":"opaque","data":[{"b64_json":"iVBORw0KGgoAAAANSUhEUgAABAAAAAQALXBuZw=="}],"output_format":"png","quality":"low","safety_identifier":null,"size":"1024x1024","usage":{"input_tokens":19,"input_tokens_details":{"image_tokens":0,"text_tokens":19},"output_tokens":196,"output_tokens_details":{"image_tokens":196,"text_tokens":0},"total_tokens":215},"request_id":"8091a2b3-c4d5-4e6f-a071-8c9d0e1f2a3b","billing":{"status":"settled","currency":"USD"}}`
+	twoImages := strings.Replace(oneImage, `[{"b64_json":"iVBORw0KGgoAAAANSUhEUgAABAAAAAQALXBuZw=="}]`, `[{"b64_json":"iVBORw0KGgoAAAANSUhEUgAABAAAAAQALXBuZw=="},{"b64_json":"iVBORw0KGgoAAAANSUhEUgAABAAAAAQALXBuZw=="}]`, 1)
+
+	for _, tc := range []struct {
+		name, body, answer string
+		wantCost           float64
+		wantTier           string
+	}{
+		{name: "mixed: tokens and one image", body: `{"model":"mixed-image","prompt":"p","quality":"low"}`, answer: oneImage, wantCost: 19*5 + 196*40 + 10000, wantTier: "base"},
+		{name: "mixed: tokens and two images", body: `{"model":"mixed-image","prompt":"p","quality":"low","n":2}`, answer: twoImages, wantCost: 19*5 + 196*40 + 2*10000, wantTier: "base"},
+		{name: "per tier: 2K", body: `{"model":"tier-tokens","prompt":"p","size":"2K"}`, answer: oneImage, wantCost: 19*5 + 196*80, wantTier: "2k"},
+		{name: "per tier: 1k", body: `{"model":"tier-tokens","prompt":"p","size":"1k"}`, answer: oneImage, wantCost: 19*5 + 196*40, wantTier: "1k"},
+		{name: "per tier: the default size pays the default tier", body: `{"model":"tier-tokens","prompt":"p"}`, answer: oneImage, wantCost: 19*5 + 196*40, wantTier: "1k"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, tc.answer)
+			}))
+			t.Cleanup(upstream.Close)
+			reservation := &settlingImageReservation{imageReservation: imageReservation{limit: 500000}}
+			c, recorder, info := newImageHelperRequest(t, tc.body, upstream.URL, dto.ChannelOtherSettings{}, 0, reservation)
+			request := info.Request.(*dto.ImageRequest)
+			priceData, err := helper.ModelPriceHelper(c, info, 0, request.GetTokenCountMeta())
+			require.NoError(t, err)
+			info.PriceData = priceData
+			require.NoError(t, reservation.Reserve(priceData.QuotaToPreConsume))
+
+			apiErr := ImageHelper(c, info)
+
+			require.Nil(t, apiErr)
+			require.NotNil(t, reservation.settled)
+			assert.Equal(t, billingexpr.QuotaRound(tc.wantCost/1e6*common.QuotaPerUnit), *reservation.settled)
+			_, trace, err := billingexpr.RunExprWithRequest(expressions[request.Model], service.BuildTieredTokenParams(&dto.Usage{
+				PromptTokens: 19, CompletionTokens: 196, CompletionTokenDetails: dto.OutputTokenDetails{ImageTokens: 196},
+			}, false, billingexpr.UsedVars(expressions[request.Model])), billingexpr.RequestInput{Body: []byte(tc.body), ImageCount: info.BillingImageCount})
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantTier, trace.MatchedTier)
+			assert.NotContains(t, recorder.Body.String(), "billing")
+			assert.NotContains(t, recorder.Body.String(), "request_id")
+		})
+	}
+}
 
 func TestImageRequestReservesFinalQuantityBeforeUpstream(t *testing.T) {
 	service.InitHttpClient()
