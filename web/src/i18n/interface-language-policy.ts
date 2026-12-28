@@ -54,7 +54,7 @@ function isShippedLanguage(code: string): boolean {
 }
 
 /** Normalize a code, keeping it only when the interface ships that language. */
-function toShippedLanguage(value: unknown): string | null {
+export function toShippedLanguage(value: unknown): string | null {
   if (typeof value !== 'string' || !value.trim()) return null
   const code = normalizeInterfaceLanguage(value)
   // normalizeInterfaceLanguage maps every unknown value to 'en'; an 'en' that
