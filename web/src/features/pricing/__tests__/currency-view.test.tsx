@@ -130,12 +130,12 @@ function storedPreference(): unknown {
   return JSON.parse(localStorage.getItem('display-currency') ?? '{}').state
 }
 
-async function renderAt(url: string) {
+async function renderAt(url: string, data = pricingData) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   })
   queryClient.setQueryData(['status'], {})
-  queryClient.setQueryData(['pricing'], pricingData)
+  queryClient.setQueryData(['pricing'], data)
   const router = createRouter({
     routeTree,
     history: createMemoryHistory({ initialEntries: [url] }),
@@ -363,6 +363,43 @@ describe('pricing on a site that counts balance in quota', () => {
       expect((await screen.findAllByText(price)).length).toBeGreaterThan(0)
       expect(screen.queryByText(other)).not.toBeInTheDocument()
       expect(screen.queryByText('$2')).not.toBeInTheDocument()
+    }
+  )
+
+  test.each([
+    { by: 'a ratio', pricing: { model_ratio: 0.1169999999 } },
+    {
+      by: 'a tiered billing expression',
+      pricing: {
+        billing_mode: 'tiered_expr',
+        billing_expr:
+          'len <= 200000 ? tier("short", p * 0.2339999998 + c * 0.9359999992) : tier("long", p * 0.4679999996 + c * 1.8719999984)',
+      },
+    },
+  ])(
+    'the model details page of a model priced by $by lists 1,000 quota or more as whole numbers in every group',
+    async ({ pricing }) => {
+      // An administrator also reads the base prices and the tier table.
+      useAuthStore
+        .getState()
+        .auth.setUser({ id: 1, username: 'admin', role: 100 })
+      await renderAt('/pricing/example-model', {
+        ...pricingData,
+        data: [{ ...model, ...pricing, enable_groups: ['default', 'half'] }],
+        group_ratio: { default: 1, half: 0.5 },
+        usable_group: {
+          default: { desc: 'Default', ratio: 1 },
+          half: { desc: 'Half', ratio: 0.5 },
+        },
+      })
+
+      expect(
+        (await screen.findAllByText('117,000 units')).length
+      ).toBeGreaterThan(0)
+      expect(screen.getAllByText('468,000 units').length).toBeGreaterThan(0)
+      expect(screen.getAllByText('58,500 units').length).toBeGreaterThan(0)
+      expect(screen.getAllByText('234,000 units').length).toBeGreaterThan(0)
+      expect(document.body).not.toHaveTextContent(/\d,\d{3}\.\d/)
     }
   )
 })

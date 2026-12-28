@@ -18,7 +18,9 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import {
   formatBillingCurrencyFromUSD,
+  getCurrencyDisplay,
   isCurrencyDisplayEnabled,
+  type CurrencyFormatOptions,
 } from '@/lib/currency'
 
 import { QUOTA_TYPE_VALUES, TOKEN_UNIT_DIVISORS } from '../constants'
@@ -121,6 +123,28 @@ function applyRechargeRate(
 }
 
 /**
+ * Format a price the pricing pages list. On a site that counts balance in
+ * quota, a price of 1,000 quota or more is a whole number: it is read for its
+ * size, and a fraction of one quota adds only digits. Smaller prices, every
+ * price in a currency and, with `exactQuota`, every price in quota keep the
+ * digits asked for.
+ */
+export function formatListedPrice(
+  priceInUSD: number,
+  options: CurrencyFormatOptions & { exactQuota?: boolean }
+): string {
+  const { meta } = getCurrencyDisplay()
+  const isWhole =
+    !options.exactQuota &&
+    meta.kind === 'tokens' &&
+    priceInUSD * meta.quotaPerUnit >= 1000
+  return formatBillingCurrencyFromUSD(
+    priceInUSD,
+    isWhole ? { ...options, digitsLarge: 0 } : options
+  )
+}
+
+/**
  * Format token-based price for display
  */
 export function formatPrice(
@@ -152,7 +176,7 @@ export function formatPrice(
   )
 
   const price = priceInUSD / TOKEN_UNIT_DIVISORS[tokenUnit]
-  return formatBillingCurrencyFromUSD(price, {
+  return formatListedPrice(price, {
     showSymbol: showCurrencySymbol,
     digitsLarge: 4,
     digitsSmall: 6,
@@ -193,7 +217,7 @@ export function formatGroupPrice(
   )
 
   const price = priceInUSD / TOKEN_UNIT_DIVISORS[tokenUnit]
-  return formatBillingCurrencyFromUSD(price, {
+  return formatListedPrice(price, {
     digitsLarge: 4,
     digitsSmall: 6,
     abbreviate: false,
@@ -226,7 +250,7 @@ export function formatFixedPrice(
     usdExchangeRate
   )
 
-  return formatBillingCurrencyFromUSD(priceInUSD, {
+  return formatListedPrice(priceInUSD, {
     digitsLarge: 4,
     digitsSmall: 4,
     abbreviate: false,
@@ -243,7 +267,7 @@ export function formatListedGroupPrice(
   priceRate = 1,
   usdExchangeRate = 1
 ): string {
-  return formatBillingCurrencyFromUSD(
+  return formatListedPrice(
     applyRechargeRate(priceInUSD, showWithRecharge, priceRate, usdExchangeRate),
     { digitsLarge: 4, digitsSmall: 4, abbreviate: false }
   )
@@ -275,7 +299,7 @@ export function formatRequestPrice(
     usdExchangeRate
   )
 
-  return formatBillingCurrencyFromUSD(priceInUSD, {
+  return formatListedPrice(priceInUSD, {
     showSymbol: showCurrencySymbol,
     digitsLarge: 4,
     digitsSmall: 4,

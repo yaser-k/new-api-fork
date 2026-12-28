@@ -21,6 +21,11 @@ import { render, screen, within } from '@testing-library/react'
 import i18next from 'i18next'
 import { afterEach, beforeAll, describe, expect, test } from 'vitest'
 
+import {
+  DEFAULT_CURRENCY_CONFIG,
+  useSystemConfigStore,
+} from '@/stores/system-config-store'
+
 import type { UsageLog } from '../../data/schema'
 import type { LogOtherData } from '../../types'
 import { DetailsDialog } from '../dialogs/details-dialog'
@@ -219,6 +224,27 @@ test('shows explicitly free cache writes as zero in the tier table', () => {
     expect.objectContaining({ textContent: '$0' }),
   ])
   queryClient.clear()
+})
+
+test('the tier table of a log keeps the decimals of its prices on a site that counts balance in quota', () => {
+  const previousConfig = useSystemConfigStore.getState().config
+  useSystemConfigStore.getState().setConfig({
+    currency: { ...DEFAULT_CURRENCY_CONFIG, quotaDisplayType: 'TOKENS' },
+  })
+  const queryClient = renderDetails({
+    billing_mode: 'tiered_expr',
+    expr_b64: btoa(
+      'len <= 1000 ? tier("base", p * 0.006435 + c * 0.2339999998) : tier("call", fixed(0.0041235))'
+    ),
+    matched_tier: 'base',
+    group_ratio: 1,
+  })
+  const table = within(screen.getByRole('table'))
+  expect(table.getByText('3,217.5 units')).toBeVisible()
+  expect(table.getByText('116,999.9999 units')).toBeVisible()
+  expect(table.getByText('2,061.75 units/request')).toBeVisible()
+  queryClient.clear()
+  useSystemConfigStore.getState().setConfig(previousConfig)
 })
 
 describe('usage facts billing details', () => {
