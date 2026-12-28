@@ -32,7 +32,7 @@ import {
 import type { PricingModel } from '../types'
 
 // $3 input and $12 output per 1M tokens. One US dollar is 500,000 quota, so
-// 1K input tokens use 1,500 quota and 1K output tokens 6,000.
+// 1M input tokens use 1,500,000 quota and 1M output tokens 6,000,000.
 function pricingModel(overrides: Partial<PricingModel> = {}): PricingModel {
   return {
     id: 1,
@@ -79,20 +79,21 @@ afterEach(() => {
 })
 
 describe('model price cell on a site that counts balance in quota', () => {
-  it('shows the quota 1K tokens use, not a US dollar price', () => {
+  it('shows the quota 1M tokens use, not a US dollar price', () => {
     const cell = renderCell(pricingModel())
+
+    expect(screen.getByText('1,500,000')).toBeVisible()
+    expect(screen.getByText('6,000,000')).toBeVisible()
+    expect(screen.getByText('units / 1M tokens')).toBeVisible()
+    expect(cell).not.toHaveTextContent(/USD|\$/)
+  })
+
+  it('shows the per 1K tokens view when it is asked for', () => {
+    renderCell(pricingModel(), { tokenUnit: 'K' })
 
     expect(screen.getByText('1,500')).toBeVisible()
     expect(screen.getByText('6,000')).toBeVisible()
     expect(screen.getByText('units / 1K tokens')).toBeVisible()
-    expect(cell).not.toHaveTextContent(/USD|\$/)
-  })
-
-  it('keeps the per 1M tokens view when it is asked for', () => {
-    renderCell(pricingModel(), { tokenUnit: 'M' })
-
-    expect(screen.getByText('1,500,000')).toBeVisible()
-    expect(screen.getByText('units / 1M tokens')).toBeVisible()
   })
 
   it('shows the quota one request uses for a model priced per request', () => {
@@ -110,8 +111,8 @@ describe('model price cell on a site that counts balance in quota', () => {
       usdExchangeRate: 7.3,
     })
 
-    expect(screen.getByText('1,500')).toBeVisible()
-    expect(screen.getByText('6,000')).toBeVisible()
+    expect(screen.getByText('1,500,000')).toBeVisible()
+    expect(screen.getByText('6,000,000')).toBeVisible()
   })
 })
 
