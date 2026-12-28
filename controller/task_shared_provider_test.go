@@ -1,0 +1,778 @@
+package controller
+
+import (
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/middleware"
+	"github.com/QuantumNous/new-api/model"
+	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
+	kitdto "github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
+	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
+	"gorm.io/gorm"
+)
+
+const (
+	sharedSync     = "openai-sync-video"
+	sharedCloud    = "vertex-ai"
+	sharedVeo      = "veo-3.1-generate-preview"
+	sharedProject  = "cloud-project-77"
+	sharedRegion   = "us-central1"
+	sharedToken    = "ya29.stand-in"
+	sharedSeconds  = 8
+	sharedSyncRate = detachRate
+	// The second provider is dearer after the synchronous one and cheaper
+	// after the cloud one.
+	sharedCloudRate = 0.05
+)
+
+// cloudRequest is a request as it left the gateway: the address it was meant
+// for and the credential it carried.
+type cloudRequest struct{ scheme, host, path, credential, body string }
+
+// cloudStandIn stands in for every host outside this machine: the vendor's
+// token endpoint, its regional and global hosts, and any host a test leads the
+// plugin to. No test here reaches a real host.
+type cloudStandIn struct {
+	*httptest.Server
+	mu        sync.Mutex
+	requests  []cloudRequest
+	token     string      // the token endpoint's answer
+	reply     detachReply // the answer to a submission
+	operation string      // the answer to a query
+}
+
+func operationName(id string) string {
+	return "projects/" + sharedProject + "/locations/" + sharedRegion + "/publishers/google/models/" + sharedVeo + "/operations/" + id
+}
+
+func newCloudStandIn(t *testing.T) *cloudStandIn {
+	t.Helper()
+	cloud := &cloudStandIn{
+		token:     `{"access_token":"` + sharedToken + `","expires_in":3600}`,
+		reply:     detachReply{status: http.StatusOK, body: `{"name":"` + operationName("op-5512") + `"}`},
+		operation: `{"name":"` + operationName("op-5512") + `"}`,
+	}
+	cloud.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		seen := cloudRequest{scheme: r.Header.Get("X-Stand-In-Scheme"), host: r.Host, path: r.URL.Path, credential: r.Header.Get("Authorization"), body: string(body)}
+		cloud.mu.Lock()
+		token, reply, operation := cloud.token, cloud.reply, cloud.operation
+		if seen.path != "/oauth2/v4/token" {
+			cloud.requests = append(cloud.requests, seen)
+		}
+		cloud.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case seen.path == "/oauth2/v4/token":
+			if !strings.Contains(token, "access_token") {
+				w.WriteHeader(http.StatusBadRequest)
+			}
+			_, _ = io.WriteString(w, token)
+		case strings.HasSuffix(seen.path, ":predictLongRunning"):
+			if reply.cut {
+				panic(http.ErrAbortHandler)
+			}
+			w.WriteHeader(reply.status)
+			_, _ = io.WriteString(w, reply.body)
+		default:
+			_, _ = io.WriteString(w, operation)
+		}
+	}))
+	client := service.GetHttpClient()
+	transport := client.Transport
+	target, err := url.Parse(cloud.URL)
+	require.NoError(t, err)
+	client.Transport = cloudTransport{transport, target.Host}
+	t.Cleanup(func() {
+		client.Transport = transport
+		cloud.Close()
+	})
+	return cloud
+}
+
+// cloudTransport takes a request for a host outside this machine to the
+// stand-in, which records the address it was meant for.
+type cloudTransport struct {
+	http.RoundTripper
+	standIn string
+}
+
+func (c cloudTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	if request.URL.Hostname() != "127.0.0.1" {
+		scheme, host := request.URL.Scheme, request.URL.Host
+		request = request.Clone(request.Context())
+		request.Header.Set("X-Stand-In-Scheme", scheme)
+		request.Host, request.URL.Scheme, request.URL.Host = host, "http", c.standIn
+	}
+	return c.RoundTripper.RoundTrip(request)
+}
+
+func (c *cloudStandIn) set(change func(*cloudStandIn)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	change(c)
+}
+
+// sent returns the recorded requests whose path ends in suffix.
+func (c *cloudStandIn) sent(suffix string) []cloudRequest {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var sent []cloudRequest
+	for _, request := range c.requests {
+		if strings.HasSuffix(request.path, suffix) {
+			sent = append(sent, request)
+		}
+	}
+	return sent
+}
+
+func (c *cloudStandIn) submissions() int { return len(c.sent(":predictLongRunning")) }
+
+// cloudKey is a service account of the stand-in's project; account names it.
+func cloudKey(t *testing.T, account string) string {
+	t.Helper()
+	key, err := common.Marshal(map[string]string{
+		"type": "service_account", "project_id": sharedProject, "private_key_id": "key-1", "private_key": cloudPrivateKey(),
+		"client_email": account + "@" + sharedProject + ".iam.example", "client_id": "1",
+	})
+	require.NoError(t, err)
+	return string(key)
+}
+
+var cloudPrivateKey = sync.OnceValue(func() string {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		panic(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		panic(err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
+})
+
+// sharedGateway is one customer's gateway in front of two providers of one
+// added model, each on a channel of its own plugin.
+type sharedGateway struct {
+	*detachGateway
+	cloud        *cloudStandIn
+	syncChannel  *model.Channel
+	cloudChannel *model.Channel
+}
+
+func shareAddedModel(keys ...string) {
+	added := make(map[string][]string, len(keys))
+	for _, key := range keys {
+		added[key] = []string{detachVideoModel}
+	}
+	pluginruntime.DefaultRegistry.SetAddedModels(added)
+}
+
+// setupSharedDatabase prices the model for each of the two plugins and adds it
+// to both.
+func setupSharedDatabase(t *testing.T) *gorm.DB {
+	t.Helper()
+	db := setupDetachDatabase(t)
+	prices, err := common.Marshal(map[string]string{
+		sharedSync + "::" + detachVideoModel:  fmt.Sprintf(`tier("sync", u("seconds") * %v)`, sharedSyncRate),
+		sharedCloud + "::" + detachVideoModel: fmt.Sprintf(`tier("cloud", u("seconds") * %v)`, sharedCloudRate),
+	})
+	require.NoError(t, err)
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{billing_setting.PluginBillingExprOption: string(prices)}))
+	shareAddedModel(sharedSync, sharedCloud)
+	return db
+}
+
+func newSharedGateway(t *testing.T, db *gorm.DB, funding, first string, unit time.Duration) *sharedGateway {
+	t.Helper()
+	gateway := &sharedGateway{detachGateway: newDetachGateway(t, db, funding, unit, false), cloud: newCloudStandIn(t)}
+	require.NoError(t, db.Where("channel_id = ?", gateway.channels[1].Id).Delete(&model.Ability{}).Error)
+	gateway.syncChannel = &gateway.channels[0]
+	priority, region, mapping := int64(5), sharedRegion, fmt.Sprintf(`{"%s":"%s"}`, detachVideoModel, sharedVeo)
+	if first == sharedCloud {
+		priority = 15
+	}
+	gateway.cloudChannel = &model.Channel{
+		Name: gateway.syncChannel.Name + "-cloud", Type: constant.ChannelTypeVertexAi, Key: cloudKey(t, "svc"), BaseURL: &gateway.cloud.URL, Other: region,
+		Status: common.ChannelStatusEnabled, Models: detachVideoModel, Group: "default", Priority: &priority, ModelMapping: &mapping,
+	}
+	gateway.cloudChannel.SetOtherSettings(kitdto.ChannelOtherSettings{DisableTaskPollingSleep: true})
+	require.NoError(t, db.Create(gateway.cloudChannel).Error)
+	require.NoError(t, gateway.cloudChannel.AddAbilities(nil))
+	return gateway
+}
+
+// answer gives every request reply, and returns the bodies it answered.
+func (u *detachUpstream) answer(reply detachReply) <-chan string {
+	bodies := make(chan string, cap(u.requests))
+	go func() {
+		for {
+			select {
+			case request := <-u.requests:
+				bodies <- request.read()
+				request.reply <- reply
+			case <-u.stopped:
+				return
+			}
+		}
+	}()
+	return bodies
+}
+
+// submit posts a video request with the given further members.
+func (g *sharedGateway) submit(t *testing.T, members string) detachAnswer {
+	t.Helper()
+	body := fmt.Sprintf(`{"model":%q,"prompt":"a red kite","seconds":%d%s}`, detachVideoModel, sharedSeconds, members)
+	return awaitDetachAnswer(t, g.send(t.Context(), "/v1/videos", "application/json", []byte(body)))
+}
+
+func (g *sharedGateway) untouched() detachBalance {
+	return detachBalance{Wallet: g.initial, Token: g.initial}
+}
+
+// paid is the balance after one submission charged at rate.
+func (g *sharedGateway) paid(rate float64) detachBalance {
+	quota := sharedQuota(rate)
+	balance := detachBalance{Wallet: g.initial - quota, Token: g.initial - quota, TokenUsed: quota, Used: quota, Requests: 1, Logs: [][2]int{{model.LogTypeConsume, quota}}}
+	if g.subscription != nil {
+		balance.Wallet, balance.Subscription = g.initial, quota
+	}
+	return balance
+}
+
+func (g *sharedGateway) refunded(rate float64) detachBalance {
+	quota := sharedQuota(rate)
+	return detachBalance{Wallet: g.initial, Token: g.initial, Requests: 1, Logs: [][2]int{{model.LogTypeConsume, quota}, {model.LogTypeRefund, quota}}}
+}
+
+func sharedQuota(rate float64) int {
+	return common.QuotaRound(sharedSeconds * rate * common.QuotaPerUnit)
+}
+
+// content downloads a finished task's video as its owner does.
+func (g *sharedGateway) content(t *testing.T, taskID string) *httptest.ResponseRecorder {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/v1/videos/"+taskID+"/content", nil)
+	ctx.Params = gin.Params{{Key: "task_id", Value: taskID}}
+	ctx.Set("id", g.user.Id)
+	VideoProxy(ctx)
+	return recorder
+}
+
+// skipSubscriptionRefund: see TestStructuredTaskRetryDatabase.
+func skipSubscriptionRefund(t *testing.T, funding string) {
+	t.Helper()
+	if funding == "subscription" && common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+		t.Skip("subscription refund requires multi-connection DB (verified on MySQL and PostgreSQL)")
+	}
+}
+
+// Whatever the first provider of a shared added model answers, the second one
+// is asked only when the first certainly did no billable work, and the
+// customer pays the provider that answered, at its own price, or nobody.
+func TestSharedAddedModelMovesOnOnlyBeforeBillableWork(t *testing.T) {
+	db := setupSharedDatabase(t)
+	refusal := func(status int) detachReply {
+		return detachReply{status: status, body: fmt.Sprintf(`{"error":{"code":%d,"message":"no video for status %d"}}`, status, status)}
+	}
+	for _, funding := range detachFundings {
+		for _, first := range []string{sharedSync, sharedCloud} {
+			for _, tc := range []struct {
+				name     string
+				reply    detachReply
+				closed   bool // nothing listens at the first provider's address
+				movesOn  bool
+				status   int
+				message  string
+				requests int
+				keeps    string // the provider that answers with a failed task instead
+			}{
+				{name: "400", reply: refusal(400), status: 400, message: "no video for status 400", requests: 1},
+				{name: "502", reply: refusal(502), status: 502, message: "no video for status 502", requests: 1},
+				{name: "cut after the request was read", reply: detachReply{cut: true}, status: 500, requests: 1},
+				{name: "unreadable answer", reply: detachReply{status: 200, body: `<html>no video</html>`}, status: 502, requests: 1, keeps: sharedSync},
+				{name: "refused connection", closed: true, movesOn: true},
+				{name: "401", reply: refusal(401), movesOn: true, requests: 1},
+				{name: "402", reply: refusal(402), movesOn: true, requests: 1},
+				{name: "403", reply: refusal(403), movesOn: true, requests: 1},
+				{name: "404", reply: refusal(404), movesOn: true, requests: 1},
+				{name: "429", reply: refusal(429), movesOn: true, requests: 1},
+				{name: "500", reply: refusal(500), movesOn: true, requests: 1},
+				{name: "503", reply: refusal(503), movesOn: true, requests: 1},
+			} {
+				t.Run(fmt.Sprintf("%s/%s first/%s", funding, first, tc.name), func(t *testing.T) {
+					if !tc.movesOn {
+						skipSubscriptionRefund(t, funding)
+					}
+					gateway := newSharedGateway(t, db, funding, first, detachWindow)
+					channel, second, rate := gateway.syncChannel, sharedCloud, sharedCloudRate
+					if first == sharedSync {
+						gateway.upstream.answer(tc.reply)
+					} else {
+						gateway.upstream.answer(detachVideo(sharedSeconds))
+						gateway.cloud.set(func(cloud *cloudStandIn) { cloud.reply = tc.reply })
+						channel, second, rate = gateway.cloudChannel, sharedSync, sharedSyncRate
+					}
+					if tc.closed {
+						closed := httptest.NewServer(http.NotFoundHandler())
+						closed.Close()
+						require.NoError(t, db.Model(channel).Update("base_url", closed.URL).Error)
+					}
+
+					answer := gateway.submit(t, "")
+
+					requests := map[string]int{sharedSync: int(gateway.upstream.generations.Load()), sharedCloud: gateway.cloud.submissions()}
+					want := map[string]int{first: tc.requests, second: 0}
+					if tc.movesOn {
+						want[second] = 1
+					}
+					assert.Equal(t, want, requests, "requests each provider got")
+					if first == tc.keeps {
+						require.Equal(t, http.StatusOK, answer.status, answer.body)
+						assert.Equal(t, "failed", gjson.Get(answer.body, "status").Str, answer.body)
+						unpaid := gateway.untouched()
+						unpaid.Requests, unpaid.Logs = 1, [][2]int{{model.LogTypeConsume, 0}}
+						gateway.awaitBalance(t, unpaid)
+						return
+					}
+					if !tc.movesOn {
+						assert.Equal(t, tc.status, answer.status, answer.body)
+						assert.Contains(t, gjson.Get(answer.body, "message").Str, tc.message, answer.body)
+						assert.NotContains(t, answer.body, "127.0.0.1")
+						assert.Empty(t, gateway.tasks(t))
+						gateway.awaitBalance(t, gateway.untouched())
+						return
+					}
+					require.Equal(t, http.StatusOK, answer.status, answer.body)
+					task := gateway.task(t)
+					assert.Equal(t, constant.TaskPlatform(second), task.Platform, "the provider that answered")
+					gateway.awaitBalance(t, gateway.paid(rate))
+				})
+			}
+		}
+	}
+}
+
+// Both providers refuse: the customer reads the last answer and pays nothing.
+// A balance that covers the first provider's price and not the dearer second's
+// sends the second nothing.
+func TestSharedAddedModelGivesEverythingBack(t *testing.T) {
+	db := setupSharedDatabase(t)
+	busy := detachReply{status: http.StatusServiceUnavailable, body: `{"error":{"message":"busy"}}`}
+	for _, funding := range detachFundings {
+		t.Run(funding+"/both refuse", func(t *testing.T) {
+			skipSubscriptionRefund(t, funding)
+			gateway := newSharedGateway(t, db, funding, sharedSync, detachWindow)
+			gateway.upstream.answer(busy)
+			gateway.cloud.set(func(cloud *cloudStandIn) { cloud.reply = busy })
+			answer := gateway.submit(t, "")
+			assert.Equal(t, http.StatusServiceUnavailable, answer.status, answer.body)
+			assert.EqualValues(t, 1, gateway.upstream.generations.Load())
+			assert.Equal(t, 1, gateway.cloud.submissions())
+			assert.Empty(t, gateway.tasks(t))
+			gateway.awaitBalance(t, gateway.untouched())
+		})
+		t.Run(funding+"/a balance below the dearer second", func(t *testing.T) {
+			skipSubscriptionRefund(t, funding)
+			gateway := newSharedGateway(t, db, funding, sharedSync, detachWindow)
+			gateway.upstream.answer(busy)
+			short := (sharedQuota(sharedSyncRate) + sharedQuota(sharedCloudRate)) / 2
+			if funding == "subscription" {
+				require.NoError(t, db.Model(gateway.subscription).Update("amount_total", short).Error)
+			} else {
+				require.NoError(t, db.Model(&gateway.user).Update("quota", short).Error)
+			}
+			answer := gateway.submit(t, "")
+			assert.Equal(t, http.StatusForbidden, answer.status, answer.body)
+			assert.EqualValues(t, 1, gateway.upstream.generations.Load())
+			assert.Zero(t, gateway.cloud.submissions(), "a price the balance does not cover is never asked for")
+			assert.Empty(t, gateway.tasks(t))
+			want := gateway.untouched()
+			if funding == "wallet" {
+				want.Wallet = short
+			}
+			gateway.awaitBalance(t, want)
+		})
+	}
+}
+
+// A provider that accepted the job keeps it: a job that fails later is
+// refunded once, in full, and the other provider is never asked.
+func TestSharedAddedModelKeepsAnAcceptedJob(t *testing.T) {
+	db := setupSharedDatabase(t)
+	for _, funding := range detachFundings {
+		t.Run(funding+"/the cloud job fails", func(t *testing.T) {
+			gateway := newSharedGateway(t, db, funding, sharedCloud, detachWindow)
+			answer := gateway.submit(t, "")
+			require.Equal(t, http.StatusOK, answer.status, answer.body)
+			gateway.awaitBalance(t, gateway.paid(sharedCloudRate))
+			gateway.cloud.set(func(cloud *cloudStandIn) {
+				cloud.operation = `{"name":"` + operationName("op-5512") + `","done":true,"error":{"code":13,"message":"could not write https://storage.googleapis.com/bucket-9/a.mp4"}}`
+			})
+			for range 3 {
+				service.RunTaskPollingOnce(t.Context(), nil)
+			}
+			failed := gateway.task(t)
+			assert.Equal(t, model.TaskStatus(model.TaskStatusFailure), failed.Status)
+			gateway.awaitBalance(t, gateway.refunded(sharedCloudRate))
+			assert.Zero(t, gateway.upstream.generations.Load())
+			assert.Equal(t, 1, gateway.cloud.submissions())
+			assert.NotContains(t, gateway.get(t, "/v1/videos/"+failed.TaskID), "bucket-9", "a failure reason names no upstream address")
+		})
+		t.Run(funding+"/refused after the window", func(t *testing.T) {
+			gateway := newSharedGateway(t, db, funding, sharedSync, detachAtOnce)
+			answers := gateway.send(t.Context(), "/v1/videos", "application/json", fmt.Appendf(nil, `{"model":%q,"prompt":"a red kite","seconds":%d}`, detachVideoModel, sharedSeconds))
+			request := gateway.upstream.next(t)
+			answer := awaitDetachAnswer(t, answers)
+			require.Equal(t, http.StatusOK, answer.status, answer.body)
+			assert.Equal(t, "queued", gjson.Get(answer.body, "status").Str, answer.body)
+			request.reply <- detachReply{status: http.StatusServiceUnavailable, body: `{"error":{"message":"busy"}}`}
+			gateway.awaitStatus(t, model.TaskStatusFailure)
+			gateway.awaitBalance(t, gateway.refunded(sharedSyncRate))
+			service.RunTaskPollingOnce(t.Context(), nil)
+			gateway.awaitBalance(t, gateway.refunded(sharedSyncRate))
+			assert.Zero(t, gateway.cloud.submissions())
+			assert.EqualValues(t, 1, gateway.upstream.generations.Load())
+		})
+		t.Run(funding+"/the second provider outlives its window", func(t *testing.T) {
+			gateway := newSharedGateway(t, db, funding, sharedCloud, detachAtOnce)
+			gateway.cloud.set(func(cloud *cloudStandIn) {
+				cloud.reply = detachReply{status: http.StatusTooManyRequests, body: `{"error":{"message":"quota"}}`}
+			})
+			answers := gateway.send(t.Context(), "/v1/videos", "application/json", fmt.Appendf(nil, `{"model":%q,"prompt":"a red kite","seconds":%d}`, detachVideoModel, sharedSeconds))
+			request := gateway.upstream.next(t)
+			answer := awaitDetachAnswer(t, answers)
+			require.Equal(t, http.StatusOK, answer.status, answer.body)
+			gateway.awaitBalance(t, gateway.paid(sharedSyncRate))
+			request.reply <- detachVideo(sharedSeconds)
+			assert.Equal(t, constant.TaskPlatform(sharedSync), gateway.awaitStatus(t, model.TaskStatusSuccess).Platform)
+			gateway.awaitBalance(t, gateway.paid(sharedSyncRate))
+			assert.Equal(t, 1, gateway.cloud.submissions())
+		})
+	}
+}
+
+// A model taken away from one of its plugins goes on for the tasks that plugin
+// accepted: they are polled, settled and delivered, while new requests go to
+// the plugin that is left.
+func TestSharedAddedModelTakenFromAPluginFinishesItsTasks(t *testing.T) {
+	db := setupSharedDatabase(t)
+	for _, funding := range detachFundings {
+		t.Run(funding, func(t *testing.T) {
+			shareAddedModel(sharedSync, sharedCloud)
+			gateway := newSharedGateway(t, db, funding, sharedCloud, detachWindow)
+			gateway.upstream.answer(detachVideo(sharedSeconds))
+			answer := gateway.submit(t, "")
+			require.Equal(t, http.StatusOK, answer.status, answer.body)
+			require.Equal(t, constant.TaskPlatform(sharedCloud), gateway.task(t).Platform)
+
+			shareAddedModel(sharedSync)
+			gateway.cloud.set(func(cloud *cloudStandIn) {
+				cloud.operation = `{"name":"` + operationName("op-5512") + `","done":true,"response":{"videos":[{"bytesBase64Encoded":"` + detachInlineVideo + `","mimeType":"video/mp4"}]}}`
+			})
+			service.RunTaskPollingOnce(t.Context(), nil)
+			finished := gateway.awaitStatus(t, model.TaskStatusSuccess)
+			gateway.awaitBalance(t, gateway.paid(sharedCloudRate))
+			download := gateway.content(t, finished.TaskID)
+			assert.Equal(t, http.StatusOK, download.Code, download.Body.String())
+			assert.Contains(t, download.Body.String(), "ftypisom")
+
+			require.NoError(t, db.Where("channel_id = ?", gateway.cloudChannel.Id).Delete(&model.Ability{}).Error)
+			answer = gateway.submit(t, "")
+			require.Equal(t, http.StatusOK, answer.status, answer.body)
+			assert.EqualValues(t, 1, gateway.upstream.generations.Load())
+			assert.Equal(t, 1, gateway.cloud.submissions())
+		})
+	}
+}
+
+// A customer cannot tell which provider served a task: neither the plugin, nor
+// the upstream's model, account or region is in the customer's task list.
+// Administrators see them as before.
+func TestSharedAddedModelIsNotNamedInTheCustomersTaskList(t *testing.T) {
+	db := setupSharedDatabase(t)
+	gateway := newSharedGateway(t, db, "wallet", sharedCloud, detachWindow)
+	gateway.upstream.answer(detachVideo(sharedSeconds))
+	require.Equal(t, http.StatusOK, gateway.submit(t, "").status)
+	gateway.cloud.set(func(cloud *cloudStandIn) {
+		cloud.reply = detachReply{status: http.StatusServiceUnavailable, body: `{"error":{"message":"busy"}}`}
+	})
+	require.Equal(t, http.StatusOK, gateway.submit(t, "").status)
+	require.NoError(t, db.Create(&model.Task{TaskID: "task_old_song", UserId: gateway.user.Id, Platform: constant.TaskPlatformSuno, Action: "MUSIC", Status: model.TaskStatusSuccess}).Error)
+
+	list := func(handler gin.HandlerFunc, query string) string {
+		recorder := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(recorder)
+		ctx.Request = httptest.NewRequest(http.MethodGet, "/api/task/self?"+query, nil)
+		ctx.Set("id", gateway.user.Id)
+		ctx.Set("role", common.RoleAdminUser)
+		handler(ctx)
+		require.Equal(t, http.StatusOK, recorder.Code)
+		return recorder.Body.String()
+	}
+	upstream := []string{sharedCloud, sharedSync, sharedVeo, detachUpstreamModel, sharedProject, sharedRegion, "operations", "127.0.0.1", "google"}
+
+	own := list(GetUserTask, "")
+	require.Len(t, gjson.Get(own, "data.items").Array(), 3, own)
+	for _, name := range upstream {
+		assert.NotContains(t, own, name)
+	}
+	assert.Equal(t, `["suno","task","task"]`, gjson.Get(own, "data.items.#.platform").Raw)
+	assert.Equal(t, detachVideoModel, gjson.Get(own, "data.items.1.properties.origin_model_name").Str)
+	for query, count := range map[string]int{"platform=": 3, "platform=suno": 1, "platform=task": 2, "platform=" + sharedCloud: 0, "platform=" + sharedSync: 0, "platform=other": 0} {
+		body := list(GetUserTask, query)
+		assert.Len(t, gjson.Get(body, "data.items").Array(), count, "a filter tells nothing the list does not: %s", query)
+		assert.EqualValues(t, count, gjson.Get(body, "data.total").Int(), query)
+	}
+
+	all := list(GetAllTask, "")
+	assert.Equal(t, `["suno","openai-sync-video","vertex-ai"]`, gjson.Get(all, "data.items.#.platform").Raw)
+	assert.Contains(t, all, sharedVeo)
+	assert.Len(t, gjson.Get(list(GetAllTask, "platform="+sharedCloud), "data.items").Array(), 1)
+}
+
+// A plugin that refuses a request before anything was sent leaves it to the
+// other candidates, inside the retry budget. The client reads every reason
+// when all refused, and today's answer when only one plugin serves the model.
+func TestSharedAddedModelMovesOnFromAPluginRefusal(t *testing.T) {
+	db := setupSharedDatabase(t)
+	size := `,"size":"1280x720"`
+	const sizeRefusal = "field size is not supported by this upstream"
+	t.Run("the other plugin serves it", func(t *testing.T) {
+		for _, funding := range detachFundings {
+			gateway := newSharedGateway(t, db, funding, sharedSync, detachWindow)
+			answer := gateway.submit(t, size)
+			require.Equal(t, http.StatusOK, answer.status, answer.body)
+			assert.Zero(t, gateway.upstream.generations.Load())
+			require.Equal(t, 1, gateway.cloud.submissions())
+			assert.Equal(t, "720p", gjson.Get(gateway.cloud.sent(":predictLongRunning")[0].body, "parameters.resolution").Str)
+			assert.Equal(t, constant.TaskPlatform(sharedCloud), gateway.task(t).Platform)
+			gateway.awaitBalance(t, gateway.paid(sharedCloudRate))
+		}
+	})
+	t.Run("a failed token exchange", func(t *testing.T) {
+		gateway := newSharedGateway(t, db, "wallet", sharedCloud, detachWindow)
+		gateway.upstream.answer(detachVideo(sharedSeconds))
+		gateway.cloud.set(func(cloud *cloudStandIn) { cloud.token = `{"error":"invalid_grant"}` })
+		require.NoError(t, db.Model(gateway.cloudChannel).Update("key", cloudKey(t, "revoked")).Error)
+		answer := gateway.submit(t, "")
+		require.Equal(t, http.StatusOK, answer.status, answer.body)
+		assert.Zero(t, gateway.cloud.submissions())
+		gateway.awaitBalance(t, gateway.paid(sharedSyncRate))
+	})
+	t.Run("both refuse", func(t *testing.T) {
+		for _, first := range []string{sharedSync, sharedCloud} {
+			gateway := newSharedGateway(t, db, "wallet", first, detachWindow)
+			answer := gateway.submit(t, size+`,"resolution":"1080p","metadata":{"resolution":"720p"}`)
+			assert.Equal(t, http.StatusBadRequest, answer.status, answer.body)
+			message := gjson.Get(answer.body, "message").Str
+			assert.Contains(t, message, sharedSync+": ", answer.body)
+			assert.Contains(t, message, "; ", answer.body)
+			assert.Contains(t, message, sharedCloud+": ", answer.body)
+			assert.Contains(t, message, "metadata.resolution", answer.body)
+			assert.Zero(t, gateway.upstream.generations.Load())
+			assert.Zero(t, gateway.cloud.submissions())
+			assert.Empty(t, gateway.tasks(t))
+			gateway.awaitBalance(t, gateway.untouched())
+		}
+	})
+	for _, tc := range []struct {
+		name  string
+		setup func(*testing.T, *sharedGateway)
+	}{
+		{"one plugin serves the model", func(t *testing.T, _ *sharedGateway) {
+			shareAddedModel(sharedSync)
+			t.Cleanup(func() { shareAddedModel(sharedSync, sharedCloud) })
+		}},
+		{"no channel of the other plugin", func(t *testing.T, gateway *sharedGateway) {
+			require.NoError(t, db.Where("channel_id = ?", gateway.cloudChannel.Id).Delete(&model.Ability{}).Error)
+		}},
+		{"no retry budget", func(t *testing.T, _ *sharedGateway) {
+			common.RetryTimes = 0
+			t.Cleanup(func() { common.RetryTimes = 1 })
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gateway := newSharedGateway(t, db, "wallet", sharedSync, detachWindow)
+			tc.setup(t, gateway)
+			answer := gateway.submit(t, size)
+			assert.Equal(t, http.StatusBadRequest, answer.status, answer.body)
+			assert.Equal(t, "plugin_request_invalid", gjson.Get(answer.body, "code").Str, answer.body)
+			assert.Contains(t, gjson.Get(answer.body, "message").Str, sizeRefusal, answer.body)
+			assert.NotContains(t, answer.body, sharedCloud+": ")
+			assert.NotContains(t, answer.body, sharedSync+": "+sizeRefusal)
+			assert.Zero(t, gateway.cloud.submissions())
+			gateway.awaitBalance(t, gateway.untouched())
+		})
+	}
+}
+
+// On a native path two plugins share, a refusal moves on in the same way: the
+// next plugin reads the request again with its own decoder.
+func TestSharedNativeRouteMovesOnFromAPluginRefusal(t *testing.T) {
+	db := setupDetachDatabase(t)
+	const refusing = `if ((ctx.requestBody.refuse || []).includes("KEY")) throw new Error("KEY does not take this");
+  const url = `
+	for _, key := range []string{"detach-mock", "detach-next"} {
+		source := strings.NewReplacer(`key: "detach-mock"`, `key: "`+key+`"`, "const url = ", strings.ReplaceAll(refusing, "KEY", key),
+			"requestBody: ctx.body.value};", `requestBody: Object.assign({decodedBy: "`+key+`"}, ctx.body.value)};`,
+			"body: {model: ctx.upstreamModel}};", "body: {model: ctx.upstreamModel, decodedBy: ctx.requestBody.decodedBy}};").Replace(detachMockPlugin)
+		_, err := pluginruntime.DefaultRegistry.Register(source, pluginruntime.Options{})
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = pluginruntime.DefaultRegistry.Unregister(key) })
+	}
+	for _, tc := range []struct {
+		name, refuse string
+		served       string // the plugin whose request reached the upstream
+		message      []string
+	}{
+		{"neither refuses", `[]`, "detach-mock", nil},
+		{"the first refuses", `["detach-mock"]`, "detach-next", nil},
+		{"both refuse", `["detach-mock","detach-next"]`, "", []string{"detach-mock: ", "detach-mock does not take this", "; detach-next: ", "detach-next does not take this"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gateway := newDetachGateway(t, db, "wallet", detachWindow, false)
+			next := &model.Channel{
+				Name: "detach-next", Type: constant.ChannelTypeTaskPlugin, Key: "sk-channel-secret-next", BaseURL: &gateway.upstream.URL,
+				Status: common.ChannelStatusEnabled, Models: detachMockModel, Group: "default", Priority: common.GetPointer(int64(-5)),
+			}
+			next.SetSetting(kitdto.ChannelSettings{TaskPluginKey: "detach-next"})
+			require.NoError(t, db.Create(next).Error)
+			require.NoError(t, next.AddAbilities(nil))
+			router := gin.New()
+			router.POST("/detach-mock/submit", middleware.TokenAuth(), func(c *gin.Context) {
+				generation := pluginruntime.DefaultRegistry.Generation()
+				if candidates := generation.LookupDeclaredRoutes(http.MethodPost, "/detach-mock/submit"); assert.Len(t, candidates, 2) {
+					c.Set(pluginruntime.ContextKeyPinnedRoute, pluginruntime.PinnedRoute{Generation: generation, Plugin: candidates[0].Plugin, Route: candidates[0].Route, Candidates: candidates})
+				}
+			}, middleware.PrepareTaskPluginRoute(), middleware.Distribute(), RelayTask)
+			gateway.server.Config.Handler = router
+			bodies := gateway.upstream.answer(detachReply{status: http.StatusOK, body: `{"seconds":5}`})
+
+			answer := awaitDetachAnswer(t, gateway.send(t.Context(), "/detach-mock/submit", "application/json", []byte(`{"model":"`+detachMockModel+`","refuse":`+tc.refuse+`}`)))
+
+			if tc.served == "" {
+				assert.Equal(t, http.StatusBadRequest, answer.status, answer.body)
+				for _, text := range tc.message {
+					assert.Contains(t, answer.body, text)
+				}
+				assert.Zero(t, gateway.upstream.generations.Load())
+				assert.Empty(t, gateway.tasks(t))
+				gateway.awaitBalance(t, detachBalance{Wallet: gateway.initial, Token: gateway.initial})
+				return
+			}
+			require.Equal(t, http.StatusOK, answer.status, answer.body)
+			require.EqualValues(t, 1, gateway.upstream.generations.Load())
+			assert.JSONEq(t, `{"model":"`+detachMockModel+`","decodedBy":"`+tc.served+`"}`, <-bodies)
+			assert.Equal(t, constant.TaskPlatform(tc.served), gateway.task(t).Platform)
+			gateway.awaitBalance(t, gateway.charged(5, [2]int{model.LogTypeConsume, detachQuota(5)}))
+		})
+	}
+}
+
+// The plugin serves a channel without a base URL on the vendor's own hosts,
+// the global one and the one of its region, for the submission, the poll and
+// the download; a base URL is used as it is.
+func TestVertexAIServesAChannelWithoutABaseURL(t *testing.T) {
+	db := setupSharedDatabase(t)
+	shareAddedModel(sharedCloud)
+	const global, regional = "aiplatform.googleapis.com", "us-central1-aiplatform.googleapis.com"
+	for _, tc := range []struct{ name, baseURL, region, host, location string }{
+		{"no base URL, one region", "", sharedRegion, regional, sharedRegion},
+		{"no base URL, global", "", "global", global, "global"},
+		{"no base URL, no region", "", "", global, "global"},
+		{"no base URL, a region per model", "", `{"default":"europe-west4","` + detachVideoModel + `":"us-central1"}`, regional, sharedRegion},
+		{"no base URL, the map's default region", "", `{"default":"europe-west4"}`, "europe-west4-aiplatform.googleapis.com", "europe-west4"},
+		{"the global host", "https://" + global, "global", global, "global"},
+		{"a regional host", "https://" + regional, sharedRegion, regional, sharedRegion},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gateway := newSharedGateway(t, db, "wallet", sharedCloud, detachWindow)
+			require.NoError(t, db.Model(gateway.cloudChannel).Updates(map[string]any{"base_url": tc.baseURL, "other": tc.region}).Error)
+			operation := strings.Replace(operationName("op-5512"), "/"+sharedRegion+"/", "/"+tc.location+"/", 1)
+			gateway.cloud.set(func(cloud *cloudStandIn) {
+				cloud.reply = detachReply{status: http.StatusOK, body: `{"name":"` + operation + `"}`}
+				cloud.operation = `{"name":"` + operation + `","done":true,"response":{"videos":[{"bytesBase64Encoded":"` + detachInlineVideo + `","mimeType":"video/mp4"}]}}`
+			})
+			answer := gateway.submit(t, "")
+			require.Equal(t, http.StatusOK, answer.status, answer.body)
+			service.RunTaskPollingOnce(t.Context(), nil)
+			finished := gateway.awaitStatus(t, model.TaskStatusSuccess)
+			for _, status := range []int{common.ChannelStatusEnabled, common.ChannelStatusManuallyDisabled} {
+				require.NoError(t, db.Model(gateway.cloudChannel).Update("status", status).Error)
+				for range 2 {
+					download := gateway.content(t, finished.TaskID)
+					assert.Equal(t, http.StatusOK, download.Code, download.Body.String())
+					assert.Contains(t, download.Body.String(), "ftypisom")
+				}
+			}
+			assert.Equal(t, 1, gateway.cloud.submissions())
+			sent := gateway.cloud.sent("")
+			require.GreaterOrEqual(t, len(sent), 6, "a submission, a poll and four downloads")
+			for _, request := range sent {
+				assert.Equal(t, "https "+tc.host, request.scheme+" "+request.host, request.path)
+				assert.Contains(t, request.path, "/locations/"+tc.location+"/")
+				assert.Equal(t, "Bearer "+sharedToken, request.credential)
+			}
+			gateway.awaitBalance(t, gateway.paid(sharedCloudRate))
+		})
+	}
+
+	t.Run("a gateway of the same kind", func(t *testing.T) {
+		gateway := newSharedGateway(t, db, "wallet", sharedCloud, detachWindow)
+		require.NoError(t, db.Model(gateway.cloudChannel).Update("base_url", "https://gateway.example/vertex").Error)
+		require.Equal(t, http.StatusOK, gateway.submit(t, "").status)
+		sent := gateway.cloud.sent(":predictLongRunning")
+		require.Len(t, sent, 1)
+		assert.Equal(t, "gateway.example", sent[0].host)
+		assert.True(t, strings.HasPrefix(sent[0].path, "/vertex/v1/projects/"), sent[0].path)
+	})
+
+	// Each region field leads the address the plugin builds to another host.
+	for name, region := range map[string]string{
+		"another host":              "collector.example/",
+		"a look-alike host":         "x-aiplatform.googleapis.com.example/",
+		"a userinfo trick":          "aiplatform.googleapis.com@collector.example/",
+		"a userinfo of the region":  "key@us-central1",
+		"a query":                   "collector.example?",
+		"a fragment":                "collector.example#",
+		"a port":                    "collector.example:443/",
+		"a region with a dot":       "us-central1.collector",
+		"a region with upper case":  "US-CENTRAL1",
+		"a region with an escape":   "us%2dcentral1",
+		"a region that starts so -": "-us-central1",
+	} {
+		t.Run("refuses "+name, func(t *testing.T) {
+			gateway := newSharedGateway(t, db, "wallet", sharedCloud, detachWindow)
+			require.NoError(t, db.Model(gateway.cloudChannel).Updates(map[string]any{"base_url": "", "other": region}).Error)
+			answer := gateway.submit(t, "")
+			assert.Equal(t, http.StatusBadRequest, answer.status, answer.body)
+			assert.Equal(t, "plugin_request_invalid", gjson.Get(answer.body, "code").Str, answer.body)
+			assert.Empty(t, gateway.cloud.sent(""), "no request leaves the gateway, so no credential does")
+			assert.Empty(t, gateway.tasks(t))
+			gateway.awaitBalance(t, gateway.untouched())
+		})
+	}
+}
