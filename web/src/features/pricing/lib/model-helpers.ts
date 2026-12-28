@@ -53,12 +53,14 @@ export function getConfiguredGroupRatio(
 /**
  * Resolve the group ratio used by model square summary prices.
  *
- * When no specific group is selected, the model square shows the best price
- * available to the viewer: the lowest ratio among the model's groups that are
- * the viewer's own. The page may list groups the viewer cannot use, so those
- * are left out; a model in none of the viewer's groups, or a server that does
- * not send own groups, uses every group of the model. When a group filter is
- * active, it shows that group's price instead.
+ * When no specific group is selected, the model square shows the price of the
+ * viewer's own user group when the model is in it, as the viewer's requests
+ * are made there. Otherwise it shows the best price available to the viewer:
+ * the lowest ratio among the model's groups that are the viewer's own. The
+ * page may list groups the viewer cannot use, so those are left out; a model
+ * in none of the viewer's groups, or a server that does not send own groups,
+ * uses every group of the model. When a group filter is active, it shows that
+ * group's price instead.
  */
 export function getDisplayGroupRatio(
   model: PricingModel,
@@ -79,6 +81,10 @@ export function getDisplayGroupRatio(
 
   if (modelEnableGroups.length === 0) {
     return 1
+  }
+
+  if (model.viewer_group && modelEnableGroups.includes(model.viewer_group)) {
+    return getConfiguredGroupRatio(groupRatio, model.viewer_group)
   }
 
   const ownGroups = model.own_groups ?? []
