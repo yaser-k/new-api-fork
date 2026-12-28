@@ -63,6 +63,7 @@ import { requireServerSuccess } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
+import { DEFAULT_TOKEN_UNIT } from '../constants'
 import { useBillingTime } from '../hooks/use-billing-time'
 import { usePricingData } from '../hooks/use-pricing-data'
 import type { ParsedTaskTier, ParsedTier } from '../lib/billing-expr'
@@ -93,11 +94,7 @@ import {
   withOrdinaryPricing,
   withPluginPricing,
 } from '../lib/plugin-pricing'
-import {
-  defaultTokenUnit,
-  formatFixedPrice,
-  formatGroupPrice,
-} from '../lib/price'
+import { formatFixedPrice, formatGroupPrice } from '../lib/price'
 import {
   evaluateTaskUsageExamples,
   getTaskEnumFields,
@@ -1795,10 +1792,8 @@ export function ModelDetails() {
     usdExchangeRate,
   } = usePricingData()
 
-  const defaultUnit = defaultTokenUnit(
-    useSystemConfigStore((state) => state.config.currency.quotaDisplayType)
-  )
-  const tokenUnit: TokenUnit = search.tokenUnit ?? defaultUnit
+  const tokenUnit: TokenUnit =
+    search.tokenUnit === 'K' ? 'K' : DEFAULT_TOKEN_UNIT
 
   const model = useMemo(() => {
     if (!models || !modelId) return null
