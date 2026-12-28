@@ -681,7 +681,7 @@ func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 	// 通用 TaskDto 格式
 	respBody, err = common.Marshal(dto.TaskResponse[any]{
 		Code: "success",
-		Data: TaskModel2Dto(originTask),
+		Data: TaskModel2CustomerDto(originTask),
 	})
 	if err != nil {
 		taskResp = service.TaskErrorWrapper(err, "marshal_response_failed", http.StatusInternalServerError)
@@ -852,4 +852,16 @@ func TaskModel2Dto(task *model.Task) *dto.TaskDto {
 		Username:   task.Username,
 		Data:       task.PublicData(),
 	}
+}
+
+// TaskModel2CustomerDto is the task as its customer reads it, whatever role
+// asks: not which provider served it on which channel, nor the name or the
+// answer the task has there.
+func TaskModel2CustomerDto(task *model.Task) *dto.TaskDto {
+	item := TaskModel2Dto(task)
+	item.Platform = string(task.PublicPlatform())
+	item.ChannelId = 0
+	item.Properties = model.Properties{Input: task.Properties.Input, OriginModelName: task.Properties.OriginModelName}
+	item.Data = nil
+	return item
 }

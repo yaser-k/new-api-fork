@@ -321,6 +321,7 @@ func newDetachGateway(t *testing.T, db *gorm.DB, funding string, unit time.Durat
 		}
 	}, middleware.PrepareTaskPluginRoute(), middleware.Distribute(), RelayTask)
 	router.GET("/v1/videos/:task_id", middleware.TokenAuth(), middleware.Distribute(), RelayTaskFetch)
+	router.GET("/v1/video/generations/:task_id", middleware.TokenAuth(), middleware.Distribute(), RelayTaskFetch)
 	router.GET("/v1/responses/:response_id", middleware.TokenAuth(), RetrieveTaskPluginResponse)
 	gateway.server = httptest.NewServer(router)
 	t.Cleanup(func() {

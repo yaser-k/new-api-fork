@@ -7,10 +7,12 @@ import (
 	"encoding/pem"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -45,6 +47,10 @@ const (
 	// after the cloud one.
 	sharedCloudRate = 0.05
 )
+
+// sharedUpstreamNames are the words by which an answer would name the provider
+// that serves the shared model.
+var sharedUpstreamNames = []string{sharedCloud, sharedSync, sharedVeo, detachUpstreamModel, "upstream_model_name", sharedProject, sharedRegion, "operations", "127.0.0.1", "google"}
 
 // cloudRequest is a request as it left the gateway: the address it was meant
 // for and the credential it carried.
@@ -292,6 +298,19 @@ func (g *sharedGateway) content(t *testing.T, taskID string) *httptest.ResponseR
 	return recorder
 }
 
+// taskList is a task list of the console, asked for by an administrator.
+func (g *sharedGateway) taskList(t *testing.T, handler gin.HandlerFunc, query string) string {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/api/task/self?"+query, nil)
+	ctx.Set("id", g.user.Id)
+	ctx.Set("role", common.RoleAdminUser)
+	handler(ctx)
+	require.Equal(t, http.StatusOK, recorder.Code)
+	return recorder.Body.String()
+}
+
 // skipSubscriptionRefund: see TestStructuredTaskRetryDatabase.
 func skipSubscriptionRefund(t *testing.T, funding string) {
 	t.Helper()
@@ -533,35 +552,102 @@ func TestSharedAddedModelIsNotNamedInTheCustomersTaskList(t *testing.T) {
 	require.Equal(t, http.StatusOK, gateway.submit(t, "").status)
 	require.NoError(t, db.Create(&model.Task{TaskID: "task_old_song", UserId: gateway.user.Id, Platform: constant.TaskPlatformSuno, Action: "MUSIC", Status: model.TaskStatusSuccess}).Error)
 
-	list := func(handler gin.HandlerFunc, query string) string {
-		recorder := httptest.NewRecorder()
-		ctx, _ := gin.CreateTestContext(recorder)
-		ctx.Request = httptest.NewRequest(http.MethodGet, "/api/task/self?"+query, nil)
-		ctx.Set("id", gateway.user.Id)
-		ctx.Set("role", common.RoleAdminUser)
-		handler(ctx)
-		require.Equal(t, http.StatusOK, recorder.Code)
-		return recorder.Body.String()
-	}
-	upstream := []string{sharedCloud, sharedSync, sharedVeo, detachUpstreamModel, sharedProject, sharedRegion, "operations", "127.0.0.1", "google"}
-
-	own := list(GetUserTask, "")
+	own := gateway.taskList(t, GetUserTask, "")
 	require.Len(t, gjson.Get(own, "data.items").Array(), 3, own)
-	for _, name := range upstream {
+	for _, name := range sharedUpstreamNames {
 		assert.NotContains(t, own, name)
 	}
 	assert.Equal(t, `["suno","task","task"]`, gjson.Get(own, "data.items.#.platform").Raw)
 	assert.Equal(t, detachVideoModel, gjson.Get(own, "data.items.1.properties.origin_model_name").Str)
 	for query, count := range map[string]int{"platform=": 3, "platform=suno": 1, "platform=task": 2, "platform=" + sharedCloud: 0, "platform=" + sharedSync: 0, "platform=other": 0} {
-		body := list(GetUserTask, query)
+		body := gateway.taskList(t, GetUserTask, query)
 		assert.Len(t, gjson.Get(body, "data.items").Array(), count, "a filter tells nothing the list does not: %s", query)
 		assert.EqualValues(t, count, gjson.Get(body, "data.total").Int(), query)
 	}
 
-	all := list(GetAllTask, "")
+	all := gateway.taskList(t, GetAllTask, "")
 	assert.Equal(t, `["suno","openai-sync-video","vertex-ai"]`, gjson.Get(all, "data.items.#.platform").Raw)
 	assert.Contains(t, all, sharedVeo)
-	assert.Len(t, gjson.Get(list(GetAllTask, "platform="+sharedCloud), "data.items").Array(), 1)
+	assert.Len(t, gjson.Get(gateway.taskList(t, GetAllTask, "platform="+sharedCloud), "data.items").Array(), 1)
+}
+
+// The older fetch gives the row as the customer's task list does: in no state
+// of the task or of its channel does it name the provider. While the cloud can
+// be asked, the fetch answers with the job's present state, as before.
+func TestSharedAddedModelIsNotNamedByTheOlderFetch(t *testing.T) {
+	db := setupSharedDatabase(t)
+	for _, provider := range []string{sharedSync, sharedCloud} {
+		for _, status := range []string{"running", "finished", "failed"} {
+			for _, state := range []string{"enabled", "disabled", "unreachable", "deleted"} {
+				t.Run(fmt.Sprintf("%s/%s/channel %s", provider, status, state), func(t *testing.T) {
+					unit := detachWindow
+					if provider == sharedSync && status == "running" {
+						unit = detachAtOnce
+					}
+					// The stand-in gives every job one name: only one may be polled.
+					require.NoError(t, db.Where("1 = 1").Delete(&model.Task{}).Error)
+					gateway := newSharedGateway(t, db, "wallet", provider, unit)
+					channel, reply, result := gateway.syncChannel, detachVideo(sharedSeconds), `"response":{"videos":[{"bytesBase64Encoded":"`+detachInlineVideo+`","mimeType":"video/mp4"}]}`
+					if provider == sharedCloud {
+						channel = gateway.cloudChannel
+					}
+					if status == "failed" {
+						reply, result = detachReply{status: http.StatusOK, body: `<html>no video</html>`}, `"error":{"code":13,"message":"no video today"}`
+					}
+					if status != "running" {
+						gateway.upstream.answer(reply)
+						gateway.cloud.set(func(cloud *cloudStandIn) {
+							cloud.operation = `{"name":"` + operationName("op-5512") + `","done":true,` + result + `}`
+						})
+					}
+					answer := gateway.submit(t, "")
+					require.Equal(t, http.StatusOK, answer.status, answer.body)
+					if status != "running" {
+						service.RunTaskPollingOnce(t.Context(), nil)
+					}
+					switch state {
+					case "disabled":
+						require.NoError(t, db.Model(channel).Update("status", common.ChannelStatusManuallyDisabled).Error)
+					case "unreachable":
+						closed := httptest.NewServer(http.NotFoundHandler())
+						closed.Close()
+						require.NoError(t, db.Model(channel).Update("base_url", closed.URL).Error)
+					case "deleted":
+						require.NoError(t, db.Delete(channel).Error)
+					}
+					task := gateway.task(t)
+					require.Equal(t, constant.TaskPlatform(provider), task.Platform)
+					assert.Equal(t, status == "finished", task.Status == model.TaskStatusSuccess, task.Status)
+					assert.Equal(t, status == "failed", task.Status == model.TaskStatusFailure, task.Status)
+
+					body := gateway.get(t, "/v1/video/generations/"+task.TaskID)
+
+					require.Equal(t, "success", gjson.Get(body, "code").Str, body)
+					for _, name := range sharedUpstreamNames {
+						assert.NotContains(t, body, name)
+					}
+					var fetched map[string]any
+					require.NoError(t, common.UnmarshalJsonStr(gjson.Get(body, "data").Raw, &fetched))
+					assert.Equal(t, task.TaskID, fetched["task_id"])
+					if provider == sharedCloud && (state == "enabled" || state == "disabled") {
+						assert.ElementsMatch(t, []string{"error", "format", "metadata", "status", "task_id", "url"}, slices.Collect(maps.Keys(fetched)))
+						return
+					}
+					assert.Equal(t, "task", fetched["platform"])
+					assert.Zero(t, fetched["channel_id"])
+					assert.Nil(t, fetched["data"])
+					assert.Equal(t, map[string]any{"input": "", "origin_model_name": detachVideoModel}, fetched["properties"])
+					assert.Equal(t, status == "finished", fetched["result_url"] != nil, body)
+					// The list leaves out a finished task's link: the console asks for
+					// the artifacts instead.
+					delete(fetched, "result_url")
+					var listed map[string]any
+					require.NoError(t, common.UnmarshalJsonStr(gjson.Get(gateway.taskList(t, GetUserTask, ""), "data.items.0").Raw, &listed))
+					assert.Equal(t, listed, fetched)
+				})
+			}
+		}
+	}
 }
 
 // A plugin that refuses a request before anything was sent leaves it to the
