@@ -538,7 +538,11 @@ func exchangeTaskSubmission(c *gin.Context, adaptor channel.TaskAdaptor, info *r
 			}
 		}
 		responseBody, _ := io.ReadAll(resp.Body)
-		taskErr := service.TaskErrorWrapper(errors.New(string(responseBody)), "fail_to_fetch_task", resp.StatusCode, common.UpstreamAddresses(c)...)
+		upstreamAddresses := common.UpstreamAddresses(c)
+		taskErr := service.TaskErrorWrapper(errors.New(string(responseBody)), "fail_to_fetch_task", resp.StatusCode, upstreamAddresses...)
+		// The whole body stays in Error, for the retry and channel decisions
+		// and the administrator's log.
+		taskErr.Message = taskRefusalMessage(responseBody, resp.StatusCode, upstreamAddresses)
 		taskErr.NoRetry = !idempotent && resp.StatusCode >= http.StatusInternalServerError && !retriesStatus(resp.StatusCode)
 		return nil, taskErr
 	}
@@ -554,6 +558,24 @@ func exchangeTaskSubmission(c *gin.Context, adaptor channel.TaskAdaptor, info *r
 		return nil, taskErr
 	}
 	return parsed, nil
+}
+
+// taskRefusalMessage is the sentence a client reads when an upstream refuses a
+// submission: the message of the usual JSON error shapes with its addresses
+// masked, or the status alone. Nothing else of the body is shown.
+func taskRefusalMessage(body []byte, status int, upstreamAddresses []string) string {
+	var reply map[string]any
+	if common.Unmarshal(body, &reply) == nil {
+		detail, _ := reply["error"].(map[string]any)
+		for _, candidate := range []any{detail["message"], reply["message"], reply["error"]} {
+			message, _ := candidate.(string)
+			if strings.TrimSpace(message) == "" {
+				continue
+			}
+			return common.MaskSensitiveInfo(message, upstreamAddresses...)
+		}
+	}
+	return fmt.Sprintf("The upstream refused the request with HTTP status %d", status)
 }
 
 // recalcQuotaFromRatios 根据 adjustedRatios 重新计算 quota。
