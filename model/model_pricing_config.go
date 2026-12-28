@@ -357,11 +357,13 @@ func GetModelPricingSnapshot(names []string) (*ModelPricingSnapshot, error) {
 	return result, nil
 }
 
-// Reasons a plugin provider cannot charge a task model with the saved prices.
+// Reasons a plugin provider cannot charge a task model with the saved prices,
+// or, for an inherited price, may charge one that was not meant for it.
 const (
 	ModelPricingIssueUnconfigured = "unconfigured"
 	ModelPricingIssueIncompatible = "incompatible"
 	ModelPricingIssueStale        = "stale"
+	ModelPricingIssueInherited    = "inherited"
 )
 
 type ModelPricingIssue struct {
@@ -376,7 +378,9 @@ type ModelPricingIssue struct {
 // model a saved provider price names. A channel serves a declared model under
 // its own spelling, a case variant or a channel alias. A provider of a served
 // model with neither an expression nor a per-call price is unconfigured, and
-// one whose expression reads usage its schema lacks is incompatible. A saved
+// one whose expression reads usage its schema lacks is incompatible. One that
+// charges the model's price while another provider of the model has its own is
+// inherited: the price works, and may have been written for the other. A saved
 // provider price whose plugin is not installed or whose installed version no
 // longer declares the model is stale, whether or not a channel serves it. A
 // plugin switched off keeps its prices for when it is switched back on. An
@@ -434,23 +438,31 @@ func GetModelPricingIssues(pluginKey string) ([]ModelPricingIssue, error) {
 		// A model in expression mode never falls back to its per-call price.
 		_, perCall := entry.Effective["ModelPrice"]
 		perCall = perCall && entry.Effective["billing_setting.billing_mode"] != billing_setting.BillingModeTieredExpr
+		ownPrice := slices.ContainsFunc(entry.PluginVariants, func(variant ModelPricingPluginVariant) bool {
+			return !variant.Stale && variant.Configured != ""
+		})
 		for _, variant := range entry.PluginVariants {
 			if pluginKey != "" && variant.PluginKey != pluginKey {
 				continue
 			}
 			overridden := variant.Configured != ""
+			inherits := !overridden && ownPrice
 			reason := ModelPricingIssueUnconfigured
 			switch {
 			case variant.Stale && slices.Contains(stopped[variant.PluginKey], entry.ModelName):
 				continue
 			case variant.Stale:
 				reason = ModelPricingIssueStale
-			case !served[entry.ModelName], variant.Compatible:
+			case !served[entry.ModelName], variant.Compatible && !inherits:
 				continue
+			case variant.Compatible:
+				reason = ModelPricingIssueInherited
 			// fixed() and chat prices mark ordinary channel pricing: the
 			// provider has no task price.
 			case variant.Effective != "" && !billingexpr.UsesFixedPricing(variant.Effective) && billing_setting.TaskPriceExpr(variant.Effective, overridden, variant.Relay):
 				reason = ModelPricingIssueIncompatible
+			case perCall && inherits:
+				reason = ModelPricingIssueInherited
 			// The provider's own price replaces the per-call price.
 			case perCall && !overridden:
 				continue

@@ -185,7 +185,7 @@ func (g *RoutingGeneration) GetByModel(model string) (*LoadedPlugin, bool) {
 	return plugin, ok
 }
 
-// PluginsByModel returns all plugins declaring model, in ascending key order.
+// PluginsByModel returns all plugins serving model, in ascending key order.
 func (g *RoutingGeneration) PluginsByModel(model string) []*LoadedPlugin {
 	if g == nil {
 		return nil
@@ -193,7 +193,7 @@ func (g *RoutingGeneration) PluginsByModel(model string) []*LoadedPlugin {
 	return slices.Clone(g.modelPlugins[model])
 }
 
-// SharedModel reports whether multiple plugins declare a model without copying
+// SharedModel reports whether multiple plugins serve a model without copying
 // its provider list on the relay hot path.
 func (g *RoutingGeneration) SharedModel(model string) bool {
 	return g != nil && len(g.modelPlugins[model]) >= 2
@@ -630,10 +630,11 @@ func buildRoutingGenerationFromPlugins(effective map[string]*LoadedPlugin, numbe
 }
 
 // admitAddedModels serves the models an administrator added to each task
-// plugin as if the plugin declared them, after every declared model: an added
-// model whose name, in any letter case, another plugin declares or an earlier
-// plugin added is left out, so an added model never takes a declared one's
-// place or fails the generation. Host protocols bind added models where the
+// plugin as if the plugin declared them. A name other plugins declare or add
+// is shared with them, in ascending key order like a name they all declare.
+// Unlike a declaration, an addition never fails the generation: a name that
+// is spelled in another letter case elsewhere, and a protocol that conflicts
+// on the same path, are left out. Host protocols bind added models where the
 // plugin's claim lists no models of its own.
 func (g *RoutingGeneration) admitAddedModels(keys []string, effective map[string]*LoadedPlugin, added map[string][]string) {
 	for _, key := range keys {
@@ -643,11 +644,17 @@ func (g *RoutingGeneration) admitAddedModels(keys []string, effective map[string
 		}
 		for _, model := range added[key] {
 			folded := ASCIIFold(model)
-			if _, taken := g.canonicalModelByFold[folded]; taken {
+			if canonical, taken := g.canonicalModelByFold[folded]; taken && canonical != model {
 				continue
 			}
-			g.modelPlugins[model] = append(g.modelPlugins[model], plugin)
-			g.byModel[model] = plugin
+			position, served := slices.BinarySearchFunc(g.modelPlugins[model], key, func(other *LoadedPlugin, key string) int {
+				return strings.Compare(other.Meta.Key, key)
+			})
+			if served {
+				continue
+			}
+			g.modelPlugins[model] = slices.Insert(g.modelPlugins[model], position, plugin)
+			g.byModel[model] = g.modelPlugins[model][0]
 			g.canonicalModelByFold[folded] = model
 			if g.addedModels == nil {
 				g.addedModels = make(map[string][]string)
@@ -664,7 +671,15 @@ func (g *RoutingGeneration) admitAddedModels(keys []string, effective map[string
 					}
 					for _, method := range operation.Methods {
 						indexKey := endpointIndexKey(method, operation.Path, model)
-						g.protocolIndex[indexKey] = append(g.protocolIndex[indexKey], ProtocolBinding{Plugin: plugin, Protocol: claim.Name, Operation: operation, Model: model})
+						bindings := g.protocolIndex[indexKey]
+						if len(bindings) > 0 && bindings[0].Protocol != claim.Name {
+							continue
+						}
+						position := slices.IndexFunc(bindings, func(other ProtocolBinding) bool { return other.Plugin.Meta.Key > key })
+						if position < 0 {
+							position = len(bindings)
+						}
+						g.protocolIndex[indexKey] = slices.Insert(bindings, position, ProtocolBinding{Plugin: plugin, Protocol: claim.Name, Operation: operation, Model: model})
 					}
 				}
 			}
@@ -690,7 +705,7 @@ func PreflightRoutingConflict(current *RoutingGeneration, candidate *LoadedPlugi
 		number = current.Number
 	}
 	effective[candidate.Meta.Key] = candidate
-	// Added models give way to declared ones and never conflict.
+	// Added models never conflict: see admitAddedModels.
 	_, err := buildRoutingGenerationFromPlugins(effective, number, nil)
 	return err
 }

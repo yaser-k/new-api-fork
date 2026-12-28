@@ -26,12 +26,15 @@ import { api } from '@/lib/api'
 import { formatNumber } from '@/lib/format'
 import { createServerError } from '@/lib/server-error-message'
 
-/** A task model price one plugin provider cannot charge, as the gateway reports it. */
+/**
+ * A task model price one plugin provider cannot charge, or charges although it
+ * may have been written for another provider, as the gateway reports it.
+ */
 export type ModelPricingIssue = {
   model_name: string
   plugin_key: string
   plugin_name: string
-  reason: 'unconfigured' | 'incompatible' | 'stale'
+  reason: 'unconfigured' | 'incompatible' | 'stale' | 'inherited'
 }
 
 /** Plain-language reason labels; the values are i18n keys. */
@@ -42,6 +45,7 @@ export const PRICING_ISSUE_REASONS: Record<
   unconfigured: 'No price set',
   incompatible: 'The price uses usage the plugin no longer provides',
   stale: 'The plugin no longer offers this model',
+  inherited: 'Inherits the model price while another plugin has its own',
 }
 
 /**
