@@ -3046,6 +3046,7 @@
     "footer.new\u0061pi.projectAttributionSuffix": "Tous droits réservés. Conçu et développé par les contributeurs du projet.",
     "For a stronger password": "Pour un mot de passe plus robuste",
     "For advanced custom channels this applies only to /v1/responses routes without protocol conversion.": "Pour les canaux personnalisés avancés, ceci ne s’applique qu’aux routes /v1/responses sans conversion de protocole.",
+    "For an upstream that reports no cost, give table_share in place of readers: the cost is then that share of the table price at a group ratio of 1, such as 0.25 for a quarter. A setting holds readers or table_share, never both.": "Pour un amont qui n'indique aucun coût, donnez table_share à la place de readers : le coût est alors cette part du prix de la table à un ratio de groupe de 1, par exemple 0.25 pour un quart. Un réglage contient readers ou table_share, jamais les deux.",
     "For channels added after May 10, 2025, no need to remove \".\" from model names during deployment": "Pour les canaux ajoutés après le 10 mai 2025, pas besoin de supprimer \".\" des noms de modèles lors du déploiement",
     "For GPT models that report cache writes, set separate prices for 30-minute and 12-hour writes.": "Pour les modèles GPT qui signalent les écritures en cache, définissez des prix distincts pour 30 minutes et 12 heures.",
     "For private deployments, format: https://fastgpt.run/api/openapi": "Pour les déploiements privés, format : https://fastgpt.run/api/openapi",
