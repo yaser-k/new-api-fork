@@ -7,6 +7,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -125,6 +126,16 @@ func (c cloudTransport) RoundTrip(request *http.Request) (*http.Response, error)
 		request.Host, request.URL.Scheme, request.URL.Host = host, "http", c.standIn
 	}
 	return c.RoundTripper.RoundTrip(request)
+}
+
+// unreachableHosts fails a submission to the cloud as a name no resolver knows.
+type unreachableHosts struct{ http.RoundTripper }
+
+func (u unreachableHosts) RoundTrip(request *http.Request) (*http.Response, error) {
+	if strings.HasSuffix(request.URL.Path, ":predictLongRunning") {
+		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: request.URL.Host, IsNotFound: true}}
+	}
+	return u.RoundTripper.RoundTrip(request)
 }
 
 func (c *cloudStandIn) set(change func(*cloudStandIn)) {
@@ -748,6 +759,23 @@ func TestVertexAIServesAChannelWithoutABaseURL(t *testing.T) {
 		require.Len(t, sent, 1)
 		assert.Equal(t, "gateway.example", sent[0].host)
 		assert.True(t, strings.HasPrefix(sent[0].path, "/vertex/v1/projects/"), sent[0].path)
+	})
+
+	t.Run("a host that cannot be reached is not named", func(t *testing.T) {
+		gateway := newSharedGateway(t, db, "wallet", sharedCloud, detachWindow)
+		require.NoError(t, db.Model(gateway.cloudChannel).Update("base_url", "").Error)
+		require.NoError(t, db.Where("channel_id = ?", gateway.syncChannel.Id).Delete(&model.Ability{}).Error)
+		service.GetHttpClient().Transport = unreachableHosts{service.GetHttpClient().Transport}
+		answer := gateway.submit(t, "")
+		assert.Equal(t, http.StatusInternalServerError, answer.status, answer.body)
+		assert.Equal(t, "do_request_failed", gjson.Get(answer.body, "code").Str, answer.body)
+		assert.NotContains(t, answer.body, "googleapis")
+		var logs []model.Log
+		require.NoError(t, db.Where("user_id = ?", gateway.user.Id).Find(&logs).Error)
+		for _, entry := range logs {
+			assert.NotContains(t, entry.Content, "googleapis")
+		}
+		gateway.awaitBalance(t, gateway.untouched())
 	})
 
 	// Each region field leads the address the plugin builds to another host.

@@ -1201,6 +1201,52 @@ func TestValidateRequestURL(t *testing.T) {
 	}
 }
 
+// Only a channel without a base URL reaches a plugin's default hosts, and only
+// over https with nothing in the URL that names another recipient.
+func TestMetaValidateRequestURL(t *testing.T) {
+	t.Parallel()
+	declared := Meta{DefaultHosts: []string{"api.example.com", "*-api.example.com"}, AllowedHosts: []string{"upload.example.com"}}
+	tests := []struct {
+		name       string
+		meta       Meta
+		requestURL string
+		baseURL    string
+		wantError  string
+	}{
+		{name: "the default host", meta: declared, requestURL: "https://api.example.com/v1/task?a=b"},
+		{name: "a region", meta: declared, requestURL: "https://us-central1-api.example.com/v1/task"},
+		{name: "an allowed host", meta: declared, requestURL: "https://upload.example.com/task"},
+		{name: "a base URL", meta: declared, requestURL: "https://gateway.example/task", baseURL: "https://gateway.example"},
+		{name: "a default host beside a base URL", meta: declared, requestURL: "https://api.example.com/task", baseURL: "https://gateway.example", wantError: "not allowed"},
+		{name: "no declared host", meta: Meta{AllowedHosts: declared.AllowedHosts}, requestURL: "https://upload.example.com/task", wantError: "channel base URL is invalid"},
+		{name: "another host", meta: declared, requestURL: "https://collector.example/task", wantError: "default hosts"},
+		{name: "a longer host", meta: declared, requestURL: "https://x-api.example.com.collector.example/task", wantError: "default hosts"},
+		{name: "a host under the default host", meta: declared, requestURL: "https://x.api.example.com/task", wantError: "default hosts"},
+		{name: "userinfo before another host", meta: declared, requestURL: "https://api.example.com@collector.example/task", wantError: "default hosts"},
+		{name: "userinfo before the default host", meta: declared, requestURL: "https://collector.example@api.example.com/task", wantError: "default hosts"},
+		{name: "http", meta: declared, requestURL: "http://api.example.com/task", wantError: "default hosts"},
+		{name: "a port", meta: declared, requestURL: "https://api.example.com:8443/task", wantError: "default hosts"},
+		{name: "a fragment", meta: declared, requestURL: "https://api.example.com/task#x", wantError: "default hosts"},
+		{name: "a trailing dot", meta: declared, requestURL: "https://api.example.com./task", wantError: "default hosts"},
+		{name: "a region with a dot", meta: declared, requestURL: "https://collector.us-api.example.com/task", wantError: "default hosts"},
+		{name: "a region in upper case", meta: declared, requestURL: "https://US-api.example.com/task", wantError: "default hosts"},
+		{name: "a region that starts with a digit", meta: declared, requestURL: "https://1us-api.example.com/task", wantError: "default hosts"},
+		{name: "a region that ends with a hyphen", meta: declared, requestURL: "https://us--api.example.com/task", wantError: "default hosts"},
+		{name: "an empty region", meta: declared, requestURL: "https://-api.example.com/task", wantError: "default hosts"},
+		{name: "a relative URL", meta: declared, requestURL: "/v1/task", wantError: "default hosts"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := test.meta.ValidateRequestURL(test.requestURL, test.baseURL)
+			if test.wantError == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, test.wantError)
+		})
+	}
+}
+
 func TestEngineCallPathJSONIntoKeepsMemberOrder(t *testing.T) {
 	engine, err := Compile(`export const native = {render(view) { return {zeta: view.id, alpha: undefined, mid: {b: 2, a: 1}}; }};`, Options{Key: "order", Version: "1"})
 	require.NoError(t, err)

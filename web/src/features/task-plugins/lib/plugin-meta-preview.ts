@@ -56,6 +56,7 @@ const previewSchemas = {
   channelTypes: z.array(z.number().int().nonnegative()),
   baseUrl: z.string(),
   allowedHosts: z.array(nonemptyString),
+  defaultHosts: z.array(nonemptyString),
   auth: z
     .union([z.string(), z.object({ type: z.string() })])
     .transform((auth) => (typeof auth === 'string' ? auth : auth.type)),
@@ -500,6 +501,7 @@ export function resolvePluginMetaPreview(
     routes: undefined,
     baseUrl: version?.baseUrl,
     allowedHosts: version?.allowedHosts,
+    defaultHosts: undefined,
     auth: version?.auth,
   }
   const fields = {} as PluginMetaPreview['fields']
@@ -517,4 +519,26 @@ export function resolvePluginMetaPreview(
     Object.assign(fields, { [key]: field })
   }
   return fields
+}
+
+/**
+ * The hosts a plugin may call besides the API address of its channels, with the
+ * default hosts that a channel without an address uses. A marketplace index
+ * names no default hosts, so they are unknown only once the code was read.
+ */
+export function resolveRequestHosts(
+  fields: PluginMetaPreview['fields']
+): PluginPreviewField<string[]> {
+  const { allowedHosts, defaultHosts } = fields
+  if (allowedHosts.state === 'unknown' || defaultHosts.state === 'missing') {
+    return allowedHosts
+  }
+  if (defaultHosts.state === 'unknown') {
+    return allowedHosts.origin === 'source' ? defaultHosts : allowedHosts
+  }
+  const allowed = allowedHosts.state === 'value' ? allowedHosts.value : []
+  return {
+    ...defaultHosts,
+    value: [...new Set([...allowed, ...defaultHosts.value])],
+  }
 }

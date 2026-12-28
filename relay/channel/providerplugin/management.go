@@ -218,7 +218,7 @@ func QueryBalance(ctx context.Context, plugin *jsplugin.LoadedPlugin, info *rela
 		if err != nil {
 			return jsplugin.BalanceResult{}, err
 		}
-		if err = jsplugin.ValidateRequestURL(requestURL, info.ChannelBaseUrl, plugin.Meta.AllowedHosts); err != nil {
+		if err = plugin.Meta.ValidateRequestURL(requestURL, info.ChannelBaseUrl); err != nil {
 			return jsplugin.BalanceResult{}, err
 		}
 		resp, err := a.sendManagement(ctx, info, requestURL, http.Header{}, step, client)

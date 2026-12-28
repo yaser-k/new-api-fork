@@ -272,7 +272,7 @@ func (a *TaskAdaptor) BuildRequestURL(info *relaycommon.RelayInfo) (string, erro
 		applyTaskCredential(a.credential, target, http.Header{})
 		requestURL = target.String()
 	}
-	return requestURL, pluginruntime.ValidateRequestURL(requestURL, info.ChannelBaseUrl, a.plugin.Meta.AllowedHosts)
+	return requestURL, a.plugin.Meta.ValidateRequestURL(requestURL, info.ChannelBaseUrl)
 }
 
 func (a *TaskAdaptor) BuildRequestHeader(_ *gin.Context, req *http.Request, _ *relaycommon.RelayInfo) error {
@@ -749,7 +749,7 @@ func (a *TaskAdaptor) hookFetcher(baseURL, proxy string) pluginruntime.Fetcher {
 }
 
 func (a *TaskAdaptor) doFetchDescriptor(baseURL, key, proxy string, descriptor requestDescriptor) (*http.Response, error) {
-	if err := pluginruntime.ValidateRequestURL(descriptor.URL, baseURL, a.plugin.Meta.AllowedHosts); err != nil {
+	if err := a.plugin.Meta.ValidateRequestURL(descriptor.URL, baseURL); err != nil {
 		return nil, err
 	}
 	credential, err := a.parseTaskCredential(a.channelType(), key)
@@ -805,8 +805,9 @@ func (a *TaskAdaptor) doFetchDescriptor(baseURL, key, proxy string, descriptor r
 			return redirectPolicyErr
 		}
 		// Redirects use the same credential recipients as direct plugin
-		// requests: the channel base host and the plugin's allowedHosts.
-		if pluginruntime.ValidateRequestURL(next.URL.String(), baseURL, a.plugin.Meta.AllowedHosts) != nil {
+		// requests: the channel base host, or the plugin's defaultHosts on a
+		// channel without one, and the plugin's allowedHosts.
+		if a.plugin.Meta.ValidateRequestURL(next.URL.String(), baseURL) != nil {
 			credentialsStripped = true
 		}
 		if credentialsStripped {
@@ -1219,7 +1220,7 @@ func (a *TaskAdaptor) BuildContentRequest(ctx context.Context, task *model.Task,
 		if parseErr != nil || parsedURL.Host == "" || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") {
 			return nil, fmt.Errorf("credentialless artifact request URL must be absolute HTTP(S)")
 		}
-	} else if err = pluginruntime.ValidateRequestURL(descriptor.URL, a.info.ChannelBaseUrl, a.plugin.Meta.AllowedHosts); err != nil {
+	} else if err = a.plugin.Meta.ValidateRequestURL(descriptor.URL, a.info.ChannelBaseUrl); err != nil {
 		return nil, err
 	}
 	var body []byte
@@ -1285,6 +1286,7 @@ func (a *TaskAdaptor) BuildContentRequest(ctx context.Context, task *model.Task,
 		Headers:        headers,
 		Body:           body,
 		Credentialless: descriptor.Credentialless,
+		DefaultHost:    !descriptor.Credentialless && a.info.ChannelBaseUrl == "" && a.plugin.Meta.IsDefaultHost(descriptor.URL),
 		ContentPath:    descriptor.ContentPath,
 		MimeType:       descriptor.MimeType,
 	}, nil
@@ -1524,7 +1526,7 @@ func (a *TaskAdaptor) buildSubmit(c *gin.Context, info *relaycommon.RelayInfo) (
 		logger.LogDebug(c, "task_plugin subsystem=adaptor event=build_submit_failed plugin=%q stage=validate_url reason=empty_url", a.plugin.Meta.Key)
 		return nil, fmt.Errorf("plugin returned an empty submit URL")
 	}
-	if err = pluginruntime.ValidateRequestURL(descriptor.URL, info.ChannelBaseUrl, a.plugin.Meta.AllowedHosts); err != nil {
+	if err = a.plugin.Meta.ValidateRequestURL(descriptor.URL, info.ChannelBaseUrl); err != nil {
 		logger.LogDebug(c, "task_plugin subsystem=adaptor event=build_submit_failed plugin=%q stage=validate_url reason=url_not_allowed", a.plugin.Meta.Key)
 		return nil, err
 	}

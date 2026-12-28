@@ -37,7 +37,7 @@ export const meta = {
     en: "Google Veo and Gemini Omni Flash video generation on Vertex AI (text-to-video and image-to-video)",
     zh: "Google Veo 与 Gemini Omni Flash 视频生成（文生视频、图生视频），Vertex AI 版本",
   },
-  version: "1.4.0",
+  version: "1.5.0",
   channelTypes: [41],
   author: { name: "QuantumNous" },
   models: [
@@ -51,6 +51,9 @@ export const meta = {
   ],
   fetchMode: "per_task",
   auth: { type: "oauth2_jwt" },
+  // Where a channel without a base URL sends its requests: apiBase takes the
+  // host of the location, interactionsURL the global one.
+  defaultHosts: ["aiplatform.googleapis.com", "*-aiplatform.googleapis.com"],
   upstreams: ["vendor", "new_api"],
   // A submission starts the generation, so one that may have reached Vertex is
   // not repeated on another channel. Vertex charges only for requests it

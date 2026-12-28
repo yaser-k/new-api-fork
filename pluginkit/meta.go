@@ -96,6 +96,7 @@ type Meta struct {
 	Models               []string                    `json:"models"`
 	FetchMode            string                      `json:"fetchMode"`
 	AllowedHosts         []string                    `json:"allowedHosts"`
+	DefaultHosts         []string                    `json:"defaultHosts,omitempty"`
 	Upstreams            []string                    `json:"upstreams,omitempty"`
 	SubmitIdempotent     *bool                       `json:"submitIdempotent,omitempty"`
 	SubmitRetryStatuses  []int                       `json:"submitRetryStatuses,omitempty"`
@@ -884,6 +885,7 @@ func cloneMeta(meta Meta) Meta {
 	meta.ChannelTypes = append([]int(nil), meta.ChannelTypes...)
 	meta.Models = append([]string(nil), meta.Models...)
 	meta.AllowedHosts = append([]string(nil), meta.AllowedHosts...)
+	meta.DefaultHosts = slices.Clone(meta.DefaultHosts)
 	meta.Upstreams = slices.Clone(meta.Upstreams)
 	if meta.SubmitIdempotent != nil {
 		idempotent := *meta.SubmitIdempotent
@@ -991,7 +993,7 @@ func (e *UnknownMetaFieldError) Error() string {
 // v1.schema.json.
 var metaFields = []string{
 	"requiredCapabilities", "submitResponseTypes", "sortPriority", "website", "apiVersion", "key", "name", "icon",
-	"description", "version", "author", "baseUrl", "channelTypes", "models", "fetchMode", "allowedHosts", "upstreams", "earlyNativeError",
+	"description", "version", "author", "baseUrl", "channelTypes", "models", "fetchMode", "allowedHosts", "defaultHosts", "upstreams", "earlyNativeError",
 	"submitIdempotent", "submitRetryStatuses", "submitDetach", "submitOversizedReply", "routes", "protocols", "usageSchema", "usageExamples", "usageProfiles", "auth", "relay", "configSchema", "optional",
 	"scope", "samples", "channelConfig", "keyHint",
 }
@@ -1106,6 +1108,10 @@ func decodeMeta(value any) (Meta, error) {
 		return Meta{}, err
 	}
 	meta.AllowedHosts, err = strictStringSlice(object, "allowedHosts")
+	if err != nil {
+		return Meta{}, err
+	}
+	meta.DefaultHosts, err = strictStringSlice(object, "defaultHosts")
 	if err != nil {
 		return Meta{}, err
 	}
@@ -1392,6 +1398,14 @@ func normalizeV1Meta(meta *Meta) error {
 		}
 		hosts[normalized] = struct{}{}
 		meta.AllowedHosts[index] = normalized
+	}
+	for index, host := range meta.DefaultHosts {
+		if !defaultHostPattern.MatchString(host) {
+			return fmt.Errorf("plugin meta defaultHosts must contain full host names in lower case without schemes, ports, or paths; a name may start with \"*-\" for a region")
+		}
+		if slices.Contains(meta.DefaultHosts[:index], host) {
+			return fmt.Errorf("plugin meta defaultHosts must be unique")
+		}
 	}
 	routeKeys := make(map[string]struct{}, len(meta.Routes))
 	for index := range meta.Routes {
