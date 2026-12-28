@@ -47,6 +47,7 @@ import {
   defaultRequestPolicySettings,
   type RequestPolicySettings,
 } from '../defaults'
+import { policyLabel } from '../policy-label'
 
 type PolicyBeforeLoad = (context: { params: { section: string } }) => void
 
@@ -394,4 +395,14 @@ describe('request policy settings', () => {
     )
     expect(api.put).not.toHaveBeenCalled()
   })
+})
+
+it('names a retry after a refusal by the plugin', () => {
+  const translate = ((key: string) => `t:${key}`) as Parameters<
+    typeof policyLabel
+  >[0]
+  expect(policyLabel(translate, 'plugin_refused')).toBe(
+    't:The plugin refused the request'
+  )
+  expect(policyLabel(translate, 'plugin')).toBe('t:Plugin')
 })

@@ -717,7 +717,8 @@ func TestRelayTaskSubmitPricesModelsAPluginAlsoRelays(t *testing.T) {
 			if tc.taskErr != "" {
 				assert.Equal(t, "model_price_error", taskErr.Code)
 				assert.Equal(t, http.StatusBadRequest, taskErr.StatusCode)
-				assert.Contains(t, taskErr.Message, tc.taskErr)
+				assert.Equal(t, "The price of model declared-model is not configured", taskErr.Message)
+				assert.ErrorContains(t, taskErr.Error, tc.taskErr)
 				assert.Nil(t, info.TieredBillingSnapshot)
 				return
 			}
@@ -1037,7 +1038,7 @@ func TestRelayTaskSubmitAfterSendIsNotRetriedForNonIdempotentPlugins(t *testing.
 	const source = `
 export const meta = {apiVersion:1,key:"sync-submit",name:"Sync Submit",version:"1.0.0",author:{name:"Test"},models:["declared-model"],fetchMode:"per_task"DECLARATION};
 export function buildSubmitRequest(ctx) { return {url: ctx.baseUrl+"/submit", method:"POST", body:{model: ctx.model}, action:"text_to_video"}; }
-export function parseSubmitResponse(ctx, response) { if (response.body && response.body.fail) throw new Error("unreadable answer"); return {taskId: "job", immediate: {status: "SUCCESS"}}; }
+export function parseSubmitResponse(ctx, response) { if (response.body && response.body.fail) throw new Error("unreadable answer"); if (response.body && response.body.empty) return {}; return {taskId: "job", immediate: {status: "SUCCESS"}}; }
 export function buildQueryRequest(ctx) { return {url: ctx.baseUrl+"/query"}; }
 export function parseTaskResult() { return {status:"SUCCESS"}; }
 `
@@ -1048,6 +1049,7 @@ export function parseTaskResult() { return {status:"SUCCESS"}; }
 		upstream    http.HandlerFunc
 		refused     bool
 		wantCode    string
+		wantMessage string
 		wantNoRetry bool
 	}{
 		{name: "connection dropped after the request was sent", wantCode: "do_request_failed", wantNoRetry: true, upstream: func(w http.ResponseWriter, r *http.Request) {
@@ -1058,14 +1060,18 @@ export function parseTaskResult() { return {status:"SUCCESS"}; }
 			}
 		}},
 		{name: "connection refused before anything was sent", refused: true, wantCode: "do_request_failed"},
-		{name: "body cut off after the headers", wantCode: "read_response_body_failed", wantNoRetry: true, upstream: func(w http.ResponseWriter, r *http.Request) {
+		{name: "body cut off after the headers", wantCode: "read_response_body_failed", wantMessage: "The answer to the request could not be read", wantNoRetry: true, upstream: func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("Content-Length", "1000")
 			_, _ = w.Write([]byte(`{"id":`))
 		}},
-		{name: "answer the plugin cannot parse", wantCode: "plugin_submit_response_failed", wantNoRetry: true, upstream: func(w http.ResponseWriter, r *http.Request) {
+		{name: "answer the plugin cannot parse", wantCode: "plugin_submit_response_failed", wantMessage: "The answer to the request could not be read", wantNoRetry: true, upstream: func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"fail":true}`))
+		}},
+		{name: "answer the plugin finds no task in", wantCode: "plugin_submit_response_invalid", wantMessage: "The answer to the request could not be read", wantNoRetry: true, upstream: func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"empty":true}`))
 		}},
 		{name: "5xx answer", wantCode: "fail_to_fetch_task", wantNoRetry: true, upstream: func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusServiceUnavailable)
@@ -1104,6 +1110,10 @@ export function parseTaskResult() { return {status:"SUCCESS"}; }
 				require.NotNil(t, taskErr)
 				assert.Equal(t, tc.wantCode, taskErr.Code)
 				assert.Equal(t, declared && tc.wantNoRetry, taskErr.NoRetry)
+				if tc.wantMessage != "" {
+					assert.Equal(t, tc.wantMessage, taskErr.Message)
+					assert.NotEqual(t, tc.wantMessage, taskErr.Error.Error(), "the cause stays for the logs and the retry")
+				}
 			})
 		}
 	}
@@ -1164,6 +1174,88 @@ export function parseTaskResult() { return {status:"SUCCESS"}; }
 			assert.Equal(t, tc.wantNoRetry, taskErr.NoRetry)
 			assert.NotContains(t, taskErr.Message, strings.TrimPrefix(server.URL, "http://"))
 		})
+	}
+}
+
+// A refusal reaches the client as the sentence the upstream wrote, or as one
+// that names the status alone. What the gateway decides and logs goes on
+// reading the whole answer.
+func TestRelayTaskSubmitAnswersARefusalWithASentence(t *testing.T) {
+	service.InitHttpClient()
+	const source = `
+export const meta = {apiVersion:1,key:"sync-submit",name:"Sync Submit",version:"1.0.0",author:{name:"Test"},models:["declared-model"],fetchMode:"per_task",submitIdempotent:false,submitRetryStatuses:[503]};
+export function buildSubmitRequest(ctx) { return {url: ctx.baseUrl+"/submit", method:"POST", body:{model: ctx.model}, action:"text_to_video"}; }
+export function parseSubmitResponse(ctx, response) { return {taskId: "job", immediate: {status: "SUCCESS"}}; }
+export function buildQueryRequest(ctx) { return {url: ctx.baseUrl+"/query"}; }
+export function parseTaskResult() { return {status:"SUCCESS"}; }
+`
+	saveBillingConfig(t)
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		"billing_setting.billing_mode": `{"declared-model":"tiered_expr"}`,
+		"billing_setting.billing_expr": `{"declared-model":"tier(\"flat\", 3)"}`,
+	}))
+	const secret = "internal route 7"
+	padding := strings.Repeat("x", 80<<10)
+	for _, tc := range []struct {
+		name, body string
+		want       string // empty for the sentence with the status
+	}{
+		{name: "empty"},
+		{name: "blank", body: " \n"},
+		{name: "HTML", body: `<html><body>` + secret + `</body></html>`},
+		{name: "array", body: `[{"message":"` + secret + `"}]`},
+		{name: "text", body: `"` + secret + `"`},
+		{name: "object without the members", body: `{"detail":"` + secret + `"}`},
+		{name: "members that are no text", body: `{"error":{"message":{"text":"` + secret + `"}},"message":7}`},
+		{name: "members without a text", body: `{"error":{"message":""},"message":" ","detail":"` + secret + `"}`},
+		{name: "two objects", body: `{"message":"` + secret + `"} {"message":"second"}`},
+		{name: "cut off", body: `{"error":{"message":"` + secret},
+		{name: "more than 64 KB of HTML", body: `<html>` + secret + padding + `</html>`},
+		{name: "error.message", body: `{"error":{"type":"api_error","message":"No route for x completed this request."},"message":"` + secret + `"}`, want: "No route for x completed this request."},
+		{name: "message", body: `{"error":{"code":"` + secret + `"},"message":"The prompt is empty."}`, want: "The prompt is empty."},
+		{name: "error", body: `{"error":"The model is overloaded.","message":null}`, want: "The model is overloaded."},
+		{name: "more than 64 KB", body: `{"padding":"` + padding + `","error":{"message":"Too large."}}`, want: "Too large."},
+		{name: "an upstream address", body: `{"error":{"message":"see UPSTREAM/v1/generations?key=sk-1"}}`, want: "see http://***.***.***.***"},
+		{name: "an escaped upstream address", body: `{"error":{"message":"see http:\/\/HOST\/v1\/generations"}}`, want: "see http://***.***.***.***"},
+	} {
+		for _, status := range []int{http.StatusBadRequest, http.StatusPaymentRequired, http.StatusTooManyRequests, http.StatusServiceUnavailable, http.StatusBadGateway} {
+			t.Run(fmt.Sprintf("%s/%d", tc.name, status), func(t *testing.T) {
+				body := ""
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(status)
+					_, _ = io.WriteString(w, body)
+				}))
+				defer server.Close()
+				host := strings.TrimPrefix(server.URL, "http://")
+				body = strings.NewReplacer("UPSTREAM", server.URL, "HOST", host).Replace(tc.body)
+				c, info := newTaskSubmitContext(t, "declared-model", "")
+				common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, server.URL)
+				c.Set("group", "default")
+				info.UserGroup, info.UsingGroup, info.OriginModelName = "default", "default", "declared-model"
+				info.Billing = &imageReservation{limit: 1 << 30}
+				pinMappingOrderPlugin(t, c, source)
+
+				result, taskErr := RelayTaskSubmit(c, info)
+
+				require.Nil(t, result)
+				require.NotNil(t, taskErr)
+				if tc.want == "" {
+					assert.Equal(t, fmt.Sprintf("The upstream refused the request with HTTP status %d", status), taskErr.Message)
+				} else {
+					assert.True(t, strings.HasPrefix(taskErr.Message, tc.want), taskErr.Message)
+				}
+				assert.NotContains(t, taskErr.Message, secret)
+				assert.NotContains(t, taskErr.Message, host)
+				assert.Equal(t, taskErr.Message, common.PublicErrorText(taskErr.Message), "the answer keeps the sentence")
+				assert.Equal(t, "fail_to_fetch_task", taskErr.Code)
+				assert.Equal(t, status, taskErr.StatusCode)
+				assert.Equal(t, status == http.StatusBadGateway, taskErr.NoRetry)
+				assert.False(t, taskErr.LocalError)
+				assert.Nil(t, taskErr.Data)
+				assert.EqualError(t, taskErr.Error, body, "logs, retries and channel decisions read the whole answer")
+			})
+		}
 	}
 }
 

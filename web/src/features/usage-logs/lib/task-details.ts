@@ -25,6 +25,15 @@ export interface TaskDetailAccess {
   nodeName?: string
 }
 
+/**
+ * The platform a task log names. A customer's log carries the word `task`
+ * for every provider, which is nothing to show.
+ */
+export function resolveTaskPlatform(log: TaskLog): string | undefined {
+  if (log.platform === 'task') return undefined
+  return log.platform || undefined
+}
+
 export function resolveTaskDetailAccess(
   log: TaskLog,
   isAdmin: boolean,

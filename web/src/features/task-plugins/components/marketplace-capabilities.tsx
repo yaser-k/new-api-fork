@@ -26,6 +26,7 @@ import { getChannelTypeLabel } from '@/features/channels/lib'
 import {
   parsePluginMetaPreview,
   resolvePluginMetaPreview,
+  resolveRequestHosts,
 } from '../lib/plugin-meta-preview'
 import type {
   MarketplaceIndexVersion,
@@ -106,13 +107,13 @@ export function MarketplaceCapabilities(props: MarketplaceCapabilitiesProps) {
           .join(', ')
       : t('Task Plugin')
   }
+  const requestHosts = resolveRequestHosts(fields)
   let hosts = t('Information unavailable')
-  if (fields.allowedHosts.state === 'missing') {
+  if (requestHosts.state === 'missing') {
     hosts = t('No extra domains declared')
   }
-  if (fields.allowedHosts.state === 'value') {
-    hosts =
-      fields.allowedHosts.value.join(', ') || t('No extra domains declared')
+  if (requestHosts.state === 'value') {
+    hosts = requestHosts.value.join(', ') || t('No extra domains declared')
   }
   let authentication = t('Information unavailable')
   if (fields.auth.state === 'missing') {
@@ -160,7 +161,7 @@ export function MarketplaceCapabilities(props: MarketplaceCapabilitiesProps) {
     {
       title: t('Additional request domains'),
       value: hosts,
-      field: fields.allowedHosts,
+      field: requestHosts,
       hint: t('Addresses the plugin may call besides the channel API address.'),
     },
   ]

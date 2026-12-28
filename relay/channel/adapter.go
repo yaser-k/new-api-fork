@@ -118,6 +118,9 @@ type TaskContentRequest struct {
 	Headers        map[string]string
 	Body           []byte
 	Credentialless bool
+	// DefaultHost reports that the channel has no base URL and the URL is on
+	// a default host of the plugin, where its submissions and polls go too.
+	DefaultHost bool
 	// ContentPath, when set, locates the artifact's bytes as a base64 string
 	// in the JSON reply instead of the reply being the artifact; MimeType is
 	// then its media type.

@@ -244,6 +244,7 @@ func pinnedEndpointCandidateForChannel(c *gin.Context, channel *model.Channel, e
 	if generation == nil {
 		return -1, false
 	}
+	refusals, _ := common.GetContextKeyType[*jsplugin.PluginRefusals](c, jsplugin.ContextKeyPluginRefusals)
 	expectedOwned := false
 	selected := -1
 	setting := channel.GetSetting()
@@ -259,7 +260,8 @@ func pinnedEndpointCandidateForChannel(c *gin.Context, channel *model.Channel, e
 		// generation order that the channel serves executes, so the billing
 		// provider depends only on the channel and the request, never on
 		// which channels an earlier retry attempt happened to try.
-		if selected >= 0 {
+		// A candidate that refused the request executes it nowhere.
+		if selected >= 0 || refusals.Has(candidate.Meta.Key) {
 			continue
 		}
 		if channel.Type == constant.ChannelTypeTaskPlugin || channel.Type == constant.ChannelTypeNewAPI {

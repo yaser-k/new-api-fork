@@ -239,6 +239,29 @@ it.each([
   }
 )
 
+it('warns that one provider of a shared model inherits the price another replaced', async () => {
+  const reason =
+    'Beta: Inherits the model price while another plugin has its own'
+  await renderEditor({
+    ...pricingIssueFixture,
+    issues: [{ ...pricingIssueFixture.issues[0], reason: 'inherited' }],
+  })
+  const row = await screen.findByRole('row', { name: /issue-shared/ })
+  expect(within(row).getByText(reason)).toBeVisible()
+
+  fireEvent.click(within(row).getByText('issue-shared'))
+
+  const details = await screen.findByRole('note', {
+    name: 'Pricing changes needed',
+  })
+  expect(within(details).getByText(reason)).toBeVisible()
+  expect(
+    within(details).getByText(
+      'Check that the model price is right for this plugin. If it is not, select the plugin below, set its own price, then save.'
+    )
+  ).toBeVisible()
+})
+
 it('keeps the configured badges on models without pricing issues', async () => {
   await renderEditor({ ...pricingIssueFixture, issues: [] })
   const row = await screen.findByRole('row', { name: /issue-shared/ })

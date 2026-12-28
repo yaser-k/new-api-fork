@@ -352,6 +352,30 @@ func InitTask(platform constant.TaskPlatform, relayInfo *commonRelay.RelayInfo) 
 	return t
 }
 
+// PublicPlatform is the platform of the task as a customer reads it: Suno's
+// own, whose stored tracks the console renders, and one word for every other.
+func (t *Task) PublicPlatform() constant.TaskPlatform {
+	if t.Platform == constant.TaskPlatformSuno {
+		return t.Platform
+	}
+	return constant.TaskPlatformPublic
+}
+
+// wherePublicPlatform filters by the platform PublicPlatform returns. Any
+// other name matches nothing, so that a filter does not tell which provider
+// served a task.
+func wherePublicPlatform(query *gorm.DB, platform constant.TaskPlatform) *gorm.DB {
+	switch platform {
+	case "":
+		return query
+	case constant.TaskPlatformSuno:
+		return query.Where("platform = ?", platform)
+	case constant.TaskPlatformPublic:
+		return query.Where("platform <> ?", constant.TaskPlatformSuno)
+	}
+	return query.Where("1 = 0")
+}
+
 func TaskGetAllUserTask(userId int, startIdx int, num int, queryParams SyncTaskQueryParams) []*Task {
 	var tasks []*Task
 	var err error
@@ -368,9 +392,7 @@ func TaskGetAllUserTask(userId int, startIdx int, num int, queryParams SyncTaskQ
 	if queryParams.Status != "" {
 		query = query.Where("status = ?", queryParams.Status)
 	}
-	if queryParams.Platform != "" {
-		query = query.Where("platform = ?", queryParams.Platform)
-	}
+	query = wherePublicPlatform(query, queryParams.Platform)
 	if queryParams.StartTimestamp != 0 {
 		// 假设您已将前端传来的时间戳转换为数据库所需的时间格式，并处理了时间戳的验证和解析
 		query = query.Where("submit_time >= ?", queryParams.StartTimestamp)
@@ -707,9 +729,7 @@ func TaskCountAllUserTask(userId int, queryParams SyncTaskQueryParams) int64 {
 	if queryParams.Status != "" {
 		query = query.Where("status = ?", queryParams.Status)
 	}
-	if queryParams.Platform != "" {
-		query = query.Where("platform = ?", queryParams.Platform)
-	}
+	query = wherePublicPlatform(query, queryParams.Platform)
 	if queryParams.StartTimestamp != 0 {
 		query = query.Where("submit_time >= ?", queryParams.StartTimestamp)
 	}
