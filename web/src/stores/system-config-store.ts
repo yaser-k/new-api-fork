@@ -43,6 +43,16 @@ export interface CurrencyConfig {
   customCurrencyExchangeRate: number
 }
 
+/** One tab of the plans on the purchase page. */
+export interface PlanTabConfig {
+  /** The upgrade group whose plans the tab holds; '' for plans that change no group */
+  group: string
+  /** Name of the tab, per interface language */
+  label?: Record<string, string>
+  /** One line under the name, per interface language */
+  tagline?: Record<string, string>
+}
+
 /** How the site names and derives the amounts a person pays. */
 export interface PaymentDisplayConfig {
   /** Name of the currency payments are made in, per interface language */
@@ -57,6 +67,8 @@ export interface PaymentDisplayConfig {
   helpLink?: string
   /** Address the purchase page's notice line leads to; '' leaves it plain text */
   noticeLink?: string
+  /** Tabs the purchase page lays the plans out in, in order; none keeps one grid */
+  planTabs?: PlanTabConfig[]
 }
 
 export interface SystemConfig {
