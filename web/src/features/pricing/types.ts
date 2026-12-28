@@ -103,6 +103,8 @@ export type PricingModel = {
   input_modalities?: Modality[]
   output_modalities?: Modality[]
   capabilities?: ModelCapability[]
+  /** Set on the entry of a retired model: it has no price and cannot be called */
+  retired?: RetiredModel
 }
 
 /** Input/output modalities supported by a model. */
@@ -126,6 +128,17 @@ export type ModelCapability =
 /** Model names in each server-ordered sort; unlisted models follow by name. */
 export type ModelOrder = Record<'recommended' | 'requests' | 'tokens', string[]>
 
+/** A model the operator retired: it can no longer be called. */
+export type RetiredModel = {
+  model_name: string
+  /** Retirement date, YYYY-MM-DD */
+  retired_at: string
+  /** Empty when the model was retired with no successor */
+  successor: string
+  notice_url?: string
+  note?: string
+}
+
 export type PricingData = {
   success: boolean
   message?: string
@@ -136,6 +149,8 @@ export type PricingData = {
   supported_endpoint: Record<string, string>
   auto_groups: string[]
   model_order?: ModelOrder
+  /** Newest retirement first; absent when no model is retired */
+  retired_models?: RetiredModel[]
 }
 
 export type TokenUnit = 'M' | 'K'
