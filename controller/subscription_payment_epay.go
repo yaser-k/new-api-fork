@@ -85,6 +85,12 @@ func SubscriptionRequestEpay(c *gin.Context) {
 		return
 	}
 
+	buyerParam, err := epayBuyerParam(userId)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+
 	order := &model.SubscriptionOrder{
 		UserId:          userId,
 		PlanId:          plan.Id,
@@ -99,7 +105,7 @@ func SubscriptionRequestEpay(c *gin.Context) {
 		common.ApiErrorT(c, "Failed to create order")
 		return
 	}
-	uri, params, err := client.Purchase(&epay.PurchaseArgs{
+	uri, params, err := epayPurchase(client, &epay.PurchaseArgs{
 		Type:           req.PaymentMethod,
 		ServiceTradeNo: tradeNo,
 		Name:           fmt.Sprintf("SUB:%s", plan.Title),
@@ -107,7 +113,7 @@ func SubscriptionRequestEpay(c *gin.Context) {
 		Device:         epay.PC,
 		NotifyUrl:      notifyUrl,
 		ReturnUrl:      returnUrl,
-	})
+	}, buyerParam)
 	if err != nil {
 		_ = model.ExpireSubscriptionOrder(tradeNo, model.PaymentProviderEpay)
 		common.ApiErrorT(c, "Failed to start payment")
