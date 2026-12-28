@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -651,12 +652,13 @@ func TestSharedAddedModelIsNotNamedByTheOlderFetch(t *testing.T) {
 }
 
 // A plugin that refuses a request before anything was sent leaves it to the
-// other candidates, inside the retry budget. The client reads every reason
-// when all refused, and today's answer when only one plugin serves the model.
+// other candidates, inside the retry budget. When all refused, the client reads
+// each plugin's own reason once and no plugin's name; a failure of the channel
+// is a sentence without details, whose text the server log keeps.
 func TestSharedAddedModelMovesOnFromAPluginRefusal(t *testing.T) {
 	db := setupSharedDatabase(t)
 	size := `,"size":"1280x720"`
-	const sizeRefusal = "field size is not supported by this upstream"
+	const sizeRefusal, valuesRefusal, unexplained = "field size is not supported by this upstream", "resolution and metadata.resolution have different values", "The request could not be prepared"
 	t.Run("the other plugin serves it", func(t *testing.T) {
 		for _, funding := range detachFundings {
 			gateway := newSharedGateway(t, db, funding, sharedSync, detachWindow)
@@ -689,16 +691,35 @@ func TestSharedAddedModelMovesOnFromAPluginRefusal(t *testing.T) {
 		assert.Zero(t, gateway.cloud.submissions())
 		gateway.awaitBalance(t, gateway.paid(sharedSyncRate))
 	})
+	t.Run("nobody after a failed token exchange", func(t *testing.T) {
+		gateway := newSharedGateway(t, db, "wallet", sharedCloud, detachWindow)
+		gateway.cloud.set(func(cloud *cloudStandIn) { cloud.token = `{"error":"invalid_grant"}` })
+		require.NoError(t, db.Model(gateway.cloudChannel).Update("key", cloudKey(t, "revoked-too")).Error)
+		var logs bytes.Buffer
+		common.LogWriterMu.Lock()
+		previous := gin.DefaultErrorWriter
+		gin.DefaultErrorWriter = &logs
+		common.LogWriterMu.Unlock()
+		answer := gateway.submit(t, size)
+		common.LogWriterMu.Lock()
+		gin.DefaultErrorWriter = previous
+		common.LogWriterMu.Unlock()
+		assert.Equal(t, http.StatusBadRequest, answer.status, answer.body)
+		assert.Equal(t, "plugin_request_invalid", gjson.Get(answer.body, "code").Str, answer.body)
+		assert.Equal(t, unexplained+"; "+sizeRefusal, gjson.Get(answer.body, "message").Str)
+		for plugin, text := range map[string]string{sharedCloud: "access token", sharedSync: sizeRefusal} {
+			loaded, _ := pluginruntime.DefaultRegistry.Generation().Get(plugin)
+			assert.Contains(t, logs.String(), "plugin "+plugin+"@"+loaded.Meta.Version+" hook buildSubmitRequest failed: Error: ")
+			assert.Contains(t, logs.String(), text)
+		}
+		gateway.awaitBalance(t, gateway.untouched())
+	})
 	t.Run("both refuse", func(t *testing.T) {
 		for _, first := range []string{sharedSync, sharedCloud} {
 			gateway := newSharedGateway(t, db, "wallet", first, detachWindow)
 			answer := gateway.submit(t, size+`,"resolution":"1080p","metadata":{"resolution":"720p"}`)
 			assert.Equal(t, http.StatusBadRequest, answer.status, answer.body)
-			message := gjson.Get(answer.body, "message").Str
-			assert.Contains(t, message, sharedSync+": ", answer.body)
-			assert.Contains(t, message, "; ", answer.body)
-			assert.Contains(t, message, sharedCloud+": ", answer.body)
-			assert.Contains(t, message, "metadata.resolution", answer.body)
+			assert.Equal(t, "field metadata is not supported by this upstream; "+valuesRefusal, gjson.Get(answer.body, "message").Str)
 			assert.Zero(t, gateway.upstream.generations.Load())
 			assert.Zero(t, gateway.cloud.submissions())
 			assert.Empty(t, gateway.tasks(t))
@@ -710,7 +731,7 @@ func TestSharedAddedModelMovesOnFromAPluginRefusal(t *testing.T) {
 		gateway.cloud.set(func(cloud *cloudStandIn) { cloud.reply = detachReply{status: http.StatusTooManyRequests, body: `{}`} })
 		answer := gateway.submit(t, size)
 		assert.Equal(t, http.StatusBadRequest, answer.status, answer.body)
-		assert.Contains(t, gjson.Get(answer.body, "message").Str, sizeRefusal, answer.body)
+		assert.Equal(t, sizeRefusal, gjson.Get(answer.body, "message").Str)
 		assert.Equal(t, 1, gateway.cloud.submissions())
 		assert.Zero(t, gateway.upstream.generations.Load())
 		gateway.awaitBalance(t, gateway.untouched())
@@ -719,9 +740,7 @@ func TestSharedAddedModelMovesOnFromAPluginRefusal(t *testing.T) {
 		gateway := newSharedGateway(t, db, "wallet", sharedSync, detachWindow)
 		answer := gateway.submit(t, `,"duration":8,"resolution":"1080p","metadata":{"resolution":"720p"}`)
 		assert.Equal(t, http.StatusBadRequest, answer.status, answer.body)
-		message := gjson.Get(answer.body, "message").Str
-		assert.Contains(t, message, sharedSync+": send duration or seconds, not both; "+sharedCloud+": ", answer.body)
-		assert.Contains(t, message, "metadata.resolution", answer.body)
+		assert.Equal(t, "send duration or seconds, not both; "+valuesRefusal, gjson.Get(answer.body, "message").Str)
 		assert.Zero(t, gateway.upstream.generations.Load())
 		assert.Zero(t, gateway.cloud.submissions())
 		gateway.awaitBalance(t, gateway.untouched())
@@ -748,9 +767,7 @@ func TestSharedAddedModelMovesOnFromAPluginRefusal(t *testing.T) {
 			answer := gateway.submit(t, size)
 			assert.Equal(t, http.StatusBadRequest, answer.status, answer.body)
 			assert.Equal(t, "plugin_request_invalid", gjson.Get(answer.body, "code").Str, answer.body)
-			assert.Contains(t, gjson.Get(answer.body, "message").Str, sizeRefusal, answer.body)
-			assert.NotContains(t, answer.body, sharedCloud+": ")
-			assert.NotContains(t, answer.body, sharedSync+": "+sizeRefusal)
+			assert.Equal(t, sizeRefusal, gjson.Get(answer.body, "message").Str)
 			assert.Zero(t, gateway.cloud.submissions())
 			gateway.awaitBalance(t, gateway.untouched())
 		})
@@ -761,13 +778,13 @@ func TestSharedAddedModelMovesOnFromAPluginRefusal(t *testing.T) {
 // next plugin reads the request again with its own decoder.
 func TestSharedNativeRouteMovesOnFromAPluginRefusal(t *testing.T) {
 	db := setupDetachDatabase(t)
-	const refusing = `if ((ctx.requestBody.refuse || []).includes("KEY")) throw new Error("KEY does not take this");
+	const refusing = `if ((ctx.requestBody.refuse || []).includes("KEY")) throw new Error("the prompt is too long");
   const url = `
 	for _, key := range []string{"detach-mock", "detach-next"} {
 		source := strings.NewReplacer(`key: "detach-mock"`, `key: "`+key+`"`, "const url = ", strings.ReplaceAll(refusing, "KEY", key),
 			"requestBody: ctx.body.value};", `requestBody: Object.assign({decodedBy: "`+key+`"}, ctx.body.value)};`,
 			"body: {model: ctx.upstreamModel}};", "body: {model: ctx.upstreamModel, decodedBy: ctx.requestBody.decodedBy}};",
-			"extractUsage() { ", `extractUsage(ctx) { if ((ctx.requestBody.refuseUsage || []).includes("`+key+`")) throw new Error("`+key+` has no price for this"); `).Replace(detachMockPlugin)
+			"extractUsage() { ", `extractUsage(ctx) { if ((ctx.requestBody.refuseUsage || []).includes("`+key+`")) throw new Error("no price for this"); if (ctx.requestBody.seconds) return {seconds: ctx.requestBody.seconds}; `).Replace(detachMockPlugin)
 		_, err := pluginruntime.DefaultRegistry.Register(source, pluginruntime.Options{})
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = pluginruntime.DefaultRegistry.Unregister(key) })
@@ -775,12 +792,14 @@ func TestSharedNativeRouteMovesOnFromAPluginRefusal(t *testing.T) {
 	for _, tc := range []struct {
 		name, refuse string
 		served       string // the plugin whose request reached the upstream
-		message      []string
+		message      string
 	}{
-		{"neither refuses", `"refuse":[]`, "detach-mock", nil},
-		{"the first refuses", `"refuse":["detach-mock"]`, "detach-next", nil},
-		{"the first refuses to price it", `"refuseUsage":["detach-mock"]`, "detach-next", nil},
-		{"both refuse", `"refuse":["detach-mock"],"refuseUsage":["detach-next"]`, "", []string{"detach-mock: ", "detach-mock does not take this", "; detach-next: plugin usage hook failed"}},
+		{"neither refuses", `"refuse":[]`, "detach-mock", ""},
+		{"the first refuses", `"refuse":["detach-mock"]`, "detach-next", ""},
+		{"the first refuses to price it", `"refuseUsage":["detach-mock"]`, "detach-next", ""},
+		{"both refuse", `"refuse":["detach-mock"],"refuseUsage":["detach-next"]`, "", "the prompt is too long; no price for this"},
+		{"both refuse for one reason", `"refuse":["detach-mock","detach-next"]`, "", "the prompt is too long"},
+		{"the host refuses the usage of both", `"seconds":1e9`, "", "The request could not be prepared"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			gateway := newDetachGateway(t, db, "wallet", detachWindow, false)
@@ -805,9 +824,7 @@ func TestSharedNativeRouteMovesOnFromAPluginRefusal(t *testing.T) {
 
 			if tc.served == "" {
 				assert.Equal(t, http.StatusBadRequest, answer.status, answer.body)
-				for _, text := range tc.message {
-					assert.Contains(t, answer.body, text)
-				}
+				assert.Equal(t, tc.message, gjson.Get(answer.body, "message").Str)
 				assert.Zero(t, gateway.upstream.generations.Load())
 				assert.Empty(t, gateway.tasks(t))
 				gateway.awaitBalance(t, detachBalance{Wallet: gateway.initial, Token: gateway.initial})

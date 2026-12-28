@@ -220,17 +220,13 @@ func TaskErrorWrapper(err error, code string, statusCode int, upstreamURLs ...st
 }
 
 // TaskPluginRefusalError answers a request that a plugin's own hooks refuse
-// before anything was sent for it. cause gives the reason in the plugin's
-// words when a hook threw it; without one the reason is err's text.
-func TaskPluginRefusalError(err, cause error, code string, upstreamURLs ...string) *taskdto.TaskError {
+// before anything was sent for it. The client reads the plugin's reason; err
+// stays whole for the server log.
+func TaskPluginRefusalError(err error, code string, upstreamURLs ...string) *taskdto.TaskError {
 	taskErr := TaskErrorWrapper(err, code, http.StatusBadRequest, upstreamURLs...)
 	taskErr.LocalError = true
-	reason := err.Error()
-	var hookErr *jsplugin.HookError
-	if errors.As(cause, &hookErr) && hookErr.Message != "" {
-		reason = hookErr.Message
-	}
-	taskErr.PluginRefusal = common.PublicErrorText(common.MaskSensitiveInfo(reason, upstreamURLs...))
+	taskErr.PluginRefusal = true
+	taskErr.Message = common.PublicErrorText(common.MaskSensitiveInfo(jsplugin.RefusalReason(err), upstreamURLs...))
 	return taskErr
 }
 

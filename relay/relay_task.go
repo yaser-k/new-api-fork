@@ -359,7 +359,7 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		if validatedProvider, ok := adaptor.(channel.TaskValidatedUsageFactsProvider); ok {
 			facts, err = validatedProvider.ExtractUsageFactsValidated(c, info)
 			if err != nil {
-				return nil, service.TaskPluginRefusalError(err, err, "plugin_usage_invalid")
+				return nil, service.TaskPluginRefusalError(err, "plugin_usage_invalid")
 			}
 		} else {
 			facts = provider.ExtractUsageFacts(c, info)
@@ -398,7 +398,7 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		if validatedProvider, ok := adaptor.(channel.TaskValidatedBillingProvider); ok {
 			estimatedRatios, err = validatedProvider.EstimateBillingValidated(c, info)
 			if err != nil {
-				return nil, service.TaskPluginRefusalError(err, err, "plugin_usage_invalid")
+				return nil, service.TaskPluginRefusalError(err, "plugin_usage_invalid")
 			}
 		} else {
 			estimatedRatios = adaptor.EstimateBilling(c, info)

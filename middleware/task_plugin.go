@@ -262,7 +262,8 @@ func PrepareTaskPluginRoute() gin.HandlerFunc {
 				bodyText json.RawMessage
 				intent   taskPluginRouteIntent
 				reason   string
-				detail   string
+				detail   string // for the server log
+				refusal  = pluginruntime.UnexplainedRefusal
 			)
 			// The list names declared models; a case variant or a channel
 			// alias of a listed model is allowed with it.
@@ -271,15 +272,19 @@ func PrepareTaskPluginRoute() gin.HandlerFunc {
 				_, _, allowed = model.ResolveTaskPluginModel(pinned.Generation, claimedModel, candidate.Route.Models)
 			}
 			if !allowed {
-				reason, detail = "model_not_allowed", fmt.Sprintf("model %q is not allowed on this route", claimedModel)
+				detail = fmt.Sprintf("model %q is not allowed on this route", claimedModel)
+				reason, refusal = "model_not_allowed", detail
 			} else {
 				decoded, callErr := candidate.Plugin.CallRouteDecode(c.Request.Context(), 0, candidate.Route.Decode, candidateContext)
 				if callErr != nil {
-					reason, detail = "hook_failed", taskPluginHookDetail(callErr)
+					reason, detail, refusal = "hook_failed", callErr.Error(), pluginruntime.RefusalReason(callErr)
 				} else {
 					result = decoded.Result
 					bodyText = decoded.RequestBodyText
 					intent, reason, detail = checkTaskPluginRouteIntent(pinned.Generation, candidate, decoded.Value)
+					if reason == "model_not_owned" || reason == "resolved_model_not_allowed" {
+						refusal = detail
+					}
 				}
 			}
 			if reason == "" && intent.kind == string(pluginruntime.RouteTypeQuery) {
@@ -292,9 +297,6 @@ func PrepareTaskPluginRoute() gin.HandlerFunc {
 				continue
 			}
 			if reason != "" {
-				if detail == "" {
-					detail = "Invalid request"
-				}
 				logger.LogWarn(
 					c,
 					common.LogText("task_plugin subsystem=route event=prepare_rejected generation=%d plugin=%q stage=resolve_request reason=%s err=%q elapsed_ms=%d",
@@ -304,7 +306,7 @@ func PrepareTaskPluginRoute() gin.HandlerFunc {
 						detail,
 						time.Since(hookStarted).Milliseconds()),
 				)
-				refusals.Add(candidate.Plugin.Meta.Key, detail)
+				refusals.Add(candidate.Plugin.Meta.Key, refusal)
 				continue
 			}
 			accepted = append(accepted, candidate)
@@ -897,10 +899,7 @@ func PrepareTaskPluginEndpoint() gin.HandlerFunc {
 			reason := ""
 			if callErr != nil {
 				reason = "hook_failed"
-				detail = taskPluginHookDetail(callErr)
-				if detail == "" {
-					detail = "Invalid task protocol request"
-				}
+				detail = callErr.Error()
 			} else if !resultOK {
 				reason = "result_not_object"
 				detail = taskPluginInvalidRouteResult
@@ -917,7 +916,7 @@ func PrepareTaskPluginEndpoint() gin.HandlerFunc {
 			if detail != "" {
 				logger.LogWarn(c, common.LogText("task_plugin subsystem=endpoint event=prepare_rejected generation=%d plugin=%q stage=parse_request reason=%s err=%q elapsed_ms=%d",
 					pinned.Generation.Number, candidate.Plugin.Meta.Key, reason, detail, time.Since(hookStarted).Milliseconds()))
-				refusals.Add(candidate.Plugin.Meta.Key, detail)
+				refusals.Add(candidate.Plugin.Meta.Key, pluginruntime.RefusalReason(callErr))
 				continue
 			}
 			accepted = append(accepted, candidate)
@@ -951,7 +950,7 @@ func PrepareTaskPluginEndpoint() gin.HandlerFunc {
 						pinned.Generation.Number,
 						pinned.Plugin.Meta.Key),
 				)
-				abortWithOpenAiMessage(c, http.StatusBadRequest, taskPluginInvalidRouteResult)
+				abortWithOpenAiMessage(c, http.StatusBadRequest, pluginruntime.UnexplainedRefusal)
 				return
 			}
 		}

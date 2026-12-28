@@ -694,7 +694,7 @@ func executeTaskSubmissionWith(
 				logger.LogError(c, channelErr.Error())
 				// The last attempt's plugin refused the request and no channel
 				// runs another one: the refusal is the answer.
-				if taskErr == nil || taskErr.PluginRefusal == "" {
+				if taskErr == nil || !taskErr.PluginRefusal {
 					taskErr = service.TaskErrorWrapperLocal(channelErr.Err, "get_channel_failed", channelErr.StatusCode)
 				}
 				break
@@ -731,9 +731,12 @@ func executeTaskSubmissionWith(
 
 		taskAPIError := taskSubmissionAPIError(taskErr)
 		relayInfo.LastError = taskAPIError
-		if taskErr.PluginRefusal != "" && relayInfo.LockedChannel == nil {
-			middleware.RefuseTaskPlugin(c, taskErr.PluginRefusal)
-			retryParam.KeepPriority()
+		if taskErr.PluginRefusal {
+			newTaskPluginSubmitDiagnostics(c).refused(retryParam.GetRetry()+1, channel, taskErr)
+			if relayInfo.LockedChannel == nil {
+				middleware.RefuseTaskPlugin(c, taskErr.Message)
+				retryParam.KeepPriority()
+			}
 		}
 		decision := decideTaskRetry(c, taskErr, common.RetryTimes-retryParam.GetRetry())
 		service.RecordPolicyFailure(c, channel.Id, taskAPIError, decision)
@@ -764,8 +767,9 @@ func executeTaskSubmissionWith(
 	}
 
 	if taskErr != nil {
-		if refusals, _ := common.GetContextKeyType[*pluginruntime.PluginRefusals](c, pluginruntime.ContextKeyPluginRefusals); taskErr.PluginRefusal != "" && refusals.Shared() {
-			taskErr = service.TaskErrorWrapperLocal(errors.New(refusals.String()), taskErr.Code, taskErr.StatusCode)
+		if taskErr.PluginRefusal && relayInfo.LockedChannel == nil {
+			refusals, _ := common.GetContextKeyType[*pluginruntime.PluginRefusals](c, pluginruntime.ContextKeyPluginRefusals)
+			taskErr.Message = refusals.String()
 		}
 		diagnostics.failed(stage, "task_error", taskErr, false)
 		return nil, taskErr
@@ -1034,7 +1038,7 @@ func decideTaskRetry(c *gin.Context, taskErr *taskdto.TaskError, retryTimes int)
 		stop.Reason, stop.Source = "attempt_budget_exhausted", "global"
 	case service.GetChannelConstraints(c).SuppressesRetry():
 		stop.Reason, stop.Source = "pinned_channel", "channel_constraint"
-	case taskErr.PluginRefusal != "" && middleware.TaskPluginMovesOn(c):
+	case taskErr.PluginRefusal && middleware.TaskPluginMovesOn(c):
 		retry.Reason, retry.Source = "plugin_refused", "plugin"
 		return retry
 	case taskErr.StatusCode == http.StatusTooManyRequests, taskErr.StatusCode == 307:

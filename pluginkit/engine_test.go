@@ -1006,6 +1006,7 @@ func TestEngineHookErrorExtractsSanitizedJSMessage(t *testing.T) {
 		source      string
 		wantMessage string
 		wantLen     int
+		unexplained bool
 	}{
 		{
 			name:        "Error object",
@@ -1032,6 +1033,37 @@ func TestEngineHookErrorExtractsSanitizedJSMessage(t *testing.T) {
 			name:        "throwing message getter falls back without crashing",
 			source:      `export function run() { throw {get message() { throw {get message() { return "deep"; }}; }}; }`,
 			wantMessage: "plugin hook failed",
+			unexplained: true,
+		},
+		{
+			name:        "error of the engine",
+			source:      `export function run() { return undefined.size; }`,
+			wantMessage: "Cannot read properties of undefined (reading 'size')",
+			unexplained: true,
+		},
+		{
+			name:        "error of another name",
+			source:      `export function run() { const error = new Error("the channel lists no price"); error.name = "ChannelError"; throw error; }`,
+			wantMessage: "the channel lists no price",
+			unexplained: true,
+		},
+		{
+			name:        "failed fetch",
+			source:      `export function run() { utils.fetch({url: "https://down.example/file"}); }`,
+			wantMessage: "utils.fetch to down.example failed: connection refused",
+			unexplained: true,
+		},
+		{
+			name:        "failed fetch in other words",
+			source:      `export function run() { try { utils.fetch({url: "https://down.example/file"}); } catch (error) { throw new Error("the file is not reachable"); } }`,
+			wantMessage: "the file is not reachable",
+			unexplained: true,
+		},
+		{
+			name:        "refusal after an answered fetch",
+			source:      `export function run() { throw new Error("the lookup answered " + utils.fetch({url: "https://up.example/file"}).status); }`,
+			wantMessage: "the lookup answered 404",
+			unexplained: true,
 		},
 	}
 	for _, testCase := range tests {
@@ -1040,12 +1072,22 @@ func TestEngineHookErrorExtractsSanitizedJSMessage(t *testing.T) {
 			engine, err := Compile(testCase.source, Options{Key: "diag", Version: "1.0.0"})
 			require.NoError(t, err)
 
-			_, err = engine.Call(context.Background(), "run")
+			_, err = engine.Call(WithFetcher(context.Background(), func(_ context.Context, request FetchRequest) (FetchResponse, error) {
+				if strings.Contains(request.URL, "down.example") {
+					return FetchResponse{}, errors.New("connection refused")
+				}
+				return FetchResponse{Status: 404}, nil
+			}), "run")
 			require.Error(t, err)
 
 			var hookErr *HookError
 			require.True(t, errors.As(err, &hookErr))
 			assert.Equal(t, "run", hookErr.Hook)
+			if testCase.unexplained {
+				assert.Empty(t, hookErr.Reason)
+			} else {
+				assert.Equal(t, testCase.wantMessage, hookErr.Reason)
+			}
 			assert.Equal(t, testCase.wantMessage, hookErr.Message)
 			if testCase.wantLen > 0 {
 				assert.Equal(t, testCase.wantLen, utf8.RuneCountInString(hookErr.Message))

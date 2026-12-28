@@ -1,6 +1,7 @@
 package jsplugin
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -67,51 +68,46 @@ const (
 	ContextKeyPluginRefusals = "task_plugin_refusals"
 )
 
-// PluginRefusals collects why plugins refused a request, each reason once with
-// the plugins that gave it. A nil value holds none.
+// UnexplainedRefusal is all a client reads when a plugin cannot run its request
+// for a cause other than the request: the channel's credential, a request of
+// the hook itself, a result the host refuses, a timeout.
+const UnexplainedRefusal = "The request could not be prepared"
+
+// RefusalReason is what a client reads of err, the failure of a hook that runs
+// before the submission: the plugin's own reason, or no details. It never
+// names the plugin; the server log does.
+func RefusalReason(err error) string {
+	var hookErr *HookError
+	if errors.As(err, &hookErr) && hookErr.Reason != "" {
+		return hookErr.Reason
+	}
+	return UnexplainedRefusal
+}
+
+// PluginRefusals collects which plugins refused a request and why. A nil value
+// holds none.
 type PluginRefusals struct {
+	keys    []string
 	reasons []string
-	keys    map[string][]string // by reason
 }
 
 func (r *PluginRefusals) Add(key, reason string) {
-	if r.keys == nil {
-		r.keys = make(map[string][]string)
-	}
-	if _, seen := r.keys[reason]; !seen {
+	r.keys = append(r.keys, key)
+	if !slices.Contains(r.reasons, reason) {
 		r.reasons = append(r.reasons, reason)
 	}
-	r.keys[reason] = append(r.keys[reason], key)
 }
 
 func (r *PluginRefusals) Has(key string) bool {
-	return slices.Contains(r.plugins(), key)
+	return r != nil && slices.Contains(r.keys, key)
 }
 
-func (r *PluginRefusals) plugins() []string {
-	if r == nil {
-		return nil
-	}
-	return slices.Concat(slices.Collect(maps.Values(r.keys))...)
-}
-
-// Shared reports whether more than one plugin refused.
-func (r *PluginRefusals) Shared() bool { return len(r.plugins()) > 1 }
-
-// String is the client's text: the reason of a single plugin, or every reason
-// behind the keys of the plugins that gave it.
+// String is the client's text: every reason once, without the plugins.
 func (r *PluginRefusals) String() string {
 	if r == nil {
 		return ""
 	}
-	if !r.Shared() {
-		return strings.Join(r.reasons, "")
-	}
-	parts := make([]string, 0, len(r.reasons))
-	for _, reason := range r.reasons {
-		parts = append(parts, strings.Join(r.keys[reason], ", ")+": "+reason)
-	}
-	return strings.Join(parts, "; ")
+	return strings.Join(r.reasons, "; ")
 }
 
 type PinnedPlugin struct {

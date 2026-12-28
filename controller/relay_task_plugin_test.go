@@ -901,7 +901,7 @@ func TestStructuredSubmitPreservesRetryPolicy(t *testing.T) {
 // A plugin's own refusal moves a request on to another candidate only where
 // the request may leave its channel, and asks no plugin twice.
 func TestPluginRefusalKeepsTheRequestsChannelRules(t *testing.T) {
-	refusal := &dto.TaskError{Code: "plugin_request_invalid", Message: "hook failed: no size", PluginRefusal: "no size", StatusCode: http.StatusBadRequest, LocalError: true}
+	refusal := &dto.TaskError{Code: "plugin_request_invalid", Message: "no size", PluginRefusal: true, StatusCode: http.StatusBadRequest, LocalError: true}
 	shared := func(keys ...string) *gin.Context {
 		c := taskSubmissionTestContext()
 		pinned := pluginruntime.PinnedEndpoint{Generation: pluginruntime.DefaultRegistry.Generation()}
@@ -929,7 +929,7 @@ func TestPluginRefusalKeepsTheRequestsChannelRules(t *testing.T) {
 			if tc.pinned {
 				service.GetChannelConstraints(c).AddPin(dto.ChannelPin{ChannelId: 1, RetryMode: dto.PinRetrySingleAttempt})
 			}
-			middleware.RefuseTaskPlugin(c, refusal.PluginRefusal)
+			middleware.RefuseTaskPlugin(c, refusal.Message)
 			assert.Equal(t, tc.want, decideTaskRetry(c, refusal, 1))
 			assert.Equal(t, "stop", decideTaskRetry(c, refusal, 0).Action)
 			assert.Equal(t, stop, decideTaskRetry(shared(tc.keys...), &dto.TaskError{StatusCode: http.StatusBadRequest}, 1), "an upstream's 400")

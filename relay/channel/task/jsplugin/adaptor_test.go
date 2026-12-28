@@ -17,6 +17,7 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -415,7 +416,8 @@ export function parseTaskResult(){return {status:"SUCCESS"}}
 
 	require.NotNil(t, taskErr)
 	assert.Equal(t, "claimed-model", info.OriginModelName)
-	assert.Contains(t, taskErr.Message, "does not match")
+	assert.Equal(t, "The request could not be prepared", taskErr.Message)
+	assert.ErrorContains(t, taskErr.Error, "does not match")
 }
 
 func TestTaskAdaptorReDecodesFinalCandidateAndRejectsModelDrift(t *testing.T) {
@@ -445,7 +447,8 @@ export function buildSubmitRequest(ctx){return {url:ctx.baseUrl+"/submit"}} expo
 
 	require.NotNil(t, taskErr)
 	assert.Equal(t, http.StatusBadRequest, taskErr.StatusCode)
-	assert.Contains(t, taskErr.Message, "pinned model")
+	assert.Equal(t, "The request could not be prepared", taskErr.Message)
+	assert.ErrorContains(t, taskErr.Error, "pinned model")
 }
 
 func TestTaskAdaptorRejectsRendererFromFinalProtocolDecoder(t *testing.T) {
@@ -472,7 +475,50 @@ export function buildSubmitRequest(ctx){return {url:ctx.baseUrl+"/submit"}} expo
 
 	require.NotNil(t, taskErr)
 	assert.Equal(t, http.StatusBadRequest, taskErr.StatusCode)
-	assert.Contains(t, taskErr.Message, "must not return renderer")
+	assert.Equal(t, "The request could not be prepared", taskErr.Message)
+	assert.ErrorContains(t, taskErr.Error, "must not return renderer")
+}
+
+// The client reads why the plugin itself refuses the request, in its words. A
+// failure the client cannot help gives one sentence that tells nothing, and
+// its text stays in the error for the server log.
+func TestTaskAdaptorTellsTheClientOnlyThePluginsReason(t *testing.T) {
+	const own, unexplained = "seconds must be one of 4, 6, or 8", "The request could not be prepared"
+	const failed = "plugin reason@1.0.0 hook buildSubmitRequest failed: "
+	for _, tc := range []struct{ name, auth, build, message, text string }{
+		{"the plugin's reason", "none", `throw new Error("` + own + `")`, own, failed + "Error: " + own},
+		{"the channel's credential", "oauth2_jwt", `throw new Error(ctx.authError)`, unexplained, failed + "Error: decode oauth2_jwt credentials"},
+		{"a reason beside a failed credential", "oauth2_jwt", `throw new Error("` + own + `")`, unexplained, failed + "Error: " + own},
+		{"a call that does not end", "none", `while (true) {}`, unexplained, failed + "plugin call timed out"},
+		{"a result the host cannot read", "none", `const body = {}; body.body = body; return {url: ctx.baseUrl, body}`, unexplained, "encountered a cycle"},
+		{"another host", "none", `return {url: "https://elsewhere.example/submit"}`, unexplained, "host"},
+		{"no address", "none", `return {}`, unexplained, "empty submit URL"},
+		{"an undeclared answer", "none", `return {url: ctx.baseUrl, responseType: "sse"}`, unexplained, `response type "sse"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plugin, err := pluginruntime.NewRegistry().Register(`
+export const meta = {apiVersion:1,key:"reason",name:"Reason",version:"1.0.0",author:{name:"Test"},models:["m"],fetchMode:"per_task",auth:{type:"`+tc.auth+`"}};
+export function buildSubmitRequest(ctx){`+tc.build+`}
+export function parseSubmitResponse(){return {taskId:"one"}} export function buildQueryRequest(){return {}} export function parseTaskResult(){return {status:"SUCCESS"}}
+`, pluginruntime.Options{Timeout: 200 * time.Millisecond})
+			require.NoError(t, err)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/video/generations", nil)
+			c.Set("task_request", map[string]any{"model": "m"})
+			info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelBaseUrl: "https://provider.example", ApiKey: "no service account"}, TaskRelayInfo: &relaycommon.TaskRelayInfo{}, OriginModelName: "m"}
+			adaptor := New(plugin)
+			adaptor.Init(info)
+
+			taskErr := adaptor.ValidateRequestAndSetAction(c, info)
+
+			require.NotNil(t, taskErr)
+			assert.Equal(t, http.StatusBadRequest, taskErr.StatusCode)
+			assert.Equal(t, "plugin_request_invalid", taskErr.Code)
+			assert.True(t, taskErr.LocalError)
+			assert.Equal(t, tc.message, taskErr.Message)
+			assert.ErrorContains(t, taskErr.Error, tc.text)
+		})
+	}
 }
 
 func TestTaskAdaptorMasksChannelAddressInBuildFailure(t *testing.T) {
@@ -1715,7 +1761,8 @@ func TestTaskAdaptorRejectsRequestHostOverride(t *testing.T) {
 	c.Set("task_request", relaycommon.TaskSubmitReq{Prompt: "hello"})
 	taskErr := adaptor.ValidateRequestAndSetAction(c, info)
 	require.NotNil(t, taskErr)
-	assert.Contains(t, taskErr.Message, "not allowed")
+	assert.Equal(t, "The request could not be prepared", taskErr.Message)
+	assert.ErrorContains(t, taskErr.Error, "not allowed")
 }
 
 const batchMockPlugin = `
@@ -3060,7 +3107,8 @@ export function parseTaskResult(){return {status:"SUCCESS"}}
 			if testCase.wantError {
 				require.NotNil(t, taskErr)
 				assert.Equal(t, http.StatusBadRequest, taskErr.StatusCode)
-				assert.Contains(t, taskErr.Message, "pinned model")
+				assert.Equal(t, "The request could not be prepared", taskErr.Message)
+				assert.ErrorContains(t, taskErr.Error, "pinned model")
 				return
 			}
 			require.Nil(t, taskErr)

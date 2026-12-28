@@ -103,11 +103,14 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 					decoded, callErr := a.plugin.CallProtocolDecode(context.WithoutCancel(c.Request.Context()), 0, pinned.Protocol, protocolContext)
 					resolved, resolvedOK, requestBodyText := decoded.Result, decoded.Result != nil, decoded.RequestBodyText
 					resolvedModel, modelOK := resolved["model"].(string)
-					if callErr != nil || !resolvedOK || !modelOK || resolvedModel != pinned.Model {
-						return service.TaskPluginRefusalError(fmt.Errorf("final task plugin decoder rejected the pinned model"), callErr, "plugin_request_invalid")
+					if callErr != nil {
+						return service.TaskPluginRefusalError(callErr, "plugin_request_invalid")
+					}
+					if !resolvedOK || !modelOK || resolvedModel != pinned.Model {
+						return service.TaskPluginRefusalError(errors.New("final task plugin decoder rejected the pinned model"), "plugin_request_invalid")
 					}
 					if _, forbidden := resolved["renderer"]; forbidden {
-						return service.TaskPluginRefusalError(fmt.Errorf("decoder must not return renderer"), nil, "plugin_request_invalid")
+						return service.TaskPluginRefusalError(errors.New("decoder must not return renderer"), "plugin_request_invalid")
 					}
 					if body, present := resolved["requestBody"]; present {
 						c.Set("task_request", body)
@@ -137,11 +140,14 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 					kind, _ := resolved["kind"].(string)
 					resolvedModel, _ := resolved["model"].(string)
 					served, _, owned := model.ResolveTaskPluginModel(pinned.Generation, resolvedModel, pinned.Generation.Models(a.plugin))
-					if callErr != nil || !resolvedOK || kind != string(pluginruntime.RouteTypeSubmit) || !owned || served != c.GetString("resolved_task_model") {
-						return service.TaskPluginRefusalError(fmt.Errorf("final task plugin decoder rejected the pinned model"), callErr, "plugin_request_invalid")
+					if callErr != nil {
+						return service.TaskPluginRefusalError(callErr, "plugin_request_invalid")
+					}
+					if !resolvedOK || kind != string(pluginruntime.RouteTypeSubmit) || !owned || served != c.GetString("resolved_task_model") {
+						return service.TaskPluginRefusalError(errors.New("final task plugin decoder rejected the pinned model"), "plugin_request_invalid")
 					}
 					if _, forbidden := resolved["renderer"]; forbidden {
-						return service.TaskPluginRefusalError(fmt.Errorf("decoder must not return renderer"), nil, "plugin_request_invalid")
+						return service.TaskPluginRefusalError(errors.New("decoder must not return renderer"), "plugin_request_invalid")
 					}
 					requestContext.RequestBody = resolved["requestBody"]
 					c.Set(pluginruntime.ContextKeyRouteRequest, requestContext)
@@ -166,7 +172,7 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 		// utils.fetch failures in the build hook name the host fetched: the
 		// channel base URL or one of the plugin's allowed hosts, which an
 		// installed plugin may point at private hosts.
-		return service.TaskPluginRefusalError(err, err, "plugin_request_invalid", append(common.UpstreamAddresses(c), a.plugin.Meta.AllowedHosts...)...)
+		return service.TaskPluginRefusalError(err, "plugin_request_invalid", append(common.UpstreamAddresses(c), a.plugin.Meta.AllowedHosts...)...)
 	}
 	return nil
 }
@@ -213,7 +219,7 @@ func (a *TaskAdaptor) ExtractUsageFactsValidated(c *gin.Context, info *relaycomm
 		if errors.As(err, &invalid) {
 			return nil, invalid.Unwrap()
 		}
-		return nil, fmt.Errorf("plugin usage hook failed")
+		return nil, fmt.Errorf("plugin usage hook failed: %w", err)
 	}
 	if facts == nil {
 		return nil, nil
@@ -1484,7 +1490,8 @@ func (a *TaskAdaptor) buildSubmit(c *gin.Context, info *relaycommon.RelayInfo) (
 	}
 	if info.HasChannelMeta() {
 		if err := a.useFreshSubmitCredential(c, info); err != nil {
-			return nil, err
+			// Not wrapped: what a login hook throws is no reason for the client.
+			return nil, fmt.Errorf("channel credential: %v", err)
 		}
 	}
 	started := time.Now()
@@ -1494,7 +1501,8 @@ func (a *TaskAdaptor) buildSubmit(c *gin.Context, info *relaycommon.RelayInfo) (
 	if info.HasChannelMeta() {
 		fetchContext = pluginruntime.WithFetcher(fetchContext, a.hookFetcher(info.ChannelBaseUrl, info.ChannelSetting.Proxy))
 	}
-	descriptor, err := a.plugin.CallRequestDescriptor(fetchContext, "buildSubmitRequest", a.submitContext(c, info))
+	submitContext := a.submitContext(c, info)
+	descriptor, err := a.plugin.CallRequestDescriptor(fetchContext, "buildSubmitRequest", submitContext)
 	if err != nil {
 		reason := "hook_failed"
 		var invalid *pluginruntime.ResultError
@@ -1508,6 +1516,10 @@ func (a *TaskAdaptor) buildSubmit(c *gin.Context, info *relaycommon.RelayInfo) (
 			reason,
 			time.Since(started).Milliseconds(),
 		)
+		if authError, failed := submitContext["authError"]; failed {
+			// Not wrapped: without a credential the hook may throw for that.
+			return nil, fmt.Errorf("%v (channel credential: %v)", err, authError)
+		}
 		return nil, err
 	}
 	if descriptor.ResponseType == "" {
@@ -1701,7 +1713,7 @@ func (a *TaskAdaptor) usageRatios(ctx context.Context, models []string, hook str
 			return nil, invalid.Unwrap()
 		}
 		logger.LogDebug(ctx, "task_plugin subsystem=adaptor event=usage_hook_failed plugin=%q hook=%q reason=hook_failed elapsed_ms=%d", a.plugin.Meta.Key, hook, time.Since(started).Milliseconds())
-		return nil, fmt.Errorf("plugin usage hook failed")
+		return nil, fmt.Errorf("plugin usage hook failed: %w", err)
 	}
 	if facts == nil {
 		return nil, nil
