@@ -306,8 +306,10 @@ func deliverRegistrationEmail(email, lang, requestID string) {
 	subject := i18n.Translate(lang, i18n.MsgEmailVerificationSubject, map[string]any{"SystemName": systemName})
 	content := i18n.EmailBody(lang,
 		i18n.Translate(lang, i18n.MsgEmailVerificationGreeting, map[string]any{"Site": site}),
-		i18n.Translate(lang, i18n.MsgEmailVerificationCode, map[string]any{"Code": html.EscapeString(code)}),
-		i18n.Translate(lang, i18n.MsgEmailVerificationValidity, map[string]any{"Minutes": common.VerificationValidMinutes}))
+		i18n.Translate(lang, i18n.MsgEmailVerificationCode),
+		i18n.EmailCode(code),
+		i18n.Translate(lang, i18n.MsgEmailVerificationValidity, map[string]any{"Minutes": common.VerificationValidMinutes}),
+		i18n.Translate(lang, i18n.MsgEmailVerificationSecurity, map[string]any{"SystemName": html.EscapeString(systemName)}))
 	common.RegisterVerificationCodeWithKey(email, code, common.EmailVerificationPurpose)
 	if err := common.SendEmail(subject, email, content); err != nil {
 		// A later delivery may already have replaced this code.
