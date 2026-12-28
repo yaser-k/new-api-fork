@@ -391,6 +391,31 @@ export function UsersMutateDrawer({
 
                 <FormField
                   control={form.control}
+                  name='phone'
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>{t('Phone number')}</FormLabel>
+                      <FormControl>
+                        <Input
+                          {...field}
+                          type='tel'
+                          inputMode='tel'
+                          autoComplete='off'
+                          dir='ltr'
+                        />
+                      </FormControl>
+                      <FormDescription>
+                        {t(
+                          'Optional. Only administrators can set or change it.'
+                        )}
+                      </FormDescription>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+
+                <FormField
+                  control={form.control}
                   name='password'
                   render={({ field }) => (
                     <FormItem>
@@ -479,7 +504,7 @@ export function UsersMutateDrawer({
                             variant='outline'
                             onClick={() => setQuotaDialogOpen(true)}
                           >
-                            <Pencil className='mr-1 h-4 w-4' />
+                            <Pencil className='me-1 h-4 w-4' />
                             {t('Adjust Quota')}
                           </Button>
                         </div>

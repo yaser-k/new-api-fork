@@ -22,7 +22,6 @@ import { useTranslation } from 'react-i18next'
 import { getCurrencyLabel } from '@/lib/currency'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
-import { DEFAULT_TOKEN_UNIT } from '../constants'
 import { useBillingTime } from '../hooks/use-billing-time'
 import {
   getDynamicDisplayGroupRatio,
@@ -30,9 +29,16 @@ import {
   getDynamicPricingSummary,
   isUnconfiguredTaskUsageModel,
 } from '../lib/dynamic-price'
+import {
+  getSummaryGroupPrice,
+  groupPriceTimeCondition,
+  groupRequestPrice,
+  groupTokenPrice,
+  hasGroupPrices,
+} from '../lib/group-prices'
 import { isTokenBasedModel } from '../lib/model-helpers'
 import { withBasePricing } from '../lib/plugin-pricing'
-import { formatPrice, formatRequestPrice } from '../lib/price'
+import { defaultTokenUnit, formatPrice, formatRequestPrice } from '../lib/price'
 import { taskUsageUnitLabel } from '../lib/task-price-display'
 import type { PricingModel, TokenUnit } from '../types'
 
@@ -52,12 +58,16 @@ export function ModelPriceCell(props: {
   const { t, i18n } = useTranslation()
   const model = useMemo(() => withBasePricing(props.model), [props.model])
   const currency = useSystemConfigStore((state) => state.config.currency)
+  // A site that counts balance in quota lists the quota a model uses.
   const currencyLabel =
-    currency.quotaDisplayType === 'TOKENS' ? 'USD' : getCurrencyLabel()
+    currency.quotaDisplayType === 'TOKENS' ? t('units') : getCurrencyLabel()
   const options = props.options ?? {}
-  const tokenUnit = options.tokenUnit ?? DEFAULT_TOKEN_UNIT
+  const tokenUnit =
+    options.tokenUnit ?? defaultTokenUnit(currency.quotaDisplayType)
   const tokenUnitLabel = tokenUnit === 'K' ? '1K' : '1M'
-  const billingTime = useBillingTime(model.billing_expr)
+  const billingTime = useBillingTime(
+    model.billing_expr ?? groupPriceTimeCondition(model)
+  )
   const dynamic = useMemo(
     () =>
       getDynamicPricingSummary(model, {
@@ -71,6 +81,7 @@ export function ModelPriceCell(props: {
           model,
           options.selectedGroup
         ),
+        group: options.selectedGroup,
       }),
     // Currency is read indirectly by the price formatter.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -111,7 +122,7 @@ export function ModelPriceCell(props: {
                 .join(' · ')}
             </span>
           )}
-          {props.showExpression !== false && (
+          {props.showExpression !== false && dynamic.rawExpression && (
             <code className='text-muted-foreground mt-1 line-clamp-2 block text-xs break-all whitespace-normal'>
               {dynamic.rawExpression}
             </code>
@@ -144,11 +155,15 @@ export function ModelPriceCell(props: {
         }
       })
     if (metrics.length === 0) {
+      let label = t('Dynamic Pricing')
+      if (dynamic.hasUnconfiguredProviders) {
+        label = t('Not configured')
+      } else if (dynamic.isTaskUsage && hasGroupPrices(model)) {
+        label = t('Usage-based billing')
+      }
       return (
         <span className='text-muted-foreground text-sm'>
-          {dynamic.hasUnconfiguredProviders
-            ? t('Not configured')
-            : t('Dynamic Pricing')}
+          {label}
           {providerCaption && (
             <span className='block text-xs'>
               {[providerCaption, unconfiguredCaption]
@@ -178,7 +193,16 @@ export function ModelPriceCell(props: {
       )
     }
     const tokenBased = isTokenBasedModel(model)
-    if (!Number.isFinite(tokenBased ? model.model_ratio : model.model_price)) {
+    let unitPrice = tokenBased ? model.model_ratio : model.model_price
+    let perImage = false
+    if (hasGroupPrices(model)) {
+      const price = getSummaryGroupPrice(model, options.selectedGroup)
+      perImage = Boolean(price?.per_image)
+      unitPrice = tokenBased
+        ? groupTokenPrice(price, 'input')
+        : groupRequestPrice(price)
+    }
+    if (!Number.isFinite(unitPrice)) {
       return (
         <span className='text-muted-foreground text-sm'>
           {t('Unset price')}
@@ -217,7 +241,7 @@ export function ModelPriceCell(props: {
     } else {
       metrics = [
         {
-          label: t('Per-request'),
+          label: perImage ? t('Per image') : t('Per-request'),
           value: formatRequestPrice(
             model,
             options.showRechargePrice,
@@ -228,7 +252,7 @@ export function ModelPriceCell(props: {
           ),
         },
       ]
-      caption = `${currencyLabel} / ${t('request')}`
+      caption = `${currencyLabel} / ${perImage ? t('image') : t('request')}`
     }
   }
   return (
@@ -248,7 +272,7 @@ export function ModelPriceCell(props: {
               {metric.label}
             </span>
             <span
-              className='min-w-0 font-mono text-sm break-words whitespace-normal tabular-nums'
+              className='font-mono text-sm wrap-normal whitespace-normal tabular-nums'
               title={metric.value}
             >
               {metric.value}

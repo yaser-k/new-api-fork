@@ -54,6 +54,7 @@ import {
 import { PasskeyDomainSelector } from '@/features/auth/passkey/components/passkey-domain-selector'
 import type { AuthFormProps } from '@/features/auth/types'
 import { useStatus } from '@/hooks/use-status'
+import { currentInterfaceLanguage } from '@/i18n/languages'
 import { handleServerError } from '@/lib/handle-server-error'
 import { isPasskeySupported as detectPasskeySupport } from '@/lib/passkey'
 import { AuthOperationError } from '@/lib/secure-verification'
@@ -104,7 +105,25 @@ export function UserAuthForm({
 
   const hasUserAgreement = Boolean(status?.user_agreement_enabled)
   const hasPrivacyPolicy = Boolean(status?.privacy_policy_enabled)
-  const requiresLegalConsent = hasUserAgreement || hasPrivacyPolicy
+  // While registration is open, a first sign-in through WeChat or an OAuth
+  // provider (Telegram included) creates the account, so only those ask for
+  // consent here. Password and passkey sign-in reach existing accounts only,
+  // and with registration closed no sign-in creates one.
+  const registrationEnabled =
+    status?.register_enabled ?? status?.data?.register_enabled ?? true
+  const signInCanCreateAccount =
+    registrationEnabled &&
+    Boolean(
+      status?.wechat_login ||
+      status?.github_oauth ||
+      status?.discord_oauth ||
+      status?.oidc_enabled ||
+      status?.linuxdo_oauth ||
+      status?.telegram_oauth ||
+      (status?.custom_oauth_providers?.length ?? 0) > 0
+    )
+  const requiresLegalConsent =
+    (hasUserAgreement || hasPrivacyPolicy) && signInCanCreateAccount
   const passkeyButtonDisabled =
     isPasskeyLoading ||
     !passkeySupported ||
@@ -173,6 +192,9 @@ export function UserAuthForm({
         password: data.password,
         turnstile: submittedTurnstileToken,
         passwordEncryptionEnabled: passwordLoginEncryptionEnabled,
+        language: status?.phone_verification
+          ? currentInterfaceLanguage()
+          : undefined,
       })
 
       if (res.success) {
@@ -407,12 +429,14 @@ export function UserAuthForm({
           </>
         )}
 
-        <LegalConsent
-          status={status}
-          checked={agreedToLegal}
-          onCheckedChange={setAgreedToLegal}
-          className='mt-1'
-        />
+        {requiresLegalConsent && (
+          <LegalConsent
+            status={status}
+            checked={agreedToLegal}
+            onCheckedChange={setAgreedToLegal}
+            className='mt-1'
+          />
+        )}
 
         {!hasAlternativeLogin && alternativeLoginMethods}
       </form>
@@ -426,7 +450,7 @@ export function UserAuthForm({
             'Scan the QR code to follow the official account and reply with “验证码” to receive your verification code.'
           )}
           contentClassName='max-w-sm'
-          headerClassName='text-left'
+          headerClassName='text-start'
           contentHeight='auto'
           bodyClassName='space-y-4'
           footer={

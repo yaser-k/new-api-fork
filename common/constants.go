@@ -17,6 +17,10 @@ var Footer = ""
 var Logo = ""
 var TopUpLink = ""
 
+// TopUpDisabledMessage is plain text an administrator sets; the wallet shows it
+// instead of its default notice while online top-up is off. Empty keeps the default.
+var TopUpDisabledMessage = ""
+
 // var ChatLink = ""
 // var ChatLink2 = ""
 var QuotaPerUnit = 500 * 1000.0 // $0.002 / 1K tokens
@@ -37,8 +41,9 @@ var CryptoSecret = uuid.New().String()
 var SessionCookieSecure = false
 
 // DefaultLanguage is the DEFAULT_LANGUAGE environment variable: the language of
-// server log lines and of text for a reader who states no language: en, zh-CN
-// or zh-TW. English when empty.
+// server log lines and of text for a reader who states no language: en, zh-CN,
+// zh-TW or fa. English when empty; server log lines are English unless it is
+// zh-CN or zh-TW.
 var DefaultLanguage string
 var SessionCookieTrustedURLs []string
 
@@ -74,6 +79,8 @@ var WeChatAuthEnabled = false
 var TelegramOAuthEnabled = false
 var TurnstileCheckEnabled = false
 var RegisterEnabled = true
+var InvitationRegisterEnabled = false
+var InvitationValidHours = 72
 
 var EmailDomainRestrictionEnabled = false // 是否启用邮箱域名限制
 var EmailAliasRestrictionEnabled = false  // 是否启用邮箱别名限制
@@ -88,6 +95,48 @@ var EmailDomainWhitelist = []string{
 	"yahoo.com",
 	"foxmail.com",
 }
+
+// RegisterPhoneRequiredEnabled asks every sign-up through the registration
+// endpoint for a phone number no other account holds. The other three options
+// describe the accepted numbers (model.PhoneNumberFormat): the country calling
+// code in digits without +, the national trunk prefix, and a regular
+// expression the whole national number matches. Without a country code any
+// number written in international form is accepted.
+var RegisterPhoneRequiredEnabled = false
+var PhoneCountryCode = ""
+var PhoneTrunkPrefix = ""
+var PhoneNationalNumberPattern = ""
+
+// RegisterPhoneHint is a line the administrator writes under the sign-up
+// phone field, shown as plain text; the format options themselves stay off
+// the public status answer.
+var RegisterPhoneHint = ""
+
+const RegisterPhoneHintMaxLength = 200 // characters
+
+// RegisterPhonePlaceholder is the example the administrator writes inside the
+// sign-up phone field, shown as plain text; empty shows none.
+var RegisterPhonePlaceholder = ""
+
+const RegisterPhonePlaceholderMaxLength = 50 // characters
+
+// PhoneVerificationEnabled proves phone numbers with a one-time code sent to
+// the number: a sign-up that carries a number needs the code, and an account
+// whose number is not proved is asked for one at sign-in. The code goes to
+// PhoneVerificationSendURL, signed with PhoneVerificationSendSecret. The other
+// options shape the code and limit how many are sent; a daily limit of 0 sets
+// no limit for the whole site.
+var PhoneVerificationEnabled = false
+var PhoneVerificationSendURL = ""
+var PhoneVerificationSendSecret = ""
+var PhoneVerificationCodeLength = 6
+var PhoneVerificationCodeValidMinutes = 5
+var PhoneVerificationMaxAttempts = 5
+var PhoneVerificationResendSeconds = 60
+var PhoneVerificationNumberDailyLimit = 5
+var PhoneVerificationAddressHourlyLimit = 10
+var PhoneVerificationDailyLimit = 0
+
 var EmailLoginAuthServerList = []string{
 	"smtp.sendcloud.net",
 	"smtp.azurecomm.net",

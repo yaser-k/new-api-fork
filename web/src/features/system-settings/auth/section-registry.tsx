@@ -35,10 +35,33 @@ const AUTH_SECTIONS = [
           PasswordRegisterEnabled: settings.PasswordRegisterEnabled,
           EmailVerificationEnabled: settings.EmailVerificationEnabled,
           RegisterEnabled: settings.RegisterEnabled,
+          InvitationRegisterEnabled: settings.InvitationRegisterEnabled,
+          InvitationValidHours: settings.InvitationValidHours,
           EmailDomainRestrictionEnabled: settings.EmailDomainRestrictionEnabled,
           EmailAliasRestrictionEnabled: settings.EmailAliasRestrictionEnabled,
           EmailDomainWhitelist: settings.EmailDomainWhitelist,
+          RegisterPhoneRequiredEnabled: settings.RegisterPhoneRequiredEnabled,
+          PhoneCountryCode: settings.PhoneCountryCode,
+          PhoneTrunkPrefix: settings.PhoneTrunkPrefix,
+          PhoneNationalNumberPattern: settings.PhoneNationalNumberPattern,
+          RegisterPhoneHint: settings.RegisterPhoneHint,
+          RegisterPhonePlaceholder: settings.RegisterPhonePlaceholder,
+          PhoneVerificationEnabled: settings.PhoneVerificationEnabled,
+          PhoneVerificationSendURL: settings.PhoneVerificationSendURL,
+          PhoneVerificationSendSecret: '',
+          PhoneVerificationCodeLength: settings.PhoneVerificationCodeLength,
+          PhoneVerificationCodeValidMinutes:
+            settings.PhoneVerificationCodeValidMinutes,
+          PhoneVerificationMaxAttempts: settings.PhoneVerificationMaxAttempts,
+          PhoneVerificationResendSeconds:
+            settings.PhoneVerificationResendSeconds,
+          PhoneVerificationNumberDailyLimit:
+            settings.PhoneVerificationNumberDailyLimit,
+          PhoneVerificationAddressHourlyLimit:
+            settings.PhoneVerificationAddressHourlyLimit,
+          PhoneVerificationDailyLimit: settings.PhoneVerificationDailyLimit,
         }}
+        phoneSecretConfigured={settings.PhoneVerificationSendSecretConfigured}
       />
     ),
   },

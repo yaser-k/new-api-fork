@@ -16,21 +16,34 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { createFileRoute } from '@tanstack/react-router'
-import { z } from 'zod'
+import { cleanup, render, screen } from '@testing-library/react'
+import { afterEach, expect, it } from 'vitest'
 
-import { Wallet } from '@/features/wallet'
+import type { UserProfile } from '../../types'
+import { ProfileHeader } from '../profile-header'
 
-const walletSearchSchema = z.object({
-  show_history: z.boolean().optional(),
+const profile = {
+  id: 1,
+  username: 'admin',
+  display_name: 'Admin',
+  role: 1,
+  group: 'default',
+  quota: 0,
+  used_quota: 0,
+  request_count: 0,
+  status: 1,
+} as UserProfile
+
+afterEach(() => {
+  cleanup()
 })
 
-export const Route = createFileRoute('/_authenticated/wallet/')({
-  component: RouteComponent,
-  validateSearch: walletSearchSchema,
-})
+it('isolates the @username handle so the @ stays in front of a Latin username on a right-to-left page', () => {
+  render(
+    <div dir='rtl'>
+      <ProfileHeader profile={profile} loading={false} />
+    </div>
+  )
 
-function RouteComponent() {
-  const { show_history } = Route.useSearch()
-  return <Wallet initialShowHistory={show_history} />
-}
+  expect(screen.getByText('@admin')).toHaveAttribute('dir', 'auto')
+})

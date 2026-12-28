@@ -141,6 +141,31 @@ export function useUsersColumns(): ColumnDef<User>[] {
         meta: { mobileTitle: true },
       },
       {
+        accessorKey: 'phone',
+        header: t('Phone number'),
+        cell: ({ row }) => {
+          const phone = row.original.phone_display || row.original.phone
+          if (!phone) {
+            return <span className='text-muted-foreground'>-</span>
+          }
+          const proved = Boolean(row.original.phone_verified_at)
+          return (
+            <div className='flex items-center gap-1.5'>
+              <span dir='ltr' className='text-sm tabular-nums'>
+                {phone}
+              </span>
+              <StatusBadge
+                label={proved ? t('Verified') : t('Not verified')}
+                variant={proved ? 'success' : 'neutral'}
+                copyable={false}
+              />
+            </div>
+          )
+        },
+        enableSorting: false,
+        size: 190,
+      },
+      {
         accessorKey: 'status',
         header: t('Status'),
         cell: ({ row }) => {
@@ -157,7 +182,7 @@ export function useUsersColumns(): ColumnDef<User>[] {
 
           return (
             <Tooltip>
-              <TooltipTrigger render={<div className='-ml-1.5 cursor-help' />}>
+              <TooltipTrigger render={<div className='-ms-1.5 cursor-help' />}>
                 <StatusBadge
                   label={t(statusConfig.labelKey)}
                   variant={

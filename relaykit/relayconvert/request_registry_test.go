@@ -3,6 +3,7 @@ package relayconvert
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -353,6 +354,39 @@ func TestConvertRequestClaudeToChatResolvesToolResultNames(t *testing.T) {
 	assert.Equal(t, "assistant", chatReq.Messages[5].Role)
 }
 
+func TestConvertRequestClaudeToChatKeepsCustomTypedTool(t *testing.T) {
+	for _, toolType := range []string{"", "custom"} {
+		t.Run("type "+toolType, func(t *testing.T) {
+			tool := map[string]any{
+				"name":         "lookup",
+				"description":  "Look up a term",
+				"input_schema": map[string]any{"type": "object", "properties": map[string]any{"q": map[string]any{"type": "string"}}},
+			}
+			if toolType != "" {
+				tool["type"] = toolType
+			}
+			request := &dto.ClaudeRequest{
+				Model:      "claude-test",
+				Messages:   []dto.ClaudeMessage{{Role: "user", Content: "define relay"}},
+				Tools:      []any{tool, map[string]any{"type": "bash_20250124", "name": "bash"}},
+				ToolChoice: map[string]any{"type": "tool", "name": "lookup"},
+			}
+
+			result, err := ConvertRequest(context.Background(), &convmeta.Values{}, types.RelayFormatOpenAI, request)
+			require.NoError(t, err)
+
+			converted, ok := result.Value.(*dto.GeneralOpenAIRequest)
+			require.True(t, ok)
+			require.Len(t, converted.Tools, 1)
+			assert.Equal(t, "function", converted.Tools[0].Type)
+			assert.Equal(t, "lookup", converted.Tools[0].Function.Name)
+			assert.Equal(t, "Look up a term", converted.Tools[0].Function.Description)
+			assert.NotNil(t, converted.Tools[0].Function.Parameters)
+			assert.Equal(t, map[string]any{"type": "function", "function": map[string]any{"name": "lookup"}}, converted.ToolChoice)
+		})
+	}
+}
+
 func TestConvertRequestClaudeToResponsesPreservesMixedBlockOrder(t *testing.T) {
 	info := &convmeta.Values{ConversionChain: []types.RelayFormat{types.RelayFormatClaude}}
 	stream := true
@@ -449,6 +483,84 @@ func TestConvertRequestClaudeToResponsesDefaultsImageDetail(t *testing.T) {
 			{"type":"input_image","image_url":"data:image/png;base64,`+imageData+`","detail":"auto"}
 		]}
 	]`, string(responsesReq.Input))
+}
+
+// searchResultRequest is a Claude request whose last user turn holds a
+// search_result block shaped as Anthropic documents it, with a string source,
+// either directly in the message or inside a tool_result.
+func searchResultRequest(t *testing.T, inToolResult bool) *dto.ClaudeRequest {
+	t.Helper()
+	const block = `{"type":"search_result","source":"https://example.com/a","title":"A","content":[{"type":"text","text":"First fact."},{"type":"text","text":"Second fact."}],"citations":{"enabled":true}}`
+	last := `{"role":"user","content":[` + block + `,{"type":"text","text":"Answer from the result."}]}`
+	if inToolResult {
+		last = `{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_1","content":[` + block + `]},{"type":"text","text":"Answer from the result."}]}`
+	}
+	var request dto.ClaudeRequest
+	require.NoError(t, kitutil.UnmarshalJsonStr(`{"model":"claude-test","max_tokens":64,"messages":[
+		{"role":"user","content":"Search for A."},
+		{"role":"assistant","content":[{"type":"tool_use","id":"call_1","name":"search","input":{"q":"A"}}]},
+		`+last+`]}`, &request))
+	return &request
+}
+
+// The text a search_result block becomes in formats without one: its title,
+// its source and the text of its content, one per line.
+const searchResultText = "A\nhttps://example.com/a\nFirst fact.\nSecond fact."
+
+func TestConvertRequestClaudeToChatRendersSearchResultBlocks(t *testing.T) {
+	t.Run("in the message", func(t *testing.T) {
+		result, err := ConvertRequestByID(context.Background(), nil, ConverterClaudeMessagesToOpenAIChat, searchResultRequest(t, false))
+		require.NoError(t, err)
+		chatReq := result.Value.(*dto.GeneralOpenAIRequest)
+		require.Len(t, chatReq.Messages, 3)
+		parts := chatReq.Messages[2].ParseContent()
+		require.Len(t, parts, 2)
+		assert.Equal(t, dto.ContentTypeText, parts[0].Type)
+		assert.Equal(t, searchResultText, parts[0].Text)
+		assert.Equal(t, "Answer from the result.", parts[1].Text)
+	})
+	t.Run("in a tool_result", func(t *testing.T) {
+		result, err := ConvertRequestByID(context.Background(), nil, ConverterClaudeMessagesToOpenAIChat, searchResultRequest(t, true))
+		require.NoError(t, err)
+		chatReq := result.Value.(*dto.GeneralOpenAIRequest)
+		require.Len(t, chatReq.Messages, 4)
+		tool := chatReq.Messages[2]
+		assert.Equal(t, "tool", tool.Role)
+		assert.Equal(t, "call_1", tool.ToolCallId)
+		assert.Equal(t, searchResultText, tool.StringContent())
+		parts := chatReq.Messages[3].ParseContent()
+		require.Len(t, parts, 1)
+		assert.Equal(t, "Answer from the result.", parts[0].Text)
+	})
+}
+
+func TestConvertRequestClaudeToResponsesRendersSearchResultBlocks(t *testing.T) {
+	t.Run("in the message", func(t *testing.T) {
+		result, err := ConvertRequestByID(context.Background(), nil, ConverterClaudeMessagesToOpenAIResponses, searchResultRequest(t, false))
+		require.NoError(t, err)
+		responsesReq := result.Value.(*dto.OpenAIResponsesRequest)
+		assert.JSONEq(t, `[
+			{"role":"user","content":"Search for A."},
+			{"type":"function_call","call_id":"call_1","name":"search","arguments":"{\"q\":\"A\"}"},
+			{"role":"user","content":[
+				{"type":"input_text","text":"A\nhttps://example.com/a\nFirst fact.\nSecond fact."},
+				{"type":"input_text","text":"Answer from the result."}
+			]}
+		]`, string(responsesReq.Input))
+	})
+	t.Run("in a tool_result", func(t *testing.T) {
+		result, err := ConvertRequestByID(context.Background(), nil, ConverterClaudeMessagesToOpenAIResponses, searchResultRequest(t, true))
+		require.NoError(t, err)
+		responsesReq := result.Value.(*dto.OpenAIResponsesRequest)
+		assert.JSONEq(t, `[
+			{"role":"user","content":"Search for A."},
+			{"type":"function_call","call_id":"call_1","name":"search","arguments":"{\"q\":\"A\"}"},
+			{"type":"function_call_output","call_id":"call_1","output":[
+				{"type":"input_text","text":"A\nhttps://example.com/a\nFirst fact.\nSecond fact."}
+			]},
+			{"role":"user","content":[{"type":"input_text","text":"Answer from the result."}]}
+		]`, string(responsesReq.Input))
+	})
 }
 
 func TestConvertRequestClaudeToResponsesDropsIncompatibleContextManagement(t *testing.T) {
@@ -1122,6 +1234,98 @@ func TestConvertRequestRejectsUnregisteredExplicitPath(t *testing.T) {
 	assert.Contains(t, err.Error(), "from claude to embedding is not registered")
 }
 
+// Gemini answers a function-call turn with one function-response turn that
+// holds a response per call, in call order; Vertex AI strips call ids by
+// default, leaving position as the only pairing.
+func TestConvertRequestToGeminiPairsFunctionResponsesWithCalls(t *testing.T) {
+	chatRequest := func(messages string) any {
+		var req dto.GeneralOpenAIRequest
+		require.NoError(t, kitutil.UnmarshalJsonStr(`{"model":"gemini-test","messages":`+messages+`}`, &req))
+		return &req
+	}
+	tests := []struct {
+		name    string
+		request any
+		want    []string
+	}{
+		{
+			name: "consecutive assistant tool calls",
+			request: chatRequest(`[
+				{"role":"user","content":"weather and time?"},
+				{"role":"assistant","content":null,"tool_calls":[{"id":"call_w","type":"function","function":{"name":"weather","arguments":"{}"}}]},
+				{"role":"assistant","content":"checking","tool_calls":[{"id":"call_t","type":"function","function":{"name":"time","arguments":"{}"}}]},
+				{"role":"tool","tool_call_id":"call_t","content":"noon"},
+				{"role":"tool","tool_call_id":"call_w","content":"sunny"}
+			]`),
+			want: []string{
+				"user: text",
+				"model: call weather call_w, call time call_t, text",
+				"user: response weather call_w, response time call_t",
+			},
+		},
+		{
+			name: "parallel tool results out of call order",
+			request: chatRequest(`[
+				{"role":"user","content":"weather and time?"},
+				{"role":"assistant","tool_calls":[
+					{"id":"call_w","type":"function","function":{"name":"weather","arguments":"{}"}},
+					{"id":"call_t","type":"function","function":{"name":"time","arguments":"{}"}}
+				]},
+				{"role":"tool","tool_call_id":"call_t","content":"noon"},
+				{"role":"tool","tool_call_id":"call_w","content":"sunny"},
+				{"role":"user","content":"thanks"}
+			]`),
+			want: []string{
+				"user: text",
+				"model: call weather call_w, call time call_t",
+				"user: response weather call_w, response time call_t",
+				"user: text",
+			},
+		},
+		{
+			name: "responses parallel outputs out of call order",
+			request: &dto.OpenAIResponsesRequest{
+				Model: "gemini-test",
+				Input: mustRawMessage(t, []map[string]any{
+					{"type": "function_call", "call_id": "call_w", "name": "weather", "arguments": "{}"},
+					{"type": "function_call", "call_id": "call_t", "name": "time", "arguments": "{}"},
+					{"type": "function_call_output", "call_id": "call_t", "output": "noon"},
+					{"type": "function_call_output", "call_id": "call_w", "output": "sunny"},
+				}),
+			},
+			want: []string{
+				"model: call weather call_w, call time call_t",
+				"user: response weather call_w, response time call_t",
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result, err := ConvertRequest(nil, nil, types.RelayFormatGemini, tt.request)
+			require.NoError(t, err)
+			geminiReq, ok := result.Value.(*dto.GeminiChatRequest)
+			require.True(t, ok)
+
+			got := make([]string, 0, len(geminiReq.Contents))
+			for _, content := range geminiReq.Contents {
+				parts := make([]string, 0, len(content.Parts))
+				for _, part := range content.Parts {
+					switch {
+					case part.FunctionCall != nil:
+						parts = append(parts, "call "+part.FunctionCall.FunctionName+" "+part.FunctionCall.ID)
+					case part.FunctionResponse != nil:
+						parts = append(parts, "response "+part.FunctionResponse.Name+" "+kitutil.JsonRawMessageToString(part.FunctionResponse.ID))
+					default:
+						parts = append(parts, "text")
+					}
+				}
+				got = append(got, content.Role+": "+strings.Join(parts, ", "))
+			}
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
 func mustRawMessage(t *testing.T, value any) []byte {
 	t.Helper()
 	raw, err := kitutil.Marshal(value)
@@ -1174,6 +1378,31 @@ func mustMarshalRequestJSON(t *testing.T, value any) []byte {
 	raw, err := kitutil.Marshal(value)
 	require.NoError(t, err)
 	return raw
+}
+
+func TestGeminiToClaudeToolOnlyModelTurnHasNoPlaceholderText(t *testing.T) {
+	maxOutputTokens := uint(256)
+	request := &dto.GeminiChatRequest{GenerationConfig: dto.GeminiChatGenerationConfig{MaxOutputTokens: &maxOutputTokens}, Contents: []dto.GeminiChatContent{
+		{Role: "user", Parts: []dto.GeminiPart{{Text: "What is the weather in Paris?"}}},
+		{Role: "model", Parts: []dto.GeminiPart{{FunctionCall: &dto.FunctionCall{
+			ID: "call_weather", FunctionName: "get_weather", Arguments: map[string]any{"city": "Paris"},
+		}}}},
+		{Role: "user", Parts: []dto.GeminiPart{{FunctionResponse: &dto.GeminiFunctionResponse{
+			ID: json.RawMessage(`"call_weather"`), Name: "get_weather", Response: map[string]any{"temperature": 20},
+		}}}},
+	}}
+	result, err := ConvertRequest(context.Background(), &convmeta.Values{
+		UpstreamModelName: "claude-test", ChannelMetaAttached: true,
+	}, types.RelayFormatClaude, request)
+	require.NoError(t, err)
+	converted, ok := result.Value.(*dto.ClaudeRequest)
+	require.True(t, ok)
+
+	require.Len(t, converted.Messages, 3)
+	assert.Equal(t, "assistant", converted.Messages[1].Role)
+	content, err := kitutil.Marshal(converted.Messages[1].Content)
+	require.NoError(t, err)
+	assert.JSONEq(t, `[{"type":"tool_use","id":"call_weather","name":"get_weather","input":{"city":"Paris"}}]`, string(content))
 }
 
 func TestGeminiToOpenAIChatPreservesTextAlongsideToolCalls(t *testing.T) {

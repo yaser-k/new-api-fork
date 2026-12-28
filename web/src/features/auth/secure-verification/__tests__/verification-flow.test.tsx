@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import i18next from 'i18next'
 import { useState } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 
@@ -29,6 +30,7 @@ import { OAUTH_POPUP_CALLBACK_MESSAGE } from '../../constants'
 import { SecureVerificationDialog } from '../components/secure-verification-dialog'
 import { useSecureVerification } from '../hooks/use-secure-verification'
 import type {
+  LoginChallenge,
   RequestVerificationOptions,
   SecurityProof,
   VerificationRequirements,
@@ -105,6 +107,7 @@ afterEach(() => {
 
 function LoginHarness(props: {
   onResult: (bundle: AuthBundle | null) => void
+  challenge?: LoginChallenge
 }) {
   const verification = useSecureVerification()
   const [client] = useState(
@@ -116,15 +119,17 @@ function LoginHarness(props: {
         type='button'
         onClick={async () =>
           props.onResult(
-            await verification.requestLoginVerification({
-              require_verification: true,
-              flow_token: 'pending-login',
-              expires_at: Math.floor(Date.now() / 1000) + 300,
-              methods: [
-                { method: '2fa', available: true },
-                { method: 'passkey', available: true },
-              ],
-            })
+            await verification.requestLoginVerification(
+              props.challenge ?? {
+                require_verification: true,
+                flow_token: 'pending-login',
+                expires_at: Math.floor(Date.now() / 1000) + 300,
+                methods: [
+                  { method: '2fa', available: true },
+                  { method: 'passkey', available: true },
+                ],
+              }
+            )
           )
         }
       >
@@ -177,7 +182,12 @@ it('lets a pending login switch from Passkey to 2FA without using authenticated 
   await waitFor(() => expect(result).toHaveBeenCalledExactlyOnceWith(bundle))
   expect(post).toHaveBeenCalledExactlyOnceWith(
     '/api/user/login/verify',
-    { flow_token: 'pending-login', method: '2fa', code: '123456' },
+    {
+      flow_token: 'pending-login',
+      method: '2fa',
+      code: '123456',
+      language: 'en',
+    },
     expect.objectContaining({
       skipAuthRefresh: true,
       signal: expect.any(AbortSignal),
@@ -569,3 +579,223 @@ it('verifies with the clicked provider when several linked accounts are availabl
     screen.getByRole('button', { name: 'Continue with Linux DO' })
   ).toBeDisabled()
 })
+
+function phoneStage(resendAfter = 60, lastDigits = '89'): LoginChallenge {
+  return {
+    require_verification: true,
+    flow_token: 'phone-stage',
+    expires_at: Math.floor(Date.now() / 1000) + 300,
+    methods: [{ method: 'phone', available: true }],
+    phone: {
+      last_digits: lastDigits,
+      code_length: 6,
+      resend_after: resendAfter,
+    },
+  }
+}
+
+const phoneBundle: AuthBundle = {
+  access_token: 'phone-proved-login',
+  token_type: 'Bearer',
+  access_expires_at: Math.floor(Date.now() / 1000) + 900,
+  user: { id: 42, username: 'user', role: 1 },
+  session: {
+    sid: 'phone-session',
+    current: true,
+    login_method: 'password',
+    ip: '',
+    user_agent: '',
+    created_at: 1,
+    last_active_at: 1,
+    expires_at: Math.floor(Date.now() / 1000) + 3600,
+  },
+}
+
+it('the phone stage of a sign-in shows only the last digits of the number and posts the code in ASCII digits', async () => {
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValue({ data: { success: true, data: phoneBundle } })
+  const result = vi.fn()
+  const user = userEvent.setup()
+  render(<LoginHarness onResult={result} challenge={phoneStage()} />)
+  await user.click(screen.getByRole('button', { name: 'Continue sign-in' }))
+
+  expect(
+    await screen.findByRole('tab', { name: 'Mobile number' })
+  ).toHaveAttribute('aria-selected', 'true')
+  expect(
+    screen.getByText('Enter the code sent to the phone number ending in 89.')
+  ).toBeInTheDocument()
+  const code = screen.getByLabelText('Code sent to your phone number')
+  expect(code).toHaveAttribute('dir', 'ltr')
+  expect(code).toHaveAttribute('inputmode', 'numeric')
+  expect(code).toHaveAttribute('autocomplete', 'one-time-code')
+  expect(screen.getByRole('button', { name: 'Resend (60s)' })).toBeDisabled()
+  expect(screen.getByRole('button', { name: 'Verify' })).toBeDisabled()
+
+  await user.type(code, '۰۴۸ ۲۱۳')
+  await user.click(screen.getByRole('button', { name: 'Verify' }))
+
+  await waitFor(() =>
+    expect(result).toHaveBeenCalledExactlyOnceWith(phoneBundle)
+  )
+  expect(post).toHaveBeenCalledExactlyOnceWith(
+    '/api/user/login/verify',
+    {
+      flow_token: 'phone-stage',
+      method: 'phone',
+      code: '048213',
+      language: 'en',
+    },
+    expect.objectContaining({ skipAuthRefresh: true })
+  )
+})
+
+it('a second factor that opens the phone stage moves the same dialog to the phone code', async () => {
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValueOnce({ data: { success: true, data: phoneStage() } })
+    .mockResolvedValueOnce({ data: { success: true, data: phoneBundle } })
+  const result = vi.fn()
+  const user = userEvent.setup()
+  render(
+    <LoginHarness
+      onResult={result}
+      challenge={{
+        require_verification: true,
+        flow_token: 'factor-stage',
+        expires_at: Math.floor(Date.now() / 1000) + 300,
+        methods: [{ method: '2fa', available: true }],
+        phone_pending: true,
+      }}
+    />
+  )
+  await user.click(screen.getByRole('button', { name: 'Continue sign-in' }))
+  expect(
+    await screen.findByText(
+      'After this step, a code will be sent to your phone number.'
+    )
+  ).toBeInTheDocument()
+
+  await user.type(
+    screen.getByLabelText('Authenticator code or backup code'),
+    '123456'
+  )
+  await user.click(screen.getByRole('button', { name: 'Verify' }))
+  expect(
+    await screen.findByLabelText('Code sent to your phone number')
+  ).toBeInTheDocument()
+  expect(result).not.toHaveBeenCalled()
+  expect(post).toHaveBeenNthCalledWith(
+    1,
+    '/api/user/login/verify',
+    {
+      flow_token: 'factor-stage',
+      method: '2fa',
+      code: '123456',
+      language: 'en',
+    },
+    expect.anything()
+  )
+
+  await user.type(
+    screen.getByLabelText('Code sent to your phone number'),
+    '048213'
+  )
+  await user.click(screen.getByRole('button', { name: 'Verify' }))
+  await waitFor(() =>
+    expect(result).toHaveBeenCalledExactlyOnceWith(phoneBundle)
+  )
+  expect(post).toHaveBeenNthCalledWith(
+    2,
+    '/api/user/login/verify',
+    {
+      flow_token: 'phone-stage',
+      method: 'phone',
+      code: '048213',
+      language: 'en',
+    },
+    expect.anything()
+  )
+})
+
+it('once the wait has passed, the phone stage asks the server for another code and shows the new wait', async () => {
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true, data: { resend_after: 60 } },
+  })
+  const user = userEvent.setup()
+  render(<LoginHarness onResult={vi.fn()} challenge={phoneStage(0)} />)
+  await user.click(screen.getByRole('button', { name: 'Continue sign-in' }))
+
+  await user.click(await screen.findByRole('button', { name: 'Resend code' }))
+  expect(
+    await screen.findByRole('button', { name: 'Resend (60s)' })
+  ).toBeDisabled()
+  expect(post).toHaveBeenCalledExactlyOnceWith(
+    '/api/user/login/phone/resend',
+    { flow_token: 'phone-stage', language: 'en' },
+    expect.objectContaining({ skipAuthRefresh: true })
+  )
+})
+
+it.each(['fa', 'zhCN'])(
+  'with the %s interface, the step that completes the sign-in sends that language for the mail it may cause',
+  async (language) => {
+    await i18next.changeLanguage(language)
+    try {
+      const post = vi
+        .spyOn(api, 'post')
+        .mockResolvedValue({ data: { success: true, data: phoneBundle } })
+      const result = vi.fn()
+      const user = userEvent.setup()
+      render(
+        <LoginHarness
+          onResult={result}
+          challenge={{
+            require_verification: true,
+            flow_token: 'factor-only',
+            expires_at: Math.floor(Date.now() / 1000) + 300,
+            methods: [{ method: '2fa', available: true }],
+          }}
+        />
+      )
+      await user.click(screen.getByRole('button', { name: 'Continue sign-in' }))
+      await user.type(
+        await screen.findByLabelText('Authenticator code or backup code'),
+        '123456'
+      )
+      await user.click(screen.getByRole('button', { name: 'Verify' }))
+
+      await waitFor(() =>
+        expect(result).toHaveBeenCalledExactlyOnceWith(phoneBundle)
+      )
+      expect(post).toHaveBeenCalledExactlyOnceWith(
+        '/api/user/login/verify',
+        { flow_token: 'factor-only', method: '2fa', code: '123456', language },
+        expect.anything()
+      )
+    } finally {
+      await i18next.changeLanguage('en')
+    }
+  }
+)
+
+it.each([
+  ['fa', 'Enter the code sent to the phone number ending in ۰۵.'],
+  ['en', 'Enter the code sent to the phone number ending in 05.'],
+])(
+  'with the %s interface, the last digits of the number are written in its digits',
+  async (language, sentence) => {
+    await i18next.changeLanguage(language)
+    try {
+      const user = userEvent.setup()
+      render(
+        <LoginHarness onResult={vi.fn()} challenge={phoneStage(60, '05')} />
+      )
+      await user.click(screen.getByRole('button', { name: 'Continue sign-in' }))
+      expect(await screen.findByText(sentence)).toBeInTheDocument()
+    } finally {
+      await i18next.changeLanguage('en')
+    }
+  }
+)

@@ -161,9 +161,29 @@ export type AuthSettings = {
   PasswordRegisterEnabled: boolean
   EmailVerificationEnabled: boolean
   RegisterEnabled: boolean
+  InvitationRegisterEnabled: boolean
+  InvitationValidHours: number
   EmailDomainRestrictionEnabled: boolean
   EmailAliasRestrictionEnabled: boolean
   EmailDomainWhitelist: string
+  RegisterPhoneRequiredEnabled: boolean
+  PhoneCountryCode: string
+  PhoneTrunkPrefix: string
+  PhoneNationalNumberPattern: string
+  RegisterPhoneHint: string
+  RegisterPhonePlaceholder: string
+  PhoneVerificationEnabled: boolean
+  PhoneVerificationSendURL: string
+  /** Write-only: the server never returns it */
+  PhoneVerificationSendSecret: string
+  PhoneVerificationSendSecretConfigured: boolean
+  PhoneVerificationCodeLength: number
+  PhoneVerificationCodeValidMinutes: number
+  PhoneVerificationMaxAttempts: number
+  PhoneVerificationResendSeconds: number
+  PhoneVerificationNumberDailyLimit: number
+  PhoneVerificationAddressHourlyLimit: number
+  PhoneVerificationDailyLimit: number
   ServerAddress: string
   GitHubOAuthEnabled: boolean
   GitHubClientId: string
@@ -243,6 +263,8 @@ export type ModelSettings = {
   'claude.default_max_tokens': string
   'claude.thinking_adapter_enabled': boolean
   'claude.thinking_adapter_budget_tokens_percentage': number
+  'claude.refusal_billing_waiver_enabled': boolean
+  'claude.refusal_billed_categories': string
   'grok.violation_deduction_enabled': boolean
   'grok.violation_deduction_amount': number
   ModelPrice: string
@@ -275,6 +297,7 @@ export type BillingSettings = {
   QuotaForInviter: number
   QuotaForInvitee: number
   TopUpLink: string
+  TopUpDisabledMessage: string
   'quota_setting.enable_free_model_pre_consume': boolean
   'quota_setting.trust_quota_usd': number
   'quota_setting.pre_consume_multiplier': number

@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { Loader2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
+import { PaymentTaxLines } from '@/components/payment-tax-lines'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -30,11 +31,25 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
 import { Skeleton } from '@/components/ui/skeleton'
-import { formatLocalCurrencyAmount } from '@/lib/currency'
+import { usePaymentCurrencyName } from '@/hooks/use-payment-currency-name'
+import { toIntlLocale } from '@/i18n/languages'
+import {
+  formatLocalCurrencyAmount,
+  isolateCurrencySymbol,
+  withPaymentCurrencyName,
+} from '@/lib/currency'
+import { formatNumber } from '@/lib/format'
+import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { DEFAULT_DISCOUNT_RATE } from '../../constants'
-import { formatCurrency, getPaymentIcon } from '../../lib'
+import {
+  formatCurrency,
+  getPaymentIcon,
+  getTopupQuotaStep,
+  isTopupAmountOnStep,
+} from '../../lib'
 import type { PaymentMethod } from '../../types'
+import { PaymentUsdFigure } from '../payment-usd-figure'
 
 interface PaymentConfirmDialogProps {
   open: boolean
@@ -47,6 +62,7 @@ interface PaymentConfirmDialogProps {
   processing: boolean
   discountRate?: number
   usdExchangeRate?: number
+  priceRatio?: number
 }
 
 export function PaymentConfirmDialog({
@@ -60,11 +76,23 @@ export function PaymentConfirmDialog({
   processing,
   discountRate = DEFAULT_DISCOUNT_RATE,
   usdExchangeRate = 1,
+  priceRatio = 1,
 }: PaymentConfirmDialogProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const hasDiscount = discountRate > 0 && discountRate < 1 && paymentAmount > 0
   const originalAmount = hasDiscount ? paymentAmount / discountRate : 0
   const discountAmount = hasDiscount ? originalAmount - paymentAmount : 0
+  const paymentCurrencyName = usePaymentCurrencyName()
+  const payable = (amount: number) =>
+    withPaymentCurrencyName(formatCurrency(amount, locale), paymentCurrencyName)
+  // A site that counts balance in quota tops up a count of quota, not money,
+  // and credits it by the step: an amount off the step must not be sent.
+  const quotaStep = useSystemConfigStore((state) =>
+    getTopupQuotaStep(state.config.siteCurrency)
+  )
+  const toppedUpInQuota = quotaStep !== undefined
+  const amountOffStep = !isTopupAmountOnStep(topupAmount, quotaStep)
 
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
@@ -84,11 +112,14 @@ export function PaymentConfirmDialog({
               {t('Topup Amount')}
             </span>
             <span className='text-lg font-semibold'>
-              {formatLocalCurrencyAmount(topupAmount * usdExchangeRate, {
-                digitsLarge: 2,
-                digitsSmall: 2,
-                abbreviate: false,
-              })}
+              {toppedUpInQuota
+                ? `${formatNumber(topupAmount, locale)} ${isolateCurrencySymbol(t('units'))}`
+                : formatLocalCurrencyAmount(topupAmount * usdExchangeRate, {
+                    digitsLarge: 2,
+                    digitsSmall: 2,
+                    abbreviate: false,
+                    locale,
+                  })}
             </span>
           </div>
 
@@ -101,26 +132,46 @@ export function PaymentConfirmDialog({
             ) : (
               <div className='flex items-baseline gap-2'>
                 <span className='text-2xl font-semibold'>
-                  {formatCurrency(paymentAmount)}
+                  {payable(paymentAmount)}
+                  <PaymentUsdFigure
+                    amount={paymentAmount}
+                    priceRatio={priceRatio}
+                  />
                 </span>
                 {hasDiscount && (
                   <span className='text-muted-foreground text-sm line-through'>
-                    {formatCurrency(originalAmount)}
+                    {payable(originalAmount)}
                   </span>
                 )}
               </div>
             )}
           </div>
 
+          {!calculating && (
+            <PaymentTaxLines
+              amount={paymentAmount}
+              format={payable}
+              className='text-sm'
+            />
+          )}
+
           {hasDiscount && !calculating && (
             <div className='bg-muted/50 rounded-lg p-3'>
               <div className='flex items-center justify-between text-sm'>
                 <span className='text-muted-foreground'>{t('You save')}</span>
                 <span className='font-semibold text-green-600'>
-                  {formatCurrency(discountAmount)}
+                  {payable(discountAmount)}
                 </span>
               </div>
             </div>
+          )}
+
+          {amountOffStep && quotaStep !== undefined && (
+            <p role='alert' className='text-destructive text-sm'>
+              {t('Amount must be a multiple of {{step}}', {
+                step: formatNumber(quotaStep, locale),
+              })}
+            </p>
           )}
 
           <div className='border-t pt-4'>
@@ -145,8 +196,11 @@ export function PaymentConfirmDialog({
           <AlertDialogCancel disabled={processing}>
             {t('Cancel')}
           </AlertDialogCancel>
-          <AlertDialogAction onClick={onConfirm} disabled={processing}>
-            {processing && <Loader2 className='mr-2 h-4 w-4 animate-spin' />}
+          <AlertDialogAction
+            onClick={onConfirm}
+            disabled={processing || amountOffStep}
+          >
+            {processing && <Loader2 className='me-2 h-4 w-4 animate-spin' />}
             {t('Confirm Payment')}
           </AlertDialogAction>
         </AlertDialogFooter>

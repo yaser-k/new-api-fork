@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/MoeForge/moego/regexp"
+	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/QuantumNous/new-api/relaykit/types"
 )
 
@@ -128,8 +129,11 @@ type ChannelOtherSettings struct {
 	AllowInferenceGeo                     bool                  `json:"allow_inference_geo,omitempty"`        // 是否允许 inference_geo 透传（仅 Claude，默认过滤以满足数据驻留合规
 	AllowSpeed                            bool                  `json:"allow_speed,omitempty"`                // 是否允许 speed 透传（仅 Claude，默认过滤以避免意外切换推理速度模式）
 	AllowSafetyIdentifier                 bool                  `json:"allow_safety_identifier,omitempty"`    // 是否允许 safety_identifier 透传（默认过滤以保护用户隐私）
+	UpstreamEndUserIDField                string                `json:"upstream_end_user_id_field,omitempty"` // request field that carries an opaque id of the requesting user; empty sends none
 	DisableStore                          bool                  `json:"disable_store,omitempty"`              // 是否禁用 store 透传（默认允许透传，禁用后可能导致 Codex 无法使用）
 	AllowIncludeObfuscation               bool                  `json:"allow_include_obfuscation,omitempty"`  // 是否允许 stream_options.include_obfuscation 透传（默认过滤以避免关闭流混淆保护）
+	ResponseDropFields                    []string              `json:"response_drop_fields,omitempty"`       // JSON paths removed from Claude-format answers forwarded as they came
+	ToolCallTextTailStrip                 map[string][]string   `json:"tool_call_text_tail_strip,omitempty"`  // per upstream model, literals removed from the end of an answer's text when a tool call follows
 	DisableTaskPollingSleep               bool                  `json:"disable_task_polling_sleep,omitempty"` // 是否跳过异步任务轮询间隔
 	AwsKeyType                            AwsKeyType            `json:"aws_key_type,omitempty"`
 	AwsApiType                            AwsApiType            `json:"aws_api_type,omitempty"`
@@ -155,6 +159,36 @@ type ChannelOtherSettings struct {
 	// off, keyed by route (see pluginkit.RelayRouteKey). Only entries that
 	// differ from the route's default are kept.
 	PluginRoutes map[string]bool `json:"plugin_routes,omitempty"`
+	// InterruptedAnswer set to "error" treats an answer the upstream did not
+	// finish as a failure rather than billing it: a stream the upstream cuts
+	// after it began is billed nothing, and a buffered answer without a
+	// finish reason or usage fails so that another channel can answer. Unset,
+	// such answers are billed on the estimate.
+	InterruptedAnswer InterruptedAnswerPolicy `json:"interrupted_answer,omitempty"`
+}
+
+// InterruptedAnswerError is the interrupted_answer value that turns the
+// setting on.
+const InterruptedAnswerError InterruptedAnswerPolicy = "error"
+
+// InterruptedAnswerPolicy is the interrupted_answer channel setting. A value
+// that is not a JSON string reads as unset, so that it leaves the setting off
+// without failing the rest of the channel's settings.
+type InterruptedAnswerPolicy string
+
+func (p *InterruptedAnswerPolicy) UnmarshalJSON(data []byte) error {
+	var value string
+	if kitutil.Unmarshal(data, &value) != nil {
+		value = ""
+	}
+	*p = InterruptedAnswerPolicy(value)
+	return nil
+}
+
+// FailsInterruptedAnswers reports whether interrupted_answer is "error". Any
+// other value, or none, keeps billing unfinished answers on the estimate.
+func (s *ChannelOtherSettings) FailsInterruptedAnswers() bool {
+	return s != nil && s.InterruptedAnswer == InterruptedAnswerError
 }
 
 func (s *ChannelOtherSettings) IsOpenRouterEnterprise() bool {
@@ -162,6 +196,22 @@ func (s *ChannelOtherSettings) IsOpenRouterEnterprise() bool {
 		return false
 	}
 	return *s.OpenRouterEnterprise
+}
+
+// ToolCallTextTails returns the literals that tool_call_text_tail_strip names
+// for an upstream model, without empty ones. Nil means that the model's
+// answers are forwarded unchanged.
+func (s *ChannelOtherSettings) ToolCallTextTails(upstreamModel string) []string {
+	if s == nil {
+		return nil
+	}
+	var tails []string
+	for _, tail := range s.ToolCallTextTailStrip[upstreamModel] {
+		if tail != "" {
+			tails = append(tails, tail)
+		}
+	}
+	return tails
 }
 
 // ValidateToolLossPolicy validates the channel-level request-phase tool-loss
@@ -175,6 +225,28 @@ func (s *ChannelOtherSettings) ValidateToolLossPolicy() error {
 		return nil
 	default:
 		return fmt.Errorf("invalid tool_loss_policy: %s", s.ToolLossPolicy)
+	}
+}
+
+// Request fields that can carry the opaque id of the requesting user, as
+// chosen by upstream_end_user_id_field.
+const (
+	UpstreamEndUserIDFieldSafetyIdentifier = "safety_identifier"
+	UpstreamEndUserIDFieldUser             = "user"
+	UpstreamEndUserIDFieldMetadataUserID   = "metadata.user_id"
+)
+
+// ValidateUpstreamEndUserIDField validates the request field that carries the
+// opaque id of the requesting user. Empty sends none.
+func (s *ChannelOtherSettings) ValidateUpstreamEndUserIDField() error {
+	if s == nil {
+		return nil
+	}
+	switch s.UpstreamEndUserIDField {
+	case "", UpstreamEndUserIDFieldSafetyIdentifier, UpstreamEndUserIDFieldUser, UpstreamEndUserIDFieldMetadataUserID:
+		return nil
+	default:
+		return fmt.Errorf("invalid upstream_end_user_id_field: %s", s.UpstreamEndUserIDField)
 	}
 }
 

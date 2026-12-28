@@ -26,6 +26,7 @@ import {
   within,
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import i18next from 'i18next'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createJSONStorage } from 'zustand/middleware'
 
@@ -661,6 +662,27 @@ describe('model cards', () => {
     expect(screen.getByRole('heading', { name: 'model-1' })).toBeVisible()
   })
 
+  it('numbers the pages in Persian digits in a Persian interface', async () => {
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: { models: [] } },
+    })
+    const models = Array.from({ length: 21 }, (_, index) =>
+      pricingModel({ id: index + 1, model_name: `model-${index + 1}` })
+    )
+    await i18next.changeLanguage('fa')
+    try {
+      render(
+        <QueryClientProvider client={queryClient}>
+          <ModelCardGrid models={models} onModelClick={vi.fn()} />
+        </QueryClientProvider>
+      )
+
+      expect(screen.getByText('Page ۱ of ۲')).toBeVisible()
+    } finally {
+      await i18next.changeLanguage('en')
+    }
+  })
+
   it('switches the card grid to three columns at the xl breakpoint instead of 2xl', () => {
     queryClient.setQueryData(['perf-metrics-summary', 24, ['example-model']], {
       success: true,
@@ -839,5 +861,191 @@ describe('model cards', () => {
     expect(spans).toHaveLength(1)
     expect(spans[0]).toHaveClass('bg-amber-500')
     vi.useRealTimers()
+  })
+})
+
+describe('model card headline price', () => {
+  // Every group is listed, so the model is enabled in a cheaper group the
+  // viewer cannot use.
+  const listedModel = (overrides: Partial<PricingModel> = {}) =>
+    pricingModel({
+      quota_type: 1,
+      model_price: 2,
+      enable_groups: ['standard', 'partner', 'internal'],
+      group_ratio: { standard: 2, partner: 3, internal: 0.5 },
+      ...overrides,
+    })
+
+  it("takes the lowest price among the viewer's own groups", () => {
+    render(
+      <ModelCard
+        model={listedModel({ own_groups: ['standard', 'partner'] })}
+        onClick={vi.fn()}
+      />
+    )
+    expect(screen.getByText('$4')).toBeVisible()
+    expect(screen.queryByText('$1')).not.toBeInTheDocument()
+  })
+
+  it('shows the price of the group filter the viewer picks', () => {
+    render(
+      <ModelCard
+        model={listedModel({ own_groups: ['standard', 'partner'] })}
+        onClick={vi.fn()}
+        selectedGroup='internal'
+      />
+    )
+    expect(screen.getByText('$1')).toBeVisible()
+  })
+
+  it('takes the lowest price of every group without own groups', () => {
+    const { rerender } = render(
+      <ModelCard model={listedModel()} onClick={vi.fn()} />
+    )
+    expect(screen.getByText('$1')).toBeVisible()
+    // A model in none of the viewer's groups keeps the same rule.
+    rerender(
+      <ModelCard
+        model={listedModel({ own_groups: ['other'] })}
+        onClick={vi.fn()}
+      />
+    )
+    expect(screen.getByText('$1')).toBeVisible()
+  })
+})
+
+describe("model card headline price from the viewer's group", () => {
+  // Per-request prices: 2 at each group's ratio.
+  const groupRatio = { default: 2, partner: 1, internal: 0.5, standard: 3 }
+
+  type ViewerRow = {
+    enable_groups: string[]
+    own_groups: string[]
+    viewer_group?: string
+    group_ratio?: Record<string, number>
+    // The group a server that sends no viewer_group heads the row with.
+    headline_group: string
+  }
+
+  // The same row as an administrator receives it, with ratios, and as a
+  // viewer below administrator receives it, with each group's prices.
+  const shapes: [string, (row: ViewerRow) => PricingModel][] = [
+    [
+      'ratios',
+      (row) =>
+        pricingModel({
+          quota_type: 1,
+          model_price: 2,
+          enable_groups: row.enable_groups,
+          own_groups: row.own_groups,
+          viewer_group: row.viewer_group,
+          group_ratio: row.group_ratio ?? groupRatio,
+        }),
+    ],
+    [
+      'group prices',
+      (row) => {
+        const ratios = row.group_ratio ?? groupRatio
+        return {
+          id: 1,
+          model_name: 'example-model',
+          quota_type: 1,
+          enable_groups: row.enable_groups,
+          own_groups: row.own_groups,
+          viewer_group: row.viewer_group,
+          headline_group: row.headline_group,
+          group_prices: Object.fromEntries(
+            row.enable_groups.map((group) => [
+              group,
+              { per_request: 2 * ratios[group as keyof typeof ratios] },
+            ])
+          ),
+        } as PricingModel
+      },
+    ],
+  ]
+
+  // A visitor may use default and partner, and a new account is in default.
+  const visitor = {
+    own_groups: ['default', 'partner'],
+    viewer_group: 'default',
+  }
+  const cases: {
+    name: string
+    row: ViewerRow
+    selectedGroup?: string
+    want: string
+  }[] = [
+    {
+      name: 'a visitor sees the price of default, not the cheaper partner',
+      row: {
+        ...visitor,
+        enable_groups: ['default', 'partner'],
+        headline_group: 'partner',
+      },
+      want: '$4',
+    },
+    {
+      name: 'a visitor sees partner for a model enabled in partner alone',
+      row: {
+        ...visitor,
+        enable_groups: ['partner'],
+        headline_group: 'partner',
+      },
+      want: '$2',
+    },
+    {
+      name: 'a signed-in user of partner sees partner, not its cheaper default',
+      row: {
+        own_groups: ['default', 'partner'],
+        viewer_group: 'partner',
+        group_ratio: { default: 0.5, partner: 1 },
+        enable_groups: ['default', 'partner'],
+        headline_group: 'default',
+      },
+      want: '$2',
+    },
+    {
+      name: "a model in neither of the viewer's groups keeps the lowest price of its groups",
+      row: {
+        ...visitor,
+        enable_groups: ['standard', 'internal'],
+        headline_group: 'internal',
+      },
+      want: '$1',
+    },
+    {
+      name: 'a group filter the viewer picks still shows that group',
+      row: {
+        ...visitor,
+        enable_groups: ['default', 'partner'],
+        headline_group: 'partner',
+      },
+      selectedGroup: 'partner',
+      want: '$2',
+    },
+    {
+      name: "without viewer_group the lowest price among the viewer's groups stays",
+      row: {
+        own_groups: ['default', 'partner'],
+        enable_groups: ['default', 'partner'],
+        headline_group: 'partner',
+      },
+      want: '$2',
+    },
+  ]
+
+  describe.each(shapes)('from %s', (_, shape) => {
+    it.each(cases)('$name', (testCase) => {
+      render(
+        <ModelCard
+          model={shape(testCase.row)}
+          onClick={vi.fn()}
+          selectedGroup={testCase.selectedGroup}
+        />
+      )
+      expect(screen.getByText(testCase.want)).toBeVisible()
+      expect(screen.getAllByText(/^\$\d/)).toHaveLength(1)
+    })
   })
 })

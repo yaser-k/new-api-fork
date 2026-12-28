@@ -495,6 +495,76 @@ func TestGeminiChatHandlerMissingUsageMetadataBuildsEstimatedBillingUsage(t *tes
 	require.True(t, common.GetContextKeyBool(c, constant.ContextKeyLocalCountTokens))
 }
 
+// TestGeminiChatAnswersLeaveOutBillingUsage relays one Gemini answer, buffered
+// and streamed, to a Chat Completions client: its usage never carries
+// billing_usage, while the usage handed to settlement keeps it.
+func TestGeminiChatAnswersLeaveOutBillingUsage(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	oldStreamingTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 300
+	t.Cleanup(func() { constant.StreamingTimeout = oldStreamingTimeout })
+
+	answer := `{"candidates":[{"content":{"role":"model","parts":[{"text":"hi"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1200,"candidatesTokenCount":300,"totalTokenCount":1500,"cachedContentTokenCount":200}}`
+
+	for _, tc := range []struct {
+		name   string
+		stream bool
+	}{{name: "buffered"}, {name: "streamed", stream: true}} {
+		stream := tc.stream
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+			info := &relaycommon.RelayInfo{
+				RelayFormat:        types.RelayFormatOpenAI,
+				IsStream:           stream,
+				ShouldIncludeUsage: true,
+				ChannelMeta:        &relaycommon.ChannelMeta{UpstreamModelName: "gemini-3-flash-preview"},
+			}
+
+			var usage *dto.Usage
+			var newAPIError *types.NewAPIError
+			if stream {
+				usage, newAPIError = GeminiChatStreamHandler(c, info, &http.Response{Body: io.NopCloser(strings.NewReader("data: " + answer + "\n\ndata: [DONE]\n"))})
+			} else {
+				usage, newAPIError = GeminiChatHandler(c, info, &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(answer))})
+			}
+			require.Nil(t, newAPIError)
+
+			usageSeen := false
+			for data := range strings.SplitSeq(recorder.Body.String(), "\n") {
+				if stream {
+					var ok bool
+					if data, ok = strings.CutPrefix(data, "data: "); !ok || data == "[DONE]" {
+						continue
+					}
+				} else if strings.TrimSpace(data) == "" {
+					continue
+				}
+				var clientAnswer struct {
+					Usage map[string]any `json:"usage"`
+				}
+				require.NoError(t, common.UnmarshalJsonStr(data, &clientAnswer), data)
+				if clientAnswer.Usage == nil {
+					continue
+				}
+				usageSeen = true
+				assert.NotContains(t, clientAnswer.Usage, "billing_usage")
+				assert.Equal(t, clientAnswer.Usage["completion_tokens"], clientAnswer.Usage["output_tokens"])
+			}
+			require.True(t, usageSeen, "the client answer must report usage")
+
+			require.NotNil(t, usage)
+			require.NotNil(t, usage.BillingUsage, "settlement keeps the upstream's own usage")
+			settled, ok := usage.BillingUsage.CanonicalUsage()
+			require.True(t, ok)
+			assert.Equal(t, 1200, settled.PromptTokens)
+			assert.Equal(t, 300, settled.CompletionTokens)
+			assert.Equal(t, 200, settled.PromptTokensDetails.CachedTokens)
+		})
+	}
+}
+
 func TestGeminiStreamHandlerPromptOnlyUsageMetadataEstimatesCompletionTokens(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
@@ -1026,6 +1096,190 @@ func TestGeminiHandlersCountGroundingQueries(t *testing.T) {
 				}
 			}
 			assert.Equal(t, tt.want, counts)
+		})
+	}
+}
+
+// Gemini can answer promptTokenCount 0 for a prompt it did count, for example one with a
+// fileData part, which the local estimate does not count; totalTokenCount still holds it.
+func TestGeminiHandlersBillPromptFromTotalWhenPromptCountMissing(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	oldStreamingTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 300
+	t.Cleanup(func() {
+		constant.StreamingTimeout = oldStreamingTimeout
+	})
+
+	request := dto.GeminiChatRequest{Contents: []dto.GeminiChatContent{{Role: "user", Parts: []dto.GeminiPart{
+		{Text: "Summarize this file."},
+		{FileData: &dto.GeminiFileData{MimeType: "application/pdf", FileUri: "gs://bucket/report.pdf"}},
+	}}}}
+	require.Empty(t, request.GetTokenCountMeta().Files, "a fileUri part is not part of the local estimate")
+
+	handlers := []struct {
+		name   string
+		stream bool
+		handle func(*gin.Context, *relaycommon.RelayInfo, *http.Response) (*dto.Usage, *types.NewAPIError)
+	}{
+		{name: "chat", handle: GeminiChatHandler},
+		{name: "chat stream", stream: true, handle: GeminiChatStreamHandler},
+		{name: "native", handle: GeminiTextGenerationHandler},
+		{name: "native stream", stream: true, handle: GeminiTextGenerationStreamHandler},
+	}
+	tests := []struct {
+		name           string
+		metadata       dto.GeminiUsageMetadata
+		estimate       int
+		wantPrompt     int
+		wantCompletion int
+	}{
+		{
+			name:           "total holds a prompt the count left out",
+			metadata:       dto.GeminiUsageMetadata{CandidatesTokenCount: 50, TotalTokenCount: 5050},
+			estimate:       8,
+			wantPrompt:     5000,
+			wantCompletion: 50,
+		},
+		{
+			name:           "estimate above the total's remainder",
+			metadata:       dto.GeminiUsageMetadata{CandidatesTokenCount: 90, ThoughtsTokenCount: 10, TotalTokenCount: 110},
+			estimate:       20,
+			wantPrompt:     20,
+			wantCompletion: 100,
+		},
+		{
+			name:           "remainder after tool-use prompt tokens",
+			metadata:       dto.GeminiUsageMetadata{ToolUsePromptTokenCount: 40, CandidatesTokenCount: 50, TotalTokenCount: 5090},
+			estimate:       8,
+			wantPrompt:     5040,
+			wantCompletion: 50,
+		},
+		{
+			name:           "reported prompt count is used as it is",
+			metadata:       dto.GeminiUsageMetadata{PromptTokenCount: 30, CandidatesTokenCount: 50, TotalTokenCount: 5050},
+			estimate:       8,
+			wantPrompt:     30,
+			wantCompletion: 50,
+		},
+		{
+			name:           "no total falls back to the estimate",
+			metadata:       dto.GeminiUsageMetadata{CandidatesTokenCount: 50},
+			estimate:       8,
+			wantPrompt:     8,
+			wantCompletion: 50,
+		},
+	}
+	for _, handler := range handlers {
+		for _, tt := range tests {
+			t.Run(handler.name+"/"+tt.name, func(t *testing.T) {
+				c, _ := gin.CreateTestContext(httptest.NewRecorder())
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+				info := &relaycommon.RelayInfo{
+					OriginModelName: "gemini-2.5-flash",
+					IsStream:        handler.stream,
+					ChannelMeta:     &relaycommon.ChannelMeta{UpstreamModelName: "gemini-2.5-flash"},
+				}
+				info.SetEstimatePromptTokens(tt.estimate)
+				frame, err := common.Marshal(dto.GeminiChatResponse{
+					Candidates: []dto.GeminiChatCandidate{{
+						Content:      dto.GeminiChatContent{Role: "model", Parts: []dto.GeminiPart{{Text: "summary"}}},
+						FinishReason: common.GetPointer("STOP"),
+					}},
+					UsageMetadata: tt.metadata,
+				})
+				require.NoError(t, err)
+				body := string(frame)
+				if handler.stream {
+					body = "data: " + body + "\ndata: [DONE]\n"
+				}
+
+				usage, apiErr := handler.handle(c, info, &http.Response{Body: io.NopCloser(strings.NewReader(body))})
+				require.Nil(t, apiErr)
+				require.NotNil(t, usage)
+				assert.Equal(t, tt.wantPrompt, usage.PromptTokens, "usage prompt tokens")
+				assert.Equal(t, tt.wantCompletion, usage.CompletionTokens, "usage completion tokens")
+				// Settlement bills from the carried upstream usage when there is one.
+				billed, ok := usage.BillingUsage.CanonicalUsage()
+				require.True(t, ok)
+				assert.Equal(t, tt.wantPrompt, billed.PromptTokens, "billed prompt tokens")
+				assert.Equal(t, tt.wantCompletion, billed.CompletionTokens, "billed completion tokens")
+			})
+		}
+	}
+}
+
+// A Gemini upstream that closes before any finishReason was cut short: the
+// client gets one error event in its own format instead of a usage chunk or a
+// synthetic message_stop, written by StreamErrorData, which ends an
+// OpenAI-format stream with [DONE] after it.
+func TestGeminiChatStreamHandlerUpstreamInterruption(t *testing.T) {
+	oldStreamingTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 300
+	t.Cleanup(func() { constant.StreamingTimeout = oldStreamingTimeout })
+
+	partial := `{"candidates":[{"content":{"role":"model","parts":[{"text":"partial answer"}]}}]}`
+	finished := `{"candidates":[{"content":{"role":"model","parts":[{"text":"partial answer"}]},"finishReason":"STOP"}]}`
+	tests := []struct {
+		name         string
+		format       types.RelayFormat
+		frame        string
+		wantContains []string
+		wantMissing  []string
+	}{
+		{
+			name:         "openai client: cut ends with one error frame, not a usage chunk",
+			format:       types.RelayFormatOpenAI,
+			frame:        partial,
+			wantContains: []string{"partial answer", `"code":"stream_interrupted"`},
+			wantMissing:  []string{`"prompt_tokens"`},
+		},
+		{
+			name:         "claude client: cut ends with an error event, not message_stop",
+			format:       types.RelayFormatClaude,
+			frame:        partial,
+			wantContains: []string{"partial answer", "event: error\n", `"type":"api_error"`},
+			wantMissing:  []string{"message_stop"},
+		},
+		{
+			name:         "openai client: finishReason without [DONE] is complete",
+			format:       types.RelayFormatOpenAI,
+			frame:        finished,
+			wantContains: []string{"partial answer", "data: [DONE]"},
+			wantMissing:  []string{"stream_interrupted"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+			info := &relaycommon.RelayInfo{
+				RelayFormat:     tt.format,
+				OriginModelName: "gemini-2.5-flash",
+				ChannelMeta:     &relaycommon.ChannelMeta{UpstreamModelName: "gemini-2.5-flash"},
+				ClaudeConvertInfo: &relaycommon.ClaudeConvertInfo{
+					LastMessagesType: relaycommon.LastMessageTypeNone,
+				},
+			}
+			resp := &http.Response{Body: io.NopCloser(strings.NewReader("data: " + tt.frame + "\n\n"))}
+
+			usage, apiErr := GeminiChatStreamHandler(c, info, resp)
+			require.Nil(t, apiErr)
+			require.NotNil(t, usage)
+			assert.Positive(t, usage.CompletionTokens)
+
+			got := recorder.Body.String()
+			for _, want := range tt.wantContains {
+				assert.Contains(t, got, want)
+			}
+			for _, missing := range tt.wantMissing {
+				assert.NotContains(t, got, missing)
+			}
+			errorFrames := strings.Count(got, "data: {\"error\"") + strings.Count(got, "data: {\"type\":\"error\"")
+			assert.LessOrEqual(t, errorFrames, 1, "one error frame, not two")
+			if strings.Contains(got, `"code":"stream_interrupted"`) {
+				assert.True(t, strings.HasSuffix(got, "\"code\":\"stream_interrupted\"}}\n\ndata: [DONE]\n\n"), "the error frame is the last before [DONE]")
+			}
 		})
 	}
 }

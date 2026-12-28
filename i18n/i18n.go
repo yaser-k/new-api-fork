@@ -20,6 +20,7 @@ const (
 	LangZhCN    = "zh-CN"
 	LangZhTW    = "zh-TW"
 	LangEn      = "en"
+	LangFa      = "fa"
 	DefaultLang = LangEn // Fallback to English if language not supported
 )
 
@@ -41,7 +42,7 @@ func Init() error {
 		bundle.RegisterUnmarshalFunc("yaml", yaml.Unmarshal)
 
 		// Load embedded translation files
-		files := []string{"locales/zh-CN.yaml", "locales/zh-TW.yaml", "locales/en.yaml"}
+		files := []string{"locales/zh-CN.yaml", "locales/zh-TW.yaml", "locales/en.yaml", "locales/fa.yaml"}
 		for _, file := range files {
 			_, err := bundle.LoadMessageFileFS(localeFS, file)
 			if err != nil {
@@ -54,6 +55,7 @@ func Init() error {
 		localizers[LangZhCN] = i18n.NewLocalizer(bundle, LangZhCN)
 		localizers[LangZhTW] = i18n.NewLocalizer(bundle, LangZhTW)
 		localizers[LangEn] = i18n.NewLocalizer(bundle, LangEn)
+		localizers[LangFa] = i18n.NewLocalizer(bundle, LangFa)
 
 		// Set the TranslateMessage function in common package
 		common.TranslateMessage = T
@@ -95,10 +97,7 @@ func T(c *gin.Context, key string, args ...map[string]any) string {
 // Translate translates a message key for the specified language. An empty
 // language means the reader stated none and gets common.DefaultLanguage.
 func Translate(lang, key string, args ...map[string]any) string {
-	if lang == "" {
-		lang = common.DefaultLanguage
-	}
-	loc := GetLocalizer(lang)
+	loc := GetLocalizer(messageLang(lang))
 
 	config := &i18n.LocalizeConfig{
 		MessageID: key,
@@ -114,6 +113,15 @@ func Translate(lang, key string, args ...map[string]any) string {
 		return key
 	}
 	return msg
+}
+
+// messageLang returns the language Translate writes a message for lang in: a
+// supported language, common.DefaultLanguage when lang is empty, else English.
+func messageLang(lang string) string {
+	if lang == "" {
+		lang = common.DefaultLanguage
+	}
+	return normalizeLang(lang)
 }
 
 // userLangLoaderFunc is a function that loads user language from database/cache
@@ -191,7 +199,8 @@ func normalizeLang(lang string) string {
 	lang = strings.ToLower(strings.ReplaceAll(strings.TrimSpace(lang), "_", "-"))
 
 	// Handle common variations. The web console saves its own codes zhCN and
-	// zhTW, and maps zh-HK, zh-MO and zh-Hant to Traditional Chinese.
+	// zhTW, and maps zh-HK, zh-MO and zh-Hant to Traditional Chinese. It saves
+	// Persian as fa; browsers send fa or a regional tag such as fa-IR.
 	switch {
 	case lang == "zhtw" || strings.HasPrefix(lang, "zh-tw") || strings.HasPrefix(lang, "zh-hk") ||
 		strings.HasPrefix(lang, "zh-mo") || strings.HasPrefix(lang, "zh-hant"):
@@ -200,14 +209,56 @@ func normalizeLang(lang string) string {
 		return LangZhCN
 	case strings.HasPrefix(lang, "en"):
 		return LangEn
+	case lang == "fa" || strings.HasPrefix(lang, "fa-"):
+		return LangFa
 	default:
 		return DefaultLang
 	}
 }
 
+// SupportedLang returns the language of SupportedLanguages that a code, such
+// as the interface language a page sends, names, normalized as StatedLang
+// normalizes it, or "" when it names none. normalizeLang reads a code it does
+// not know, such as fr, as DefaultLang; such a code names no language here.
+func SupportedLang(code string) string {
+	code = strings.TrimSpace(code)
+	if code == "" {
+		return ""
+	}
+	lang := normalizeLang(code)
+	if lang == DefaultLang && !strings.HasPrefix(strings.ToLower(code), DefaultLang) {
+		return ""
+	}
+	return lang
+}
+
+// StatePageLang takes the interface language that a request's page sends as
+// the language the request states, when the server writes that language (see
+// SupportedLang). StatedLang then returns it before the Accept-Language header,
+// and after the saved language of a signed-in reader.
+func StatePageLang(c *gin.Context, page string) {
+	if lang := SupportedLang(page); lang != "" {
+		c.Set(string(constant.ContextKeyLanguage), lang)
+	}
+}
+
+// InterfaceLanguageCode returns the web console's code for a language of
+// SupportedLanguages, as the console's language preference saves it: zhCN and
+// zhTW for Chinese, the language itself otherwise.
+func InterfaceLanguageCode(lang string) string {
+	switch lang {
+	case LangZhCN:
+		return "zhCN"
+	case LangZhTW:
+		return "zhTW"
+	default:
+		return lang
+	}
+}
+
 // SupportedLanguages returns a list of supported language codes
 func SupportedLanguages() []string {
-	return []string{LangZhCN, LangZhTW, LangEn}
+	return []string{LangZhCN, LangZhTW, LangEn, LangFa}
 }
 
 // IsSupported checks if a language code is supported
