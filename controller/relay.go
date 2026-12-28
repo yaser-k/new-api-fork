@@ -714,8 +714,10 @@ func executeTaskSubmissionWith(
 			break
 		}
 		c.Request.Body = io.NopCloser(bodyStorage)
-		failedAttemptLog.Record(c, true)
-		failedAttemptLog = nil
+		if failedAttemptLog != nil {
+			failedAttemptLog.RecordAnswer(c, true, taskErr.StatusCode, taskErrorSentence(c, taskErr))
+			failedAttemptLog = nil
+		}
 
 		stage = "submit"
 		result, taskErr = submit(c, relayInfo)
@@ -758,7 +760,9 @@ func executeTaskSubmissionWith(
 			break
 		}
 	}
-	failedAttemptLog.Record(c, false)
+	if failedAttemptLog != nil {
+		failedAttemptLog.RecordAnswer(c, false, taskErr.StatusCode, taskErrorSentence(c, taskErr))
+	}
 
 	useChannel := c.GetStringSlice("use_channel")
 	if len(useChannel) > 1 {
@@ -997,13 +1001,32 @@ func respondTaskSubmissionError(c *gin.Context, taskErr *taskdto.TaskError) {
 	respondTaskError(c, taskErr)
 }
 
-// respondTaskError 统一输出 Task 错误响应（含 429 限流提示改写）
+// taskErrorSentence is the sentence the client of a failed submission reads in
+// its answer, on the route the request came by. The user's own usage log shows
+// the same one.
+func taskErrorSentence(c *gin.Context, taskErr *taskdto.TaskError) string {
+	if public, _, pinned := middleware.PublicTaskPluginError(c, taskErr); pinned {
+		return public.Message
+	}
+	endpoint, _ := common.GetContextKeyType[pluginruntime.PinnedEndpoint](c, pluginruntime.ContextKeyPinnedEndpoint)
+	switch endpoint.Protocol {
+	case string(types.RelayFormatOpenAIResponses):
+		_, sentence := publicPluginProtocolError(taskErr, taskErr.StatusCode)
+		return sentence
+	case pluginruntime.ProtocolOpenAIImage:
+		return taskErr.Message
+	}
+	// 429 限流提示改写
+	if taskErr.StatusCode == http.StatusTooManyRequests {
+		return i18n.T(c, i18n.MsgRelayGroupUpstreamSaturated)
+	}
+	return common.PublicErrorText(taskErr.Message)
+}
+
+// respondTaskError 统一输出 Task 错误响应
 func respondTaskError(c *gin.Context, taskErr *taskdto.TaskError) {
 	public := *taskErr
-	public.Message = common.PublicErrorText(taskErr.Message)
-	if taskErr.StatusCode == http.StatusTooManyRequests {
-		public.Message = i18n.T(c, i18n.MsgRelayGroupUpstreamSaturated)
-	}
+	public.Message = taskErrorSentence(c, taskErr)
 	c.JSON(public.StatusCode, &public)
 }
 

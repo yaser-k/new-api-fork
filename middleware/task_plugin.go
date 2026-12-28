@@ -1721,16 +1721,9 @@ func RespondTaskPluginError(c *gin.Context, taskErr *dto.TaskError) bool {
 	if taskErr == nil {
 		return false
 	}
-	pinnedValue, exists := c.Get(pluginruntime.ContextKeyPinnedRoute)
-	pinned, ok := pinnedValue.(pluginruntime.PinnedRoute)
-	if !exists || !ok || pinned.Plugin == nil {
+	sanitized, pinned, ok := PublicTaskPluginError(c, taskErr)
+	if !ok {
 		return false
-	}
-	sanitized := sanitizedTaskPluginError(taskErr.StatusCode, taskErr.Message)
-	if requestplugin.Stopped(taskErr) {
-		// A request plugin's stop keeps its code and message, as on chat
-		// routes.
-		sanitized.Code, sanitized.Message, sanitized.Retryable = taskErr.Code, common.PublicErrorText(taskErr.Message), false
 	}
 	sanitized.RequestID = c.GetString(common.RequestIdKey)
 	hasRenderer, err := pinned.Plugin.Engine.HasCallablePath(c.Request.Context(), "native", "error")
@@ -1770,6 +1763,22 @@ func RespondTaskPluginError(c *gin.Context, taskErr *dto.TaskError) bool {
 	)
 	writeTaskPluginError(c, sanitized)
 	return true
+}
+
+// PublicTaskPluginError is what the client of a plugin's native route is told
+// of taskErr, and the route; ok is false on any other route.
+func PublicTaskPluginError(c *gin.Context, taskErr *dto.TaskError) (public dto.TaskPluginError, pinned pluginruntime.PinnedRoute, ok bool) {
+	pinned, _ = common.GetContextKeyType[pluginruntime.PinnedRoute](c, pluginruntime.ContextKeyPinnedRoute)
+	if pinned.Plugin == nil {
+		return public, pinned, false
+	}
+	public = sanitizedTaskPluginError(taskErr.StatusCode, taskErr.Message)
+	if requestplugin.Stopped(taskErr) {
+		// A request plugin's stop keeps its code and message, as on chat
+		// routes.
+		public.Code, public.Message, public.Retryable = taskErr.Code, common.PublicErrorText(taskErr.Message), false
+	}
+	return public, pinned, true
 }
 
 func abortTaskPluginRouteError(c *gin.Context, status int) {

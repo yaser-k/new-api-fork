@@ -578,8 +578,8 @@ func TestTaskSubmitDetachKeepsAnswersInsideTheWindow(t *testing.T) {
 
 // The client of a refused submission reads one sentence. Everything else an
 // answer decides and records is as it was: the status, the code, the retry on
-// the second channel, the text of a 429 and the administrator's log rows,
-// which hold the whole answer.
+// the second channel, the text of a 429 and the whole answer in the
+// administrator's part of the log rows.
 func TestTaskSubmitDetachAnswersARefusalWithASentence(t *testing.T) {
 	db := setupDetachDatabase(t)
 	constant.ErrorLogEnabled = true
@@ -590,7 +590,10 @@ func TestTaskSubmitDetachAnswersARefusalWithASentence(t *testing.T) {
 	logged := func(t *testing.T, gateway *detachGateway) []string {
 		t.Helper()
 		var texts []string
-		require.NoError(t, db.Model(&model.Log{}).Where("user_id = ? AND type = ?", gateway.user.Id, model.LogTypeError).Order("id").Pluck("content", &texts).Error)
+		require.NoError(t, db.Model(&model.Log{}).Where("user_id = ? AND type = ?", gateway.user.Id, model.LogTypeError).Order("id").Pluck("other", &texts).Error)
+		for i, other := range texts {
+			texts[i] = gjson.Get(other, "admin_info.reject_reason").Str
+		}
 		return texts
 	}
 	for _, tc := range []struct {

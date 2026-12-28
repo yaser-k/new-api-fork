@@ -509,9 +509,10 @@ func (a *TaskAdaptor) ParseResponse(c *gin.Context, resp *http.Response, info *r
 	acceptedStream := streaming || eventStream
 	relayed := false
 	defer func() {
-		switch {
-		case taskErr == nil:
-		case relayed:
+		if taskErr == nil {
+			return
+		}
+		if relayed {
 			// The client already holds the vendor's events, so the task
 			// completes at the reserved quota instead of failing and refunding
 			// the vendor's work.
@@ -519,9 +520,17 @@ func (a *TaskAdaptor) ParseResponse(c *gin.Context, resp *http.Response, info *r
 			a.keepReservation = true
 			submitted = &channel.TaskSubmitResponse{UpstreamTaskID: info.PublicTaskID, Immediate: &relaycommon.TaskInfo{Status: model.TaskStatusSuccess, Progress: taskcommon.ProgressComplete}}
 			taskErr = nil
-		case acceptedStream:
+			return
+		}
+		if acceptedStream {
 			taskErr.NoRetry = true
 		}
+		// The client reads one fixed sentence; the failure stays whole in Error
+		// and here.
+		logger.LogWarn(c, common.LogText("task_plugin subsystem=adaptor event=parse_submit_failed plugin=%q version=%q hook=parseSubmitResponse status=%d code=%q elapsed_ms=%d err=%q",
+			a.plugin.Meta.Key, a.plugin.Meta.Version, resp.StatusCode, taskErr.Code, time.Since(started).Milliseconds(),
+			common.LocalLogPreview(common.MaskSensitiveInfo(taskErr.Error.Error(), common.UpstreamAddresses(c)...))))
+		taskErr.Message = pluginruntime.UnreadableAnswer
 	}()
 	if !streaming && eventStream {
 		return nil, service.TaskErrorWrapperLocal(fmt.Errorf("unexpected SSE response for a JSON submission"), "plugin_submit_response_invalid", http.StatusBadGateway)
@@ -581,23 +590,9 @@ func (a *TaskAdaptor) ParseResponse(c *gin.Context, resp *http.Response, info *r
 	}
 	var invalid *pluginruntime.ResultError
 	if err != nil && !errors.As(err, &invalid) {
-		logger.LogDebug(
-			c,
-			"task_plugin subsystem=adaptor event=parse_submit_failed plugin=%q stage=parse_submit_response reason=hook_failed status=%d elapsed_ms=%d",
-			a.plugin.Meta.Key,
-			resp.StatusCode,
-			time.Since(started).Milliseconds(),
-		)
 		return nil, service.TaskErrorWrapper(err, "plugin_submit_response_failed", http.StatusBadGateway, common.UpstreamAddresses(c)...)
 	}
 	if err != nil {
-		logger.LogDebug(
-			c,
-			"task_plugin subsystem=adaptor event=parse_submit_failed plugin=%q stage=parse_submit_response reason=invalid_result status=%d elapsed_ms=%d",
-			a.plugin.Meta.Key,
-			resp.StatusCode,
-			time.Since(started).Milliseconds(),
-		)
 		return nil, service.TaskErrorWrapper(invalid.Unwrap(), "plugin_submit_response_invalid", http.StatusBadGateway, common.UpstreamAddresses(c)...)
 	}
 	// Only an immediate terminal result goes unpersisted; any other task data

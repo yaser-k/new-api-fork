@@ -73,6 +73,10 @@ const (
 // the hook itself, a result the host refuses, a timeout.
 const UnexplainedRefusal = "The request could not be prepared"
 
+// UnreadableAnswer is all a client reads when the upstream accepted its request
+// but the plugin or the host cannot read the answer.
+const UnreadableAnswer = "The answer to the request could not be read"
+
 // RefusalReason is what a client reads of err, the failure of a hook that runs
 // before the submission: the plugin's own reason, or no details. It never
 // names the plugin; the server log does.

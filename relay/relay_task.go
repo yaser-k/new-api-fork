@@ -338,7 +338,7 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	relaysModel := pinnedPlugin.Plugin != nil && pinnedPlugin.Plugin.Meta.RelaysModel(modelName)
 	if exists && !billing_setting.TaskPriceExpr(exprStr, overridden, relaysModel) {
 		err = errors.New(i18n.T(c, i18n.MsgRelayTaskPriceNotConfigured, map[string]any{"Model": modelName, "Plugin": pluginKey}))
-		return nil, service.TaskErrorWrapper(err, "model_price_error", http.StatusBadRequest, common.UpstreamAddresses(c)...)
+		return nil, missingTaskPriceError(c, modelName, err)
 	}
 	if useTiered {
 		provider, supported := adaptor.(channel.TaskUsageFactsProvider)
@@ -346,13 +346,13 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 			return nil, service.TaskErrorWrapper(fmt.Errorf("fixed pricing is not supported for task usage expressions"), "model_price_error", http.StatusBadRequest, common.UpstreamAddresses(c)...)
 		}
 		if !exists || !supported {
-			return nil, service.TaskErrorWrapper(fmt.Errorf("task model %s has no usage expression or meter", modelName), "model_price_error", http.StatusBadRequest, common.UpstreamAddresses(c)...)
+			return nil, missingTaskPriceError(c, modelName, fmt.Errorf("task model %s has no usage expression or meter for plugin %s", modelName, pluginKey))
 		}
 		sharedModel := pinnedPlugin.Generation.SharedModel(modelName) || pinnedPlugin.Generation.SharedModel(info.UpstreamModelName)
 		if sharedModel && pinnedPlugin.Plugin != nil {
 			schema, _ := pinnedPlugin.Plugin.Meta.UsageForModels(info.UpstreamModelName, modelName)
 			if !billing_setting.TaskExprCompatible(exprStr, schema) {
-				return nil, service.TaskErrorWrapper(fmt.Errorf("task model %s pricing is not configured for plugin %s", modelName, pluginKey), "model_price_error", http.StatusBadRequest, common.UpstreamAddresses(c)...)
+				return nil, missingTaskPriceError(c, modelName, fmt.Errorf("task model %s pricing is not configured for plugin %s", modelName, pluginKey))
 			}
 		}
 		var facts map[string]any
@@ -381,11 +381,15 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		info.TieredBillingSnapshot = &billingexpr.BillingSnapshot{BillingMode: billing_setting.BillingModeTieredExpr, ModelName: modelName, ExprString: exprStr, ExprHash: billingexpr.ExprHashString(exprStr), GroupRatio: groupRatioInfo.GroupRatio, EstimatedQuotaBeforeGroup: cost * common.QuotaPerUnit, EstimatedQuotaAfterGroup: quota, EstimatedTier: trace.MatchedTier, QuotaPerUnit: common.QuotaPerUnit, ExprVersion: billingexpr.ExprVersion(exprStr), TaskUsageBilling: true, UsageFacts: facts}
 	} else {
 		priceData, err = helper.ModelPriceHelperPerCall(c, info)
-		if err == nil && relaysModel && !priceData.UsePrice {
-			err = errors.New(i18n.T(c, i18n.MsgRelayTaskPriceNotConfigured, map[string]any{"Model": modelName, "Plugin": pluginKey}))
-		}
-		if err != nil {
+		var clamp *common.QuotaClamp
+		switch {
+		case errors.As(err, &clamp):
 			return nil, service.TaskErrorWrapper(err, "model_price_error", http.StatusBadRequest, common.UpstreamAddresses(c)...)
+		case err != nil:
+			return nil, missingTaskPriceError(c, modelName, fmt.Errorf("plugin %s: %w", pluginKey, err))
+		case relaysModel && !priceData.UsePrice:
+			err = errors.New(i18n.T(c, i18n.MsgRelayTaskPriceNotConfigured, map[string]any{"Model": modelName, "Plugin": pluginKey}))
+			return nil, missingTaskPriceError(c, modelName, err)
 		}
 	}
 	info.PriceData = priceData
@@ -558,6 +562,14 @@ func exchangeTaskSubmission(c *gin.Context, adaptor channel.TaskAdaptor, info *r
 		return nil, taskErr
 	}
 	return parsed, nil
+}
+
+// missingTaskPriceError refuses a submission no configured price can charge.
+// The client reads the name it asked for; err, for the logs, has the plugin.
+func missingTaskPriceError(c *gin.Context, modelName string, err error) *dto.TaskError {
+	taskErr := service.TaskErrorWrapper(err, "model_price_error", http.StatusBadRequest, common.UpstreamAddresses(c)...)
+	taskErr.Message = fmt.Sprintf("The price of model %s is not configured", modelName)
+	return taskErr
 }
 
 // taskRefusalMessage is the sentence a client reads when an upstream refuses a

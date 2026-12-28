@@ -717,7 +717,8 @@ func TestRelayTaskSubmitPricesModelsAPluginAlsoRelays(t *testing.T) {
 			if tc.taskErr != "" {
 				assert.Equal(t, "model_price_error", taskErr.Code)
 				assert.Equal(t, http.StatusBadRequest, taskErr.StatusCode)
-				assert.Contains(t, taskErr.Message, tc.taskErr)
+				assert.Equal(t, "The price of model declared-model is not configured", taskErr.Message)
+				assert.ErrorContains(t, taskErr.Error, tc.taskErr)
 				assert.Nil(t, info.TieredBillingSnapshot)
 				return
 			}
@@ -1037,7 +1038,7 @@ func TestRelayTaskSubmitAfterSendIsNotRetriedForNonIdempotentPlugins(t *testing.
 	const source = `
 export const meta = {apiVersion:1,key:"sync-submit",name:"Sync Submit",version:"1.0.0",author:{name:"Test"},models:["declared-model"],fetchMode:"per_task"DECLARATION};
 export function buildSubmitRequest(ctx) { return {url: ctx.baseUrl+"/submit", method:"POST", body:{model: ctx.model}, action:"text_to_video"}; }
-export function parseSubmitResponse(ctx, response) { if (response.body && response.body.fail) throw new Error("unreadable answer"); return {taskId: "job", immediate: {status: "SUCCESS"}}; }
+export function parseSubmitResponse(ctx, response) { if (response.body && response.body.fail) throw new Error("unreadable answer"); if (response.body && response.body.empty) return {}; return {taskId: "job", immediate: {status: "SUCCESS"}}; }
 export function buildQueryRequest(ctx) { return {url: ctx.baseUrl+"/query"}; }
 export function parseTaskResult() { return {status:"SUCCESS"}; }
 `
@@ -1048,6 +1049,7 @@ export function parseTaskResult() { return {status:"SUCCESS"}; }
 		upstream    http.HandlerFunc
 		refused     bool
 		wantCode    string
+		wantMessage string
 		wantNoRetry bool
 	}{
 		{name: "connection dropped after the request was sent", wantCode: "do_request_failed", wantNoRetry: true, upstream: func(w http.ResponseWriter, r *http.Request) {
@@ -1058,14 +1060,18 @@ export function parseTaskResult() { return {status:"SUCCESS"}; }
 			}
 		}},
 		{name: "connection refused before anything was sent", refused: true, wantCode: "do_request_failed"},
-		{name: "body cut off after the headers", wantCode: "read_response_body_failed", wantNoRetry: true, upstream: func(w http.ResponseWriter, r *http.Request) {
+		{name: "body cut off after the headers", wantCode: "read_response_body_failed", wantMessage: "The answer to the request could not be read", wantNoRetry: true, upstream: func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("Content-Length", "1000")
 			_, _ = w.Write([]byte(`{"id":`))
 		}},
-		{name: "answer the plugin cannot parse", wantCode: "plugin_submit_response_failed", wantNoRetry: true, upstream: func(w http.ResponseWriter, r *http.Request) {
+		{name: "answer the plugin cannot parse", wantCode: "plugin_submit_response_failed", wantMessage: "The answer to the request could not be read", wantNoRetry: true, upstream: func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"fail":true}`))
+		}},
+		{name: "answer the plugin finds no task in", wantCode: "plugin_submit_response_invalid", wantMessage: "The answer to the request could not be read", wantNoRetry: true, upstream: func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"empty":true}`))
 		}},
 		{name: "5xx answer", wantCode: "fail_to_fetch_task", wantNoRetry: true, upstream: func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusServiceUnavailable)
@@ -1104,6 +1110,10 @@ export function parseTaskResult() { return {status:"SUCCESS"}; }
 				require.NotNil(t, taskErr)
 				assert.Equal(t, tc.wantCode, taskErr.Code)
 				assert.Equal(t, declared && tc.wantNoRetry, taskErr.NoRetry)
+				if tc.wantMessage != "" {
+					assert.Equal(t, tc.wantMessage, taskErr.Message)
+					assert.NotEqual(t, tc.wantMessage, taskErr.Error.Error(), "the cause stays for the logs and the retry")
+				}
 			})
 		}
 	}

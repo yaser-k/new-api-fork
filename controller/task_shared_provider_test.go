@@ -21,6 +21,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
@@ -28,7 +29,9 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
+	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -772,6 +775,201 @@ func TestSharedAddedModelMovesOnFromAPluginRefusal(t *testing.T) {
 			gateway.awaitBalance(t, gateway.untouched())
 		})
 	}
+}
+
+// What a customer reads of a failed submission is one sentence: the answer's,
+// on whichever route it was sent, is also the text of the row in the own usage
+// log. The failure itself, with everything the provider and the plugin said, is
+// on that row for administrators, and still decides about the channel.
+func TestSharedAddedModelFailureReadsTheSameInTheCustomersLog(t *testing.T) {
+	db := setupSharedDatabase(t)
+	registerDetachMock(t)
+	// The log lists name the tables they read, which the shared database prefixes.
+	require.NoError(t, db.Table("channels").AutoMigrate(&model.Channel{}))
+	t.Cleanup(func() { require.NoError(t, db.Migrator().DropTable("channels")) })
+	logDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	connection, err := logDB.DB()
+	require.NoError(t, err)
+	connection.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = connection.Close() })
+	require.NoError(t, logDB.AutoMigrate(&model.Log{}))
+	model.LOG_DB = logDB
+	common.SetDatabaseTypes(common.MainDatabaseType(), common.DatabaseTypeSQLite)
+	constant.ErrorLogEnabled = true
+	const refusal, unreadable = "the prompt was refused", "The answer to the request could not be read"
+	const unpriced, noChannel = "The price of model " + detachVideoModel + " is not configured", "No available channel for model " + detachVideoModel + " under group default (retry)"
+	const marker = "internal-case-8841"
+	saturated := i18n.Translate("en", i18n.MsgRelayGroupUpstreamSaturated)
+	refused := func(status int) detachReply {
+		return detachReply{status: status, body: `{"error":{"message":"` + refusal + `","details":[{"case":"` + marker + `"}]}}`}
+	}
+	withPrices := func(options map[string]string) func(*testing.T, *sharedGateway) {
+		return func(t *testing.T, _ *sharedGateway) {
+			saved := map[string]string{}
+			require.NoError(t, config.GlobalConfig.SaveToDB(func(key, value string) error {
+				if _, changed := options[key]; changed {
+					saved[key] = value
+				}
+				return nil
+			}))
+			t.Cleanup(func() { require.NoError(t, config.GlobalConfig.LoadFromDB(saved)) })
+			require.NoError(t, config.GlobalConfig.LoadFromDB(options))
+		}
+	}
+	lastChannelGone := func(t *testing.T, gateway *sharedGateway) {
+		require.NoError(t, db.Where("channel_id = ?", gateway.cloudChannel.Id).Delete(&model.Ability{}).Error)
+		go func() {
+			select {
+			case request := <-gateway.upstream.requests:
+				assert.NoError(t, db.Where("1 = 1").Delete(&model.Ability{}).Error)
+				request.reply <- refused(http.StatusServiceUnavailable)
+			case <-gateway.upstream.stopped:
+			}
+		}()
+	}
+	for _, tc := range []struct {
+		name        string
+		sync, cloud detachReply
+		setup       func(*testing.T, *sharedGateway)
+		path, body  string
+		retries     int
+		status      int
+		code        string
+		sentence    string   // "" when the submission succeeds
+		attempts    []string // the plugin of every failed attempt; the first one is asked first
+		detail      string   // what the last one's row and the server log keep
+	}{
+		{name: "400", sync: refused(400), retries: 1, status: 400, code: "fail_to_fetch_task", sentence: refusal, attempts: []string{sharedSync}, detail: marker},
+		{name: "400", cloud: refused(400), retries: 1, status: 400, code: "fail_to_fetch_task", sentence: refusal, attempts: []string{sharedCloud}, detail: marker},
+		{name: "401", sync: refused(401), status: 401, code: "fail_to_fetch_task", sentence: refusal, attempts: []string{sharedSync}, detail: marker},
+		{name: "401", cloud: refused(401), status: 401, code: "fail_to_fetch_task", sentence: refusal, attempts: []string{sharedCloud}, detail: marker},
+		{name: "429", cloud: refused(429), status: 429, code: "fail_to_fetch_task", sentence: saturated, attempts: []string{sharedCloud}, detail: marker},
+		{name: "503", sync: refused(503), cloud: refused(503), retries: 1, status: 503, code: "fail_to_fetch_task", sentence: refusal, attempts: []string{sharedSync, sharedCloud}, detail: marker},
+		{name: "503", sync: refused(503), cloud: refused(503), retries: 1, status: 503, code: "fail_to_fetch_task", sentence: refusal, attempts: []string{sharedCloud, sharedSync}, detail: marker},
+		{name: "503, then an answer", sync: refused(503), retries: 1, status: 200, attempts: []string{sharedSync}, detail: marker},
+		{name: "503, then an answer", sync: detachVideo(sharedSeconds), cloud: refused(503), retries: 1, status: 200, attempts: []string{sharedCloud}, detail: marker},
+		{name: "503, then no channel", setup: lastChannelGone, retries: 1, status: 500, code: "get_channel_failed", sentence: noChannel, attempts: []string{sharedSync}, detail: marker},
+		{name: "a page instead of an operation", cloud: detachReply{status: 200, body: "<html>" + marker + "</html>"}, retries: 1, status: 502, code: "plugin_submit_response_failed", sentence: unreadable, attempts: []string{sharedCloud}, detail: " hook parseSubmitResponse failed: Error: missing operation name"},
+		{name: "an answer cut off", sync: detachReply{status: 200, body: `{"id":"` + marker, cut: true}, retries: 1, status: 502, code: "read_response_body_failed", sentence: unreadable, attempts: []string{sharedSync}, detail: "unexpected EOF"},
+		{name: "no price expression", setup: withPrices(map[string]string{billing_setting.PluginBillingExprOption: "{}", "billing_setting.billing_expr": "{}"}), status: 400, code: "model_price_error", sentence: unpriced, attempts: []string{sharedSync}, detail: "plugin " + sharedSync},
+		{name: "no price", setup: withPrices(map[string]string{billing_setting.PluginBillingExprOption: "{}", "billing_setting.billing_expr": "{}", "billing_setting.billing_mode": "{}"}), status: 400, code: "model_price_error", sentence: unpriced, attempts: []string{sharedCloud}, detail: "plugin " + sharedCloud},
+		{name: "through the Responses API", sync: refused(503), path: "/v1/responses", body: fmt.Sprintf(`{"model":%q,"input":"a red kite","seconds":%d}`, detachVideoModel, sharedSeconds), status: 503, code: "task_protocol_error", sentence: "Task protocol request failed", attempts: []string{sharedSync}, detail: marker},
+		{name: "on a plugin's own path", sync: refused(503), path: "/detach-mock/submit", body: `{"model":"` + detachMockModel + `"}`, status: 503, code: "server_error", sentence: "Task request failed", attempts: []string{"detach-mock"}, detail: marker},
+	} {
+		t.Run(tc.name+"/"+tc.attempts[0], func(t *testing.T) {
+			common.RetryTimes = tc.retries
+			t.Cleanup(func() { common.RetryTimes = 1 })
+			gateway := newSharedGateway(t, db, "wallet", tc.attempts[0], detachWindow)
+			if tc.setup != nil {
+				tc.setup(t, gateway)
+			}
+			if tc.sync.status != 0 {
+				gateway.upstream.answer(tc.sync)
+			}
+			if tc.cloud.status != 0 {
+				gateway.cloud.set(func(cloud *cloudStandIn) { cloud.reply = tc.cloud })
+			}
+			path, body := tc.path, tc.body
+			if path == "" {
+				path, body = "/v1/videos", fmt.Sprintf(`{"model":%q,"prompt":"a red kite","seconds":%d}`, detachVideoModel, sharedSeconds)
+			}
+			var logs bytes.Buffer
+			common.LogWriterMu.Lock()
+			previous := gin.DefaultErrorWriter
+			gin.DefaultErrorWriter = &logs
+			common.LogWriterMu.Unlock()
+			answer := awaitDetachAnswer(t, gateway.send(t.Context(), path, "application/json", []byte(body)))
+			common.LogWriterMu.Lock()
+			gin.DefaultErrorWriter = previous
+			common.LogWriterMu.Unlock()
+
+			require.Equal(t, tc.status, answer.status, answer.body)
+			failure := gjson.Parse(answer.body)
+			if envelope := failure.Get("error"); envelope.IsObject() {
+				failure = envelope
+			}
+			assert.Equal(t, tc.code, failure.Get("code").Str, answer.body)
+			sentence, _, _ := strings.Cut(failure.Get("message").Str, " (request id: ")
+			assert.Equal(t, tc.sentence, sentence)
+
+			errorRows := func(handler gin.HandlerFunc, role int) []gjson.Result {
+				recorder := httptest.NewRecorder()
+				ctx, _ := gin.CreateTestContext(recorder)
+				ctx.Request = httptest.NewRequest(http.MethodGet, "/api/log/?username="+gateway.user.Username, nil)
+				ctx.Set("id", gateway.user.Id)
+				ctx.Set("token_id", gateway.token.Id)
+				ctx.Set("role", role)
+				handler(ctx)
+				listed := gjson.Get(recorder.Body.String(), "data")
+				require.True(t, gjson.Get(recorder.Body.String(), "success").Bool(), recorder.Body.String())
+				if items := listed.Get("items"); items.Exists() {
+					listed = items
+				}
+				rows := listed.Get(fmt.Sprintf("#(type==%d)#", model.LogTypeError)).Array()
+				slices.Reverse(rows)
+				return rows
+			}
+			for route, handler := range map[string]gin.HandlerFunc{"/api/log/self": GetUserLogs, "/api/log/token": GetLogByKey} {
+				rows := errorRows(handler, common.RoleCommonUser)
+				if tc.sentence == "" {
+					assert.Empty(t, rows, route)
+					continue
+				}
+				if !assert.Len(t, rows, 1, route) {
+					continue
+				}
+				assert.Equal(t, fmt.Sprintf("status_code=%d, %s", answer.status, sentence), rows[0].Get("content").Str, route)
+				for _, private := range append([]string{marker, "hook ", "admin_info"}, sharedUpstreamNames...) {
+					assert.NotContains(t, rows[0].Raw, private, route)
+				}
+			}
+			rows := errorRows(GetAllLogs, common.RoleAdminUser)
+			require.Len(t, rows, len(tc.attempts))
+			for i, plugin := range tc.attempts {
+				admin := gjson.Get(rows[i].Get("other").Str, "admin_info")
+				last := i == len(tc.attempts)-1
+				assert.Equal(t, plugin, admin.Get("task_plugin.key").Str)
+				assert.Equal(t, !last || tc.sentence == "", admin.Get("retried").Bool())
+				if last && tc.sentence != "" {
+					assert.Equal(t, fmt.Sprintf("status_code=%d, %s", answer.status, sentence), rows[i].Get("content").Str)
+				} else {
+					assert.Equal(t, "status_code=503, "+refusal, rows[i].Get("content").Str)
+				}
+				assert.Contains(t, admin.Get("reject_reason").Str, tc.detail)
+				assert.Contains(t, logs.String(), tc.detail)
+			}
+			if tc.sentence == unreadable {
+				loaded, _ := pluginruntime.DefaultRegistry.Generation().Get(tc.attempts[0])
+				assert.Contains(t, logs.String(), fmt.Sprintf("event=parse_submit_failed plugin=%q version=%q hook=parseSubmitResponse", tc.attempts[0], loaded.Meta.Version))
+			}
+		})
+	}
+
+	t.Run("the whole failure decides about the channel", func(t *testing.T) {
+		previousKeywords := operation_setting.AutomaticDisableKeywords
+		common.AutomaticDisableChannelEnabled, operation_setting.AutomaticDisableKeywords = true, []string{marker}
+		t.Cleanup(func() {
+			common.AutomaticDisableChannelEnabled, operation_setting.AutomaticDisableKeywords = false, previousKeywords
+		})
+		for _, first := range []string{sharedSync, sharedCloud} {
+			for _, status := range []int{http.StatusUnauthorized, http.StatusBadRequest} {
+				gateway := newSharedGateway(t, db, "wallet", first, detachWindow)
+				failing := gateway.syncChannel
+				if first == sharedCloud {
+					failing = gateway.cloudChannel
+				}
+				require.NoError(t, db.Model(failing).Update("auto_ban", 1).Error)
+				gateway.upstream.answer(refused(status))
+				gateway.cloud.set(func(cloud *cloudStandIn) { cloud.reply = refused(status) })
+				require.Equal(t, status, gateway.submit(t, "").status)
+				require.Eventually(t, func() bool {
+					var channel model.Channel
+					return db.First(&channel, failing.Id).Error == nil && channel.Status == common.ChannelStatusAutoDisabled
+				}, 3*time.Second, 10*time.Millisecond, "%s after %d", first, status)
+			}
+		}
+	})
 }
 
 // On a native path two plugins share, a refusal moves on in the same way: the
