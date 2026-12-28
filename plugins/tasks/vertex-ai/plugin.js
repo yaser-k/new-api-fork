@@ -37,7 +37,7 @@ export const meta = {
     en: "Google Veo and Gemini Omni Flash video generation on Vertex AI (text-to-video and image-to-video)",
     zh: "Google Veo 与 Gemini Omni Flash 视频生成（文生视频、图生视频），Vertex AI 版本",
   },
-  version: "1.3.2",
+  version: "1.4.0",
   channelTypes: [41],
   author: { name: "QuantumNous" },
   models: [
@@ -298,6 +298,82 @@ function validImageInput(value) {
   return /^[A-Za-z0-9+/]+={0,2}$/.test(value);
 }
 
+// The top-level members POST /v1/videos takes for Veo. The official OpenAI
+// library sends prompt, model, seconds, size and input_reference.
+const VEO_MEMBERS = [
+  "model",
+  "prompt",
+  "seconds",
+  "duration",
+  "size",
+  "resolution",
+  "generate_audio",
+  "input_reference",
+  "image",
+  "images",
+  "metadata",
+];
+function isGiven(value) {
+  return value !== undefined && value !== null && value !== "";
+}
+// requireAgreement refuses a value given under several names in different
+// ways. read returns undefined for a value that is not what expected says.
+function requireAgreement(values, expected, read) {
+  let first = "";
+  let agreed;
+  for (const name of Object.keys(values)) {
+    if (!isGiven(values[name])) continue;
+    const value = read(values[name]);
+    if (value === undefined) throw new Error(name + " must be " + expected);
+    if (first && value !== agreed) throw new Error(first + " and " + name + " have different values");
+    first = first || name;
+    agreed = value;
+  }
+}
+// veoMetadata checks what a client of a shared entry asks of Veo and returns
+// its metadata with the values of the top-level members in it. imageOfInput is
+// the first image inside the input of a Responses request.
+function veoMetadata(req, imageOfInput) {
+  if (isGiven(req.metadata) && !plainObject(req.metadata)) throw new Error("metadata must be an object");
+  if (isGiven(req.images) && !Array.isArray(req.images)) throw new Error("images must be an array");
+  if ((req.images || []).length > 1) throw new Error("images must hold one image, the first frame");
+  const metadata = Object.assign({}, req.metadata);
+  requireAgreement(
+    { seconds: req.seconds, duration: req.duration, "metadata.durationSeconds": metadata.durationSeconds },
+    "one of 4, 6, or 8",
+    (value) => [4, 6, 8].find((seconds) => seconds === Number(value)),
+  );
+  requireAgreement({ resolution: req.resolution, "metadata.resolution": metadata.resolution }, "one of 720p, 1080p, or 4k", (value) =>
+    ["720p", "1080p", "4k"].find((name) => name === String(value).toLowerCase()),
+  );
+  requireAgreement({ generate_audio: req.generate_audio, "metadata.generateAudio": metadata.generateAudio }, "true or false", (value) =>
+    typeof value === "boolean" ? value : undefined,
+  );
+  const frames = { input_reference: req.input_reference, image: req.image, images: (req.images || [])[0], input: imageOfInput };
+  requireAgreement(frames, "a data URL or base64 value", (value) =>
+    typeof value === "string" && validImageInput(value) ? trimmed(value).split(",").pop() : undefined,
+  );
+  if (isGiven(req.resolution)) metadata.resolution = req.resolution;
+  if (isGiven(req.generate_audio)) metadata.generateAudio = req.generate_audio;
+  for (const name of ["durationSeconds", "resolution", "generateAudio"]) {
+    if (!isGiven(metadata[name])) delete metadata[name];
+  }
+  return metadata;
+}
+// veoParameters are the generation parameters sent to Veo. The usage facts are
+// read from them too, so that the charge is for what was asked upstream.
+function veoParameters(req) {
+  if (req.veoRefusal) throw new Error(req.veoRefusal);
+  const parameters = Object.assign({}, req.metadata);
+  const seconds = Number(req.duration) > 0 ? req.duration : parameters.durationSeconds;
+  if (Number(seconds) > 0) parameters.durationSeconds = Number(seconds);
+  if (!parameters.resolution && req.size) parameters.resolution = resolution(req.size);
+  if (!parameters.aspectRatio && req.size) parameters.aspectRatio = aspect(req.size);
+  if (parameters.resolution) parameters.resolution = String(parameters.resolution).toLowerCase();
+  parameters.sampleCount = 1;
+  return parameters;
+}
+
 function sizeParts(size) {
   const p = String(size || "")
     .toLowerCase()
@@ -436,16 +512,11 @@ export const native = {
 export function buildSubmitRequest(ctx) {
   if (ctx.authError) throw new Error(ctx.authError);
   const req = ctx.requestBody || {},
-    metadata = Object.assign({}, req.metadata || {}),
     model = ctx.upstreamModel || "veo-3.0-generate-001";
   if (omniModel(ctx)) return omniSubmitRequest(ctx, req, model);
-  if (Number(req.duration) > 0) metadata.durationSeconds = Number(req.duration);
-  if (!metadata.resolution && req.size) metadata.resolution = resolution(req.size);
-  if (!metadata.aspectRatio && req.size) metadata.aspectRatio = aspect(req.size);
-  if (metadata.resolution) metadata.resolution = String(metadata.resolution).toLowerCase();
-  metadata.sampleCount = 1;
+  const parameters = veoParameters(req);
   const instance = { prompt: req.prompt };
-  const image = (req.images || [])[0];
+  const image = (req.images || [])[0] || trimmed(req.input_reference) || trimmed(req.image);
   if (image) {
     const frame = inputImage(ctx, image);
     instance.image = { bytesBase64Encoded: frame.data, mimeType: frame.mime };
@@ -455,7 +526,7 @@ export function buildSubmitRequest(ctx) {
     url: modelURL(ctx, viaGateway(ctx) ? "-" : ctx.auth.projectId, region(ctx, ctx.model || model), model, "predictLongRunning"),
     method: "POST",
     headers: requestHeaders(ctx),
-    body: { instances: [instance], parameters: metadata },
+    body: { instances: [instance], parameters: parameters },
     action: image ? "image_to_video" : "text_to_video",
   };
 }
@@ -472,12 +543,12 @@ export function parseSubmitResponse(ctx, resp) {
 }
 export function extractUsage(ctx) {
   const req = ctx.requestBody || {};
-  const metadata = req.metadata || {};
   if (omniModel(ctx)) return omniUsageFacts(omniDuration(req), omniResolution(req));
+  const parameters = veoParameters(req);
   return {
-    seconds: duration(req),
-    resolution: String(metadata.resolution || resolution(req.size) || "720p").toLowerCase(),
-    generate_audio: metadata.generateAudio !== false,
+    seconds: duration({ duration: parameters.durationSeconds }),
+    resolution: parameters.resolution || "720p",
+    generate_audio: parameters.generateAudio !== false,
   };
 }
 // Facts Vertex does not report are omitted so the host keeps the submit estimate.
@@ -603,6 +674,14 @@ export const protocols = {
       if (Object.prototype.hasOwnProperty.call(req, "seconds")) requestBody.duration = req.seconds;
       else if (Object.prototype.hasOwnProperty.call(req, "duration")) requestBody.duration = req.duration;
       if (Object.prototype.hasOwnProperty.call(req, "size")) requestBody.size = req.size;
+      // The upstream model decides whether Veo makes the video, and an added
+      // model has none before the channel is known: buildSubmitRequest gives
+      // the refusal then.
+      try {
+        requestBody.metadata = veoMetadata(req, input.images[0]);
+      } catch (error) {
+        requestBody.veoRefusal = error.message;
+      }
       return { kind: "submit", model: model, action: images.length ? "image_to_video" : "text_to_video", requestBody: requestBody };
     },
     renderEvents: function (ctx, task, previousState) {
@@ -690,8 +769,25 @@ protocols.openai_video = {
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("metadata must be a JSON object string");
         req.metadata = parsed;
       }
+      if (req.generate_audio === "true") req.generate_audio = true;
+      else if (req.generate_audio === "false") req.generate_audio = false;
       if (req.seconds !== undefined) req.seconds = Number(req.seconds);
       else if (req.duration !== undefined) req.seconds = Number(req.duration);
+    }
+    const requestBody = Object.assign({}, req, { model: ctx.model });
+    // As on the Responses entry, buildSubmitRequest gives the refusal once
+    // the channel's upstream model is known to be Veo.
+    delete requestBody.veoRefusal;
+    try {
+      const unknown = Object.keys(req).find((name) => !VEO_MEMBERS.includes(name));
+      if (unknown !== undefined) throw new Error(unknown + " is not supported; the members are " + VEO_MEMBERS.join(", "));
+      if (hasInputReferenceFile) {
+        const other = ["input_reference", "image", "images"].find((name) => isGiven(req[name]));
+        if (other !== undefined) throw new Error("input_reference is a file, and " + other + " gives another first frame");
+      }
+      requestBody.metadata = veoMetadata(req);
+    } catch (error) {
+      requestBody.veoRefusal = error.message;
     }
     // Gemini Omni's duration and resolution are checked where the request is built.
     const omni = omniModel(ctx);
@@ -699,7 +795,7 @@ protocols.openai_video = {
     if (seconds !== undefined) {
       const n = Number(seconds);
       if (!omni && n !== 4 && n !== 6 && n !== 8) throw new Error("seconds must be one of 4, 6, or 8");
-      req.duration = n;
+      requestBody.duration = n;
     }
     const providedResolution = req.resolution !== undefined ? req.resolution : req.metadata && req.metadata.resolution;
     if (!omni && providedResolution !== undefined && providedResolution !== "") {
@@ -707,13 +803,13 @@ protocols.openai_video = {
       if (value !== "720p" && value !== "1080p" && value !== "4k") throw new Error("resolution must be one of 720p, 1080p, or 4k");
     }
     if (hasInputReferenceFile) {
-      req.images = [{ __fileRef: "request_file:input_reference", encoding: "base64", maxBytes: 20971520 }];
+      requestBody.images = [{ __fileRef: "request_file:input_reference", encoding: "base64", maxBytes: 20971520 }];
     }
     return {
       kind: "submit",
       model: ctx.model,
       action: hasInputReferenceFile || req.input_reference || req.image ? "image_to_video" : "text_to_video",
-      requestBody: Object.assign({}, req, { model: ctx.model }),
+      requestBody: requestBody,
     };
   },
   render: function (ctx, task) {
