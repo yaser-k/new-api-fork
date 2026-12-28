@@ -37,7 +37,7 @@ export const meta = {
     en: "Google Veo and Gemini Omni Flash video generation on Vertex AI (text-to-video and image-to-video)",
     zh: "Google Veo 与 Gemini Omni Flash 视频生成（文生视频、图生视频），Vertex AI 版本",
   },
-  version: "1.3.1",
+  version: "1.3.2",
   channelTypes: [41],
   author: { name: "QuantumNous" },
   models: [
@@ -52,6 +52,11 @@ export const meta = {
   fetchMode: "per_task",
   auth: { type: "oauth2_jwt" },
   upstreams: ["vendor", "new_api"],
+  // A submission starts the generation, so one that may have reached Vertex is
+  // not repeated on another channel. Vertex charges only for requests it
+  // answers with 200: 500 and 503 started nothing.
+  submitIdempotent: false,
+  submitRetryStatuses: [500, 503],
   usageSchema: {
     // Requested video duration in seconds. Allowed values: 4, 6, 8.
     seconds: {
