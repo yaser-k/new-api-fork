@@ -41,6 +41,7 @@ const (
 	phoneTrunkPrefixMessage    = "The trunk prefix must be one to three digits"
 	phoneNationalNumberMessage = "The national number pattern is not a valid regular expression"
 	phoneHintLengthMessage     = "The phone number hint must be at most 200 characters"
+	phonePlaceholderMessage    = "The phone number placeholder must be at most 50 characters"
 	phoneBusyMessage           = "The sign-up could not be completed right now. Please try again."
 )
 
@@ -51,7 +52,7 @@ var (
 	phonePlainFormat = map[string]string{"PhoneCountryCode": "47", "PhoneTrunkPrefix": "", "PhoneNationalNumberPattern": `[49]\d{7}`}
 	phoneSharedCode  = map[string]string{"PhoneCountryCode": "1", "PhoneTrunkPrefix": "1", "PhoneNationalNumberPattern": `[2-9]\d{2}[2-9]\d{6}`}
 	phoneNoFormat    = map[string]string{"PhoneCountryCode": "", "PhoneTrunkPrefix": "", "PhoneNationalNumberPattern": ""}
-	phoneDefaults    = map[string]string{"RegisterPhoneRequiredEnabled": "false", "PhoneCountryCode": "", "PhoneTrunkPrefix": "", "PhoneNationalNumberPattern": "", "RegisterPhoneHint": ""}
+	phoneDefaults    = map[string]string{"RegisterPhoneRequiredEnabled": "false", "PhoneCountryCode": "", "PhoneTrunkPrefix": "", "PhoneNationalNumberPattern": "", "RegisterPhoneHint": "", "RegisterPhonePlaceholder": ""}
 )
 
 type phoneResponse struct {
@@ -320,6 +321,29 @@ func TestPhoneNumberStatusCarriesTheRequirementAndTheHintOnly(t *testing.T) {
 	status = fixture.request(t, http.MethodGet, "/api/status", "", nil)
 	require.True(t, status.Success)
 	assert.Equal(t, "Mobile numbers only, as printed on your bill.", status.Data["register_phone_hint"])
+}
+
+func TestPhoneNumberStatusCarriesThePlaceholderOnlyWhenSet(t *testing.T) {
+	fixture := setupPhoneTest(t)
+	requirePhoneNumbers(t, phoneTrunkFormat)
+	rootToken, _ := createPhoneTestSession(t, "placeholder-root", common.RoleRootUser)
+
+	status := fixture.request(t, http.MethodGet, "/api/status", "", nil)
+	require.True(t, status.Success)
+	assert.NotContains(t, status.Data, "register_phone_placeholder")
+
+	// The administrator writes the example; the settings page saves it.
+	result := fixture.request(t, http.MethodPut, "/api/option/", rootToken, map[string]any{"key": "RegisterPhonePlaceholder", "value": "07911 123456"})
+	require.True(t, result.Success, result.Message)
+	status = fixture.request(t, http.MethodGet, "/api/status", "", nil)
+	require.True(t, status.Success)
+	assert.Equal(t, "07911 123456", status.Data["register_phone_placeholder"])
+
+	result = fixture.request(t, http.MethodPut, "/api/option/", rootToken, map[string]any{"key": "RegisterPhonePlaceholder", "value": ""})
+	require.True(t, result.Success, result.Message)
+	status = fixture.request(t, http.MethodGet, "/api/status", "", nil)
+	require.True(t, status.Success)
+	assert.NotContains(t, status.Data, "register_phone_placeholder", "an emptied placeholder leaves the answer")
 }
 
 func TestRegisterRefusesEachInvalidPhoneNumberWithItsMessage(t *testing.T) {
@@ -770,6 +794,8 @@ func TestPhoneNumberFormatOptionsAreValidated(t *testing.T) {
 		{"RegisterPhoneRequiredEnabled", "true", ""},
 		{"RegisterPhoneHint", strings.Repeat("é", 201), phoneHintLengthMessage},
 		{"RegisterPhoneHint", strings.Repeat("é", 200), ""},
+		{"RegisterPhonePlaceholder", strings.Repeat("۰", 51), phonePlaceholderMessage},
+		{"RegisterPhonePlaceholder", strings.Repeat("۰", 50), ""},
 	} {
 		result := fixture.request(t, http.MethodPut, "/api/option/", rootToken, map[string]any{"key": test.key, "value": test.value})
 		if test.message == "" {
@@ -783,6 +809,7 @@ func TestPhoneNumberFormatOptionsAreValidated(t *testing.T) {
 	defer common.OptionMapRWMutex.RUnlock()
 	assert.Equal(t, `7\d{9}`, common.OptionMap["PhoneNationalNumberPattern"])
 	assert.Equal(t, "0", common.OptionMap["PhoneTrunkPrefix"])
+	assert.Equal(t, strings.Repeat("۰", 50), common.OptionMap["RegisterPhonePlaceholder"], "the refused placeholder left the saved one")
 }
 
 type phoneTestTransport func(*http.Request) (*http.Response, error)
