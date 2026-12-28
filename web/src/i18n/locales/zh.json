@@ -5596,7 +5596,7 @@
     "Remove string prefix": "去掉字符串前缀",
     "Remove string suffix": "去掉字符串后缀",
     "Remove the target field": "删除目标字段",
-    "Remove these JSON paths, such as billing or usage.some_field, from Claude-format answers forwarded to clients as they came": "从原样转发给客户端的 Claude 格式响应中移除这些 JSON 路径，例如 billing 或 usage.some_field",
+    "Remove these JSON paths from Messages, Responses and Chat Completions answers forwarded to clients as they came. A path is relative to the body, or to each event or chunk of a stream: billing, usage.some_field, or response.billing in a Responses stream.": "从原样转发给客户端的 Messages、Responses 和 Chat Completions 格式响应中移除这些 JSON 路径。路径相对于响应体，或相对于流式响应中的每个事件或数据块：billing、usage.some_field，或 Responses 流式响应中的 response.billing。",
     "Remove this model’s custom pricing and use the built-in defaults. A model without a default may become unpriced.": "移除此模型的自定义价格并恢复内置默认值。没有默认价格的模型可能变为未定价状态。",
     "Remove tier": "移除档位",
     "Removed": "已移除",
