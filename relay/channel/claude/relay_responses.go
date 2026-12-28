@@ -30,6 +30,9 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 	hostedBridge := relayconvert.NewClaudeHostedStreamBridge()
 	var upstreamErr, writeErr *types.NewAPIError
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
+		// The cost readers see every event as the upstream wrote it.
+		info.ObserveUpstreamCost(data)
+
 		var claudeResponse dto.ClaudeResponse
 		if err := common.UnmarshalJsonStr(data, &claudeResponse); err != nil {
 			logger.LogError(c, common.LogText("failed to unmarshal Claude stream event: %s", err.Error()))
@@ -84,7 +87,7 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 		if writeErr = stream.sendResponsesResults(c, results); writeErr != nil {
 			sr.Stop(writeErr)
 		}
-	})
+	}, helper.WithUpstreamStreamFormat(relaycommon.UpstreamStreamMessages))
 	info.StreamStatus.RequireTerminal()
 	if stream.hasOutput || upstreamErr == nil && writeErr == nil {
 		completeClaudeStreamUsage(c, info, stream.ClaudeResponseInfo)
