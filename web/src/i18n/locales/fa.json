@@ -4846,7 +4846,7 @@
     "Remove string prefix": "حذف پیشوند رشته",
     "Remove string suffix": "حذف پسوند رشته",
     "Remove the target field": "حذف فیلد مقصد",
-    "Remove these JSON paths, such as billing or usage.some_field, from Claude-format answers forwarded to clients as they came": "این مسیرهای JSON (مانند billing یا ⁨usage.some_field⁩) از پاسخ‌های قالب Claude که بدون تغییر به کلاینت‌ها ارسال می‌شوند حذف می‌شوند",
+    "Remove these JSON paths from Messages, Responses and Chat Completions answers forwarded to clients as they came. A path is relative to the body, or to each event or chunk of a stream: billing, usage.some_field, or response.billing in a Responses stream.": "این مسیرهای JSON از پاسخ‌های قالب Messages، Responses و Chat Completions که بدون تغییر به کلاینت‌ها ارسال می‌شوند حذف می‌شوند. هر مسیر نسبت به بدنۀ پاسخ یا نسبت به هر رویداد یا تکۀ پاسخ جریانی است: billing، ⁨usage.some_field⁩ یا در جریان Responses ⁨response.billing⁩.",
     "Remove this model’s custom pricing and use the built-in defaults. A model without a default may become unpriced.": "قیمت سفارشی این مدل حذف می‌شود و مقادیر پیش‌فرض داخلی به کار می‌روند. مدلی که پیش‌فرض ندارد ممکن است بدون قیمت بماند.",
     "Removed": "حذف‌شده",
     "Removed {{removed}} duplicate key(s). Before: {{before}}, After: {{after}}": "{{removed}} کلید تکراری حذف شد. قبل: {{before}}، بعد: {{after}}",

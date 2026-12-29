@@ -142,6 +142,16 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	// filter changed or added frames; billing reads lastStreamData.
 	var pendingFrame string
 	tailFilter := newToolCallTailFilter(info.ChannelOtherSettings.ToolCallTextTails(info.UpstreamModelName))
+	// forward writes one frame to a client of the upstream's own format. A
+	// frame that goes out as the upstream wrote it loses the channel's
+	// response_drop_fields; one the gateway rebuilds holds only what the
+	// gateway knows. Billing has read the frame before.
+	forward := func(frame string) error {
+		if !info.ChannelSetting.ForceFormat && !info.ChannelSetting.ThinkingToContent {
+			frame = info.DropResponseFields(frame)
+		}
+		return HandleStreamFormat(c, info, frame, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent)
+	}
 
 	if info.RelayFormat == types.RelayFormatClaude {
 		// Frames are converted one behind, so every frame converted in the
@@ -199,7 +209,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 					continue
 				}
 			}
-			if err := HandleStreamFormat(c, info, frame, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
+			if err := forward(frame); err != nil {
 				common.SysLog(common.LogText("error handling stream format: %s", err.Error()))
 				sr.Error(err)
 				return
@@ -212,7 +222,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	if tailFilter != nil {
 		for _, frame := range tailFilter.Release("") {
 			if directForward {
-				if err := HandleStreamFormat(c, info, frame, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
+				if err := forward(frame); err != nil {
 					common.SysLog(common.LogText("error handling stream format: %s", err.Error()))
 				}
 				continue
@@ -517,7 +527,9 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 				return nil, types.NewError(err, types.ErrorCodeBadResponseBody)
 			}
 		} else {
-			break
+			// The upstream's body goes out as it came, without the
+			// channel's response_drop_fields.
+			responseBody = info.DropResponseFieldsFromBody(responseBody)
 		}
 	case types.RelayFormatClaude:
 		convertResult, err := service.ConvertResponse(c, info, types.RelayFormatClaude, &simpleResponse)
