@@ -315,7 +315,7 @@ export function WaffoSettingsSection({
             <Label>{t('Payment return URL')}</Label>
             <Input
               dir='ltr'
-              placeholder='https://example.com/credit'
+              placeholder='https://example.com/billing'
               value={values.WaffoReturnUrl}
               onChange={(event) =>
                 onValueChange('WaffoReturnUrl', event.target.value)
