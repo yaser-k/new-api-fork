@@ -1130,6 +1130,20 @@ func TestResponsesWSForeignFrames(t *testing.T) {
 		assert.NotContains(t, outcome.log.Other, "withheld")
 	})
 
+	t.Run("a channel that takes its cost from the table writes every frame as it came", func(t *testing.T) {
+		// 3000 in the group at a ratio of 2 is 1500 at a ratio of 1: a
+		// quarter of it at a markup of 1.2 is 450.
+		const tableShare = `{"upstream_cost_billing":{"table_share":0.25,"markup_by_group":{"basic":1.2}}}`
+		events := responsesWSFrames(usable)
+		frames := []string{upstreamCostForeignLine, events[0], `keepalive`, events[1], dearReceipt, events[2]}
+		received, outcome := relay(t, tableShare, frames...)
+		assert.Equal(t, frames, received)
+		assert.Equal(t, 450, outcome.log.Quota)
+		assert.Equal(t, 450, outcome.spent)
+		assert.Equal(t, map[string]any{"cost_usd": "0.00075", "markup": 1.2, "capped": false, "cost_from": "table", "table_share": 0.25}, outcome.record)
+		assert.Nil(t, outcome.withheld)
+	})
+
 	t.Run("the events of the request's own stream are written, and no other frame of it", func(t *testing.T) {
 		events := responsesWSFrames(usable)
 		// The cost is read from the last event alone.
