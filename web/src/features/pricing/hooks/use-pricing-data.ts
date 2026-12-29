@@ -66,6 +66,7 @@ export function usePricingData(enabled = true) {
         vendor_description: vendor?.description,
         group_ratio: data.group_ratio,
         own_groups: data.own_groups,
+        group_labels: data.group_labels,
       }
     })
   }, [data])
@@ -74,6 +75,7 @@ export function usePricingData(enabled = true) {
     models,
     vendors: data?.vendors ?? [],
     groupRatio: data?.group_ratio ?? {},
+    groupLabels: data?.group_labels,
     usableGroup: data?.usable_group ?? {},
     endpointMap: data?.supported_endpoint ?? {},
     autoGroups: data?.auto_groups ?? [],
