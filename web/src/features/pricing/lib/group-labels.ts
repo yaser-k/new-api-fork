@@ -30,3 +30,16 @@ export function pricingGroupLabel(
   const groupLabels = labels?.[group]
   return groupLabels?.[language] || groupLabels?.en || undefined
 }
+
+/**
+ * What the operator says about a group's prices, in the interface language,
+ * else in English; undefined when it has neither.
+ */
+export function pricingGroupNote(
+  group: string | undefined,
+  notes: GroupLabels | undefined,
+  language: string
+): string | undefined {
+  const groupNotes = group ? notes?.[group] : undefined
+  return groupNotes?.[language]?.trim() || groupNotes?.en?.trim() || undefined
+}

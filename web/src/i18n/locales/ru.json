@@ -5242,6 +5242,7 @@
     "Price estimation": "Оценка стоимости",
     "Price estimation description": "После настройки типа оборудования, места размещения, количества реплик и т.д. стоимость будет рассчитана автоматически.",
     "Price examples": "Примеры цен",
+    "Price for {{group}}": "Цена для {{group}}",
     "Price ID": "ID цены",
     "Price mode (USD per 1M tokens)": "Режим ценообразования (USD за 1 млн токенов)",
     "Price needs attention": "Цена требует внимания",

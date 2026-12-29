@@ -5242,6 +5242,7 @@
     "Price estimation": "价格预估",
     "Price estimation description": "完成硬件类型、部署位置、副本数量等设置后，价格将自动计算。",
     "Price examples": "价格示例",
+    "Price for {{group}}": "{{group}} 的价格",
     "Price ID": "价格 ID",
     "Price mode (USD per 1M tokens)": "价格模式（每 100 万个 token 的美元价格）",
     "Price needs attention": "价格待处理",

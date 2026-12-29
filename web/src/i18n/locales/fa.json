@@ -4539,6 +4539,7 @@
     "Price estimation": "برآورد قیمت",
     "Price estimation description": "پس از تعیین نوع سخت‌افزار، مکان استقرار، تعداد رپلیکا و موارد دیگر، قیمت به‌صورت خودکار محاسبه می‌شود.",
     "Price examples": "نمونۀ قیمت‌ها",
+    "Price for {{group}}": "قیمت گروه ⁨{{group}}⁩",
     "Price ID": "شناسۀ قیمت",
     "Price per image": "قیمت هر تصویر",
     "Image option": "گزینۀ تصویر",

@@ -19,7 +19,12 @@ For commercial licensing, please contact support@quantumnous.com
 import { Info } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
+import { Badge } from '@/components/ui/badge'
+
 import type { CurrencyView } from '../hooks/use-currency-view'
+import { pricingGroupLabel } from '../lib/group-labels'
+import { getDisplayGroup } from '../lib/model-helpers'
+import type { PricingModel } from '../types'
 
 /** A quiet line that says what the prices under it are. */
 export function PricingNote(props: { text: string }) {
@@ -44,4 +49,28 @@ export function CustomCurrencyNote(props: { view?: CurrencyView | null }) {
   if (props.view?.value !== 'CUSTOM') return null
   const text = t('Pricing_currency_note', { defaultValue: '' }).trim()
   return text ? <PricingNote text={text} /> : null
+}
+
+/**
+ * Names the group whose prices head a model, where that is not the group the
+ * note above the list speaks of. Nothing without such a note.
+ */
+export function PriceGroupTag(props: {
+  model: PricingModel
+  notedGroup?: string
+  selectedGroup?: string
+}) {
+  const { t, i18n } = useTranslation()
+  const group = getDisplayGroup(props.model, props.selectedGroup)
+  if (!props.notedGroup || !group || group === props.notedGroup) return null
+  const text = t('Price for {{group}}', {
+    group:
+      pricingGroupLabel(group, props.model.group_labels, i18n.language) ??
+      group,
+  })
+  return (
+    <Badge variant='outline' className='max-w-full min-w-0 shrink' title={text}>
+      <span className='truncate'>{text}</span>
+    </Badge>
+  )
 }

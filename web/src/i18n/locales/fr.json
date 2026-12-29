@@ -5242,6 +5242,7 @@
     "Price estimation": "Estimation du prix",
     "Price estimation description": "Après avoir configuré le type de matériel, l'emplacement de déploiement, le nombre de réplicas, etc., le prix sera calculé automatiquement.",
     "Price examples": "Exemples de prix",
+    "Price for {{group}}": "Prix pour {{group}}",
     "Price ID": "ID du prix",
     "Price mode (USD per 1M tokens)": "Mode de tarification (USD par 1M de jetons)",
     "Price needs attention": "Prix à vérifier",

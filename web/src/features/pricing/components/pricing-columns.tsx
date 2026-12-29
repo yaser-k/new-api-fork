@@ -35,13 +35,17 @@ import type { PricingModel } from '../types'
 import { CachedPriceCell } from './cached-price-cell'
 import { ModelBillingModeBadge } from './model-billing-mode-badge'
 import { ModelPriceCell, type ModelPriceCellOptions } from './model-price-cell'
+import { PriceGroupTag } from './pricing-note'
 import { RetiredModelBadge, RetiredModelSuccessor } from './retired-models'
 
 // ----------------------------------------------------------------------------
 // Pricing Table Columns
 // ----------------------------------------------------------------------------
 
-export type PricingColumnsOptions = ModelPriceCellOptions
+export type PricingColumnsOptions = ModelPriceCellOptions & {
+  /** The group the note above the list speaks of, when there is a note. */
+  notedGroup?: string
+}
 
 export function usePricingColumns(
   options: PricingColumnsOptions = {}
@@ -114,7 +118,14 @@ export function usePricingColumns(
             className='text-muted-foreground text-xs'
           />
         ) : (
-          <ModelPriceCell model={row.original} options={options} />
+          <>
+            <ModelPriceCell model={row.original} options={options} />
+            <PriceGroupTag
+              model={row.original}
+              selectedGroup={options.selectedGroup}
+              notedGroup={options.notedGroup}
+            />
+          </>
         ),
       size: 180,
       enableSorting: false,

@@ -27,6 +27,7 @@ import {
 } from '@tanstack/react-router'
 import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import i18next from 'i18next'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
@@ -1012,4 +1013,175 @@ test("on a site of a currency of its own the operator's views take the place of 
   expect(await screen.findByText('L 500')).toBeVisible()
   expect(pressedView()).toBe('L')
   expect(useDisplayCurrencyStore.getState().displayCurrency).toBe('USD')
+})
+
+// standard may use the first model only; the second is in partner alone.
+const notedData: PricingData = {
+  ...pricingData,
+  group_ratio: undefined,
+  usable_group: {
+    standard: { desc: '', ratio: 1 },
+    partner: { desc: '', ratio: 1 },
+    basic: { desc: '', ratio: 1 },
+  },
+  own_groups: ['standard'],
+  viewer_group: 'standard',
+  group_labels: { partner: { en: 'Partner plan', fr: 'Forfait partenaire' } },
+  group_notes: {
+    standard: { en: 'These are base prices.', fr: 'Prix de base.' },
+    partner: { en: 'These are partner prices.' },
+  },
+  data: [
+    pricedByGroup(
+      { input: 2, output: 8 },
+      {
+        model_name: 'shared-model',
+        enable_groups: ['standard', 'partner', 'basic'],
+        headline_group: 'standard',
+        group_prices: {
+          standard: { input: 2, output: 8 },
+          partner: { input: 1, output: 4 },
+          basic: { input: 3, output: 12 },
+        },
+      }
+    ),
+    pricedByGroup(
+      {},
+      {
+        id: 2,
+        model_name: 'partner-model',
+        enable_groups: ['partner'],
+        headline_group: 'partner',
+        group_prices: { partner: { input: 1, output: 4 } },
+      }
+    ),
+  ],
+}
+
+// The same models as an administrator receives them, priced by ratio.
+const notedDataByRatio: PricingData = {
+  ...notedData,
+  group_ratio: { standard: 1, partner: 0.5, basic: 1.5 },
+  data: [
+    {
+      ...model,
+      model_name: 'shared-model',
+      enable_groups: ['standard', 'partner', 'basic'],
+    },
+    {
+      ...model,
+      id: 2,
+      model_name: 'partner-model',
+      enable_groups: ['partner'],
+    },
+  ],
+}
+
+describe('the note about whose prices the list shows', () => {
+  beforeEach(() => showSite('USD'))
+
+  function pricedForPartner(): HTMLElement[] {
+    return screen.queryAllByText('Price for Partner plan')
+  }
+
+  test.each([
+    { by: 'group prices', view: 'card', data: notedData },
+    { by: 'group prices', view: 'table', data: notedData },
+    { by: 'ratio', view: 'card', data: notedDataByRatio },
+    { by: 'ratio', view: 'table', data: notedDataByRatio },
+  ])(
+    "in the $view view, priced by $by, a visitor reads the note of the group of new accounts and a tag on the other group's model",
+    async ({ view, data }) => {
+      await renderAt(`/pricing?view=${view}`, data)
+
+      expect(await screen.findByRole('note')).toHaveTextContent(
+        /^These are base prices\.$/
+      )
+      const [tag, ...others] = pricedForPartner()
+      expect(tag).toBeVisible()
+      expect(others).toHaveLength(0)
+      const model = screen.getByText('partner-model')
+      expect(
+        model.closest(view === 'table' ? 'tr' : '[data-slot="card"]')
+      ).toContainElement(tag)
+    }
+  )
+
+  test("a member of another group reads that group's note, and no tag on its models", async () => {
+    await renderAt('/pricing', {
+      ...notedData,
+      own_groups: ['partner', 'standard'],
+      viewer_group: 'partner',
+    })
+
+    expect(await screen.findByRole('note')).toHaveTextContent(
+      'These are partner prices.'
+    )
+    expect(pricedForPartner()).toHaveLength(0)
+  })
+
+  test('the group filter decides it, from the link and by a click', async () => {
+    await renderAt('/pricing?group=partner', notedData)
+    expect(await screen.findByRole('note')).toHaveTextContent(
+      'These are partner prices.'
+    )
+    expect(pricedForPartner()).toHaveLength(0)
+
+    await userEvent.click(screen.getByRole('button', { name: /^standard/ }))
+
+    expect(screen.getByRole('note')).toHaveTextContent('These are base prices.')
+  })
+
+  test.each([
+    { name: 'without a note', data: { ...notedData, viewer_group: 'basic' } },
+    {
+      name: 'with a blank note',
+      data: { ...notedData, group_notes: { standard: { en: '  ' } } },
+    },
+    {
+      name: 'of a server that sends no notes',
+      data: { ...notedData, group_notes: undefined },
+    },
+    { name: 'that is not listed', data: { ...notedData, viewer_group: '' } },
+  ])('a group $name shows no line and no tag', async ({ data }) => {
+    await renderAt('/pricing', data)
+
+    expect(await screen.findByText('partner-model')).toBeVisible()
+    expect(screen.queryByRole('note')).not.toBeInTheDocument()
+    expect(pricedForPartner()).toHaveLength(0)
+  })
+
+  test.each([
+    { viewer: 'standard', text: 'Prix de base.' },
+    { viewer: 'partner', text: 'These are partner prices.' },
+  ])(
+    'in French the note of $viewer reads "$text", in English where it has no French text',
+    async ({ viewer, text }) => {
+      await act(() => i18next.changeLanguage('fr'))
+      try {
+        await renderAt('/pricing', { ...notedData, viewer_group: viewer })
+
+        expect(await screen.findByRole('note')).toHaveTextContent(text)
+      } finally {
+        await act(() => i18next.changeLanguage('en'))
+      }
+    }
+  )
+
+  test('stands above the line about the custom currency', async () => {
+    applyTextOverrides({
+      interface_text_overrides: {
+        en: { Pricing_currency_note: 'At the rate of this moment' },
+      },
+    })
+    offerViews(['CUSTOM', 'USD'])
+
+    await renderAt('/pricing', notedData)
+
+    await screen.findByText('At the rate of this moment')
+    expect(screen.getAllByRole('note').map((note) => note.textContent)).toEqual(
+      ['These are base prices.', 'At the rate of this moment']
+    )
+    applyTextOverrides({ interface_text_overrides: {} })
+  })
 })
