@@ -37,6 +37,9 @@ func SubscriptionRequestStripePay(c *gin.Context) {
 		common.ApiErrorT(c, "Subscription plan is not enabled")
 		return
 	}
+	if refusePlanBelowUserGroup(c, plan) {
+		return
+	}
 	if plan.StripePriceId == "" {
 		common.ApiErrorT(c, "StripePriceId is not configured for this plan")
 		return
@@ -74,8 +77,8 @@ func SubscriptionRequestStripePay(c *gin.Context) {
 	}
 
 	params := &stripe.CheckoutSessionParams{
-		SuccessURL: stripe.String(paymentReturnPath("/credit")),
-		CancelURL:  stripe.String(paymentReturnPath("/credit")),
+		SuccessURL: stripe.String(paymentReturnPath("/billing")),
+		CancelURL:  stripe.String(paymentReturnPath("/billing")),
 		LineItems: []*stripe.CheckoutSessionLineItemParams{
 			{
 				Price:    stripe.String(plan.StripePriceId),

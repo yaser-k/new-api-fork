@@ -117,3 +117,11 @@ describe('subscription purchase dialog with a payment tax', () => {
     expect(screen.queryByText('Total with tax')).not.toBeInTheDocument()
   })
 })
+
+describe('subscription purchase dialog plan name', () => {
+  it('isolates the plan title, so a title in another script keeps its own order', () => {
+    renderDialog({})
+
+    expect(screen.getByText('Pro').tagName).toBe('BDI')
+  })
+})

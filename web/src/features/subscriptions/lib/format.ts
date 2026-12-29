@@ -22,7 +22,7 @@ import { withPaymentCurrencyName } from '@/lib/currency'
 import { formatDisplayDate, formatFixed, formatNumber } from '@/lib/format'
 import type { PaymentDisplayConfig } from '@/stores/system-config-store'
 
-import type { SubscriptionPlan } from '../types'
+import type { PlanRecord, SubscriptionPlan } from '../types'
 
 /** A plan's price as a buyer reads it. */
 export interface PlanPrice {
@@ -60,6 +60,19 @@ export function getPlanPrice(
   }
 }
 
+/**
+ * The name of the group a plan moves its buyer to: the display name the
+ * operator gave the group, in the interface language, else in English, else
+ * the group's key.
+ */
+export function getUpgradeGroupName(
+  record: PlanRecord,
+  language: string
+): string {
+  const labels = record.upgrade_group_labels
+  return labels?.[language] || labels?.en || record.plan.upgrade_group || ''
+}
+
 /** Pass the interface locale (toIntlLocale) so the number uses its digits. */
 export function formatDuration(
   plan: Partial<SubscriptionPlan>,
@@ -68,6 +81,7 @@ export function formatDuration(
 ): string {
   const count = (value: number) => formatFixed(value, 0, locale)
   const unit = plan?.duration_unit || 'month'
+  if (unit === 'none') return t('No time limit')
   const value = plan?.duration_value || 1
   const unitLabels: Record<string, string> = {
     year: t('years'),
@@ -114,6 +128,14 @@ export function formatResetPeriod(
     return `${count(seconds)} ${t('seconds')}`
   }
   return t('No Reset')
+}
+
+/**
+ * True for a subscription with no end date: it has no end time while it is
+ * active, and ends when its quota is used up.
+ */
+export function hasNoEndDate(subscription?: { end_time?: number }): boolean {
+  return !subscription?.end_time
 }
 
 /** Solar Hijri for a Persian locale from `toIntlLocale`, see `formatDisplayDate` */

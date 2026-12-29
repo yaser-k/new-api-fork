@@ -32,6 +32,9 @@ describe('payment display settings from /api/status', () => {
       planPriceByTopupPrice: false,
       topupPrice: 1,
       taxPercent: 0,
+      helpLink: '',
+      noticeLink: '',
+      planTabs: [],
     })
   })
 
@@ -54,6 +57,9 @@ describe('payment display settings from /api/status', () => {
       planPriceByTopupPrice: true,
       topupPrice: 1250,
       taxPercent: 10,
+      helpLink: '',
+      noticeLink: '',
+      planTabs: [],
     })
   })
 
@@ -70,8 +76,80 @@ describe('payment display settings from /api/status', () => {
       planPriceByTopupPrice: false,
       topupPrice: 1,
       taxPercent: 0,
+      helpLink: '',
+      noticeLink: '',
+      planTabs: [],
     })
   })
+  test.each([
+    'https://docs.example.com/buying',
+    'http://docs.example.com/buying?lang=xx#units',
+    '/docs/buying',
+  ])('keeps the purchase help link %s', (link) => {
+    const config = mapStatusDataToConfig({ purchase_help_link: ` ${link} ` })
+
+    expect(config.payment?.helpLink).toBe(link)
+  })
+
+  test.each([
+    'javascript:alert(1)',
+    '//other.example.com/buying',
+    '/\\\\other.example.com',
+    'docs/buying',
+    'ftp://docs.example.com/buying',
+    7,
+    null,
+  ])('a purchase help link of %s is no link', (link) => {
+    const config = mapStatusDataToConfig({ purchase_help_link: link })
+
+    expect(config.payment?.helpLink).toBe('')
+  })
+
+  test('keeps the notice link of the purchase page', () => {
+    const config = mapStatusDataToConfig({
+      purchase_notice_link: ' /user-agreement ',
+    })
+
+    expect(config.payment?.noticeLink).toBe('/user-agreement')
+  })
+
+  test('a notice link that is not a web address is none', () => {
+    const config = mapStatusDataToConfig({
+      purchase_notice_link: 'javascript:alert(1)',
+    })
+
+    expect(config.payment?.noticeLink).toBe('')
+  })
+
+  test('keeps the plan tabs in their order, with their texts', () => {
+    const config = mapStatusDataToConfig({
+      subscription_plan_tabs: [
+        { group: ' pro ', label: { en: 'Pro' }, tagline: { en: 'Heavy use' } },
+        { group: '' },
+      ],
+    })
+
+    expect(config.payment?.planTabs).toEqual([
+      { group: 'pro', label: { en: 'Pro' }, tagline: { en: 'Heavy use' } },
+      { group: '' },
+    ])
+  })
+
+  test.each([
+    ['is not a list', { group: 'pro' }],
+    ['holds a tab without a group', [{ label: { en: 'Pro' } }]],
+    ['names a group twice', [{ group: 'pro' }, { group: 'pro ' }]],
+    ['has a label that is one text', [{ group: 'pro', label: 'Pro' }]],
+    [
+      'has a tagline text that is no text',
+      [{ group: 'pro', tagline: { en: 7 } }],
+    ],
+  ])('a plan tabs value that %s is no tabs', (_name, tabs) => {
+    const config = mapStatusDataToConfig({ subscription_plan_tabs: tabs })
+
+    expect(config.payment?.planTabs).toEqual([])
+  })
+
   test.each([-5, Number.POSITIVE_INFINITY])(
     'a tax percent of %s is no tax',
     (percent) => {

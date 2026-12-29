@@ -36,6 +36,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 import { usePaymentCurrencyName } from '@/hooks/use-payment-currency-name'
+import { usePurchaseHelpLink } from '@/hooks/use-purchase-help-link'
 import { toIntlLocale } from '@/i18n/languages'
 import { withPaymentCurrencyName } from '@/lib/currency'
 import { formatFixed, formatNumber } from '@/lib/format'
@@ -60,6 +61,7 @@ import type {
 } from '../types'
 import { CreemProductsSection } from './creem-products-section'
 import { PaymentUsdFigure } from './payment-usd-figure'
+import { PurchaseHelpLink } from './purchase-help-link'
 
 interface RechargeFormCardProps {
   topupInfo: TopupInfo | null
@@ -124,6 +126,7 @@ export function RechargeFormCard({
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const [localAmount, setLocalAmount] = useState(topupAmount.toString())
   const paymentCurrencyName = usePaymentCurrencyName()
+  const helpLink = usePurchaseHelpLink()
   const payable = (amount: number) =>
     withPaymentCurrencyName(formatCurrency(amount, locale), paymentCurrencyName)
   // A site that counts balance in quota tops up quota, in whole US dollars of
@@ -229,16 +232,21 @@ export function RechargeFormCard({
       iconTone='success'
       disableHoverEffect
       action={
-        onOpenBilling ? (
-          <Button
-            variant='outline'
-            size='sm'
-            onClick={onOpenBilling}
-            className='w-full gap-2 sm:w-auto'
-          >
-            <Receipt className='h-4 w-4' />
-            {t('Order History')}
-          </Button>
+        onOpenBilling || helpLink ? (
+          <div className='flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-4'>
+            <PurchaseHelpLink />
+            {onOpenBilling ? (
+              <Button
+                variant='outline'
+                size='sm'
+                onClick={onOpenBilling}
+                className='w-full gap-2 sm:w-auto'
+              >
+                <Receipt className='h-4 w-4' />
+                {t('Order History')}
+              </Button>
+            ) : null}
+          </div>
         ) : null
       }
       contentClassName='space-y-4 sm:space-y-6'
@@ -319,14 +327,16 @@ export function RechargeFormCard({
                 </div>
               )}
 
-              <div className='space-y-2.5 sm:space-y-3'>
+              <div className='@container space-y-2.5 sm:space-y-3'>
                 <Label
                   htmlFor='topup-amount'
                   className='text-muted-foreground text-xs font-medium tracking-wider uppercase'
                 >
                   {t('Custom Amount')}
                 </Label>
-                <div className='grid grid-cols-[minmax(0,1fr)_minmax(110px,0.55fr)] gap-2 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-center'>
+                {/* By the card's width: the amount to pay sits under the field
+                    until there is room for it beside the field. */}
+                <div className='grid grid-cols-1 gap-2 @lg:grid-cols-[minmax(0,1fr)_auto] @lg:items-center'>
                   <Input
                     id='topup-amount'
                     type='number'
@@ -343,14 +353,14 @@ export function RechargeFormCard({
                     })}
                     className='h-9 text-base sm:h-10 sm:text-lg'
                   />
-                  <div className='bg-muted/30 flex min-h-9 items-center justify-between gap-2 rounded-md border px-3 lg:min-w-52'>
-                    <span className='text-muted-foreground truncate text-xs'>
+                  <div className='bg-muted/30 flex min-h-9 flex-wrap items-center justify-between gap-x-2 gap-y-0.5 rounded-md border px-3 py-1 @lg:min-w-52'>
+                    <span className='text-muted-foreground text-xs whitespace-nowrap'>
                       {t('Amount to pay:')}
                     </span>
                     {calculating ? (
                       <Skeleton className='h-5 w-16' />
                     ) : (
-                      <span className='text-sm font-semibold'>
+                      <span className='text-sm font-semibold whitespace-nowrap'>
                         {payable(paymentAmount)}
                         <PaymentUsdFigure
                           amount={paymentAmount}

@@ -28,7 +28,8 @@ export const subscriptionPlanSchema = z.object({
   subtitle: z.string().optional(),
   price_amount: z.number(),
   currency: z.string().default('USD'),
-  duration_unit: z.enum(['year', 'month', 'day', 'hour', 'custom']),
+  // 'none': no end date, the subscription ends when its quota is used up
+  duration_unit: z.enum(['year', 'month', 'day', 'hour', 'custom', 'none']),
   duration_value: z.number(),
   custom_seconds: z.number().optional(),
   quota_reset_period: z.enum(['never', 'daily', 'weekly', 'monthly', 'custom']),
@@ -50,6 +51,17 @@ export type SubscriptionPlan = z.infer<typeof subscriptionPlanSchema>
 
 export interface PlanRecord {
   plan: SubscriptionPlan
+  /**
+   * Display names of the plan's upgrade group by interface language code;
+   * absent when the group has none or the server is older.
+   */
+  upgrade_group_labels?: Record<string, string>
+  /**
+   * True when the server does not sell the plan to the user who reads the
+   * list, because the group the user is in already includes the plan's
+   * upgrade group.
+   */
+  included_in_user_group?: boolean
 }
 
 // ============================================================================
@@ -63,6 +75,7 @@ export const userSubscriptionSchema = z.object({
   status: z.string(),
   source: z.string().optional(),
   start_time: z.number(),
+  // 0 while a subscription with no end date is active
   end_time: z.number(),
   amount_total: z.number(),
   amount_used: z.number(),

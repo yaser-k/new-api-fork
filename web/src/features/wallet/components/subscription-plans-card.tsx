@@ -55,13 +55,16 @@ import { SubscriptionPurchaseDialog } from '@/features/subscriptions/components/
 import {
   formatDuration,
   getPlanPrice,
+  getUpgradeGroupName,
   formatResetPeriod,
+  hasNoEndDate,
 } from '@/features/subscriptions/lib'
 import type {
   PlanRecord,
   UserSubscriptionRecord,
 } from '@/features/subscriptions/types'
 import { usePaymentCurrencyName } from '@/hooks/use-payment-currency-name'
+import { usePurchaseHelpLink } from '@/hooks/use-purchase-help-link'
 import { toIntlLocale } from '@/i18n/languages'
 import {
   appendPercentSign,
@@ -75,12 +78,35 @@ import { cn } from '@/lib/utils'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import type { PaymentMethod, TopupInfo } from '../types'
+import { PurchaseHelpLink } from './purchase-help-link'
+import { SubscriptionPlanLayout } from './subscription-plan-layout'
 
 interface SubscriptionPlansCardProps {
   topupInfo: TopupInfo | null
   onAvailabilityChange?: (available: boolean) => void
   userQuota?: number
   onPurchaseSuccess?: () => void | Promise<void>
+}
+
+// Remembers, in this browser, that the last visit found neither a plan to buy
+// nor a subscription of the user's.
+const NO_PLANS_SEEN_KEY = 'wallet:no-plans-seen'
+
+function readNoPlansSeen(): boolean {
+  try {
+    return window.localStorage.getItem(NO_PLANS_SEEN_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+function rememberNoPlansSeen(none: boolean): void {
+  try {
+    if (none) window.localStorage.setItem(NO_PLANS_SEEN_KEY, '1')
+    else window.localStorage.removeItem(NO_PLANS_SEEN_KEY)
+  } catch {
+    // Without storage the card holds its place on every visit, as before.
+  }
 }
 
 function getEpayMethods(payMethods: PaymentMethod[] = []): PaymentMethod[] {
@@ -114,6 +140,7 @@ export function SubscriptionPlansCard({
   onPurchaseSuccess,
 }: SubscriptionPlansCardProps) {
   const { t, i18n } = useTranslation()
+  const helpLink = usePurchaseHelpLink()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const payment = useSystemConfigStore((state) => state.config.payment)
   const paymentCurrencyName = usePaymentCurrencyName()
@@ -128,6 +155,7 @@ export function SubscriptionPlansCard({
   const [billingPreference, setBillingPreference] =
     useState('subscription_first')
   const [loading, setLoading] = useState(true)
+  const [hadNoPlans] = useState(readNoPlansSeen)
   const [refreshing, setRefreshing] = useState(false)
 
   const [purchaseOpen, setPurchaseOpen] = useState(false)
@@ -228,6 +256,11 @@ export function SubscriptionPlansCard({
     onAvailabilityChange?.(isAvailable)
   }, [isAvailable, onAvailabilityChange])
 
+  const nothingToShow = plans.length === 0 && !hasAny
+  useEffect(() => {
+    if (!loading) rememberNoPlansSeen(nothingToShow)
+  }, [loading, nothingToShow])
+
   const planTitleMap = useMemo(() => {
     const map = new Map<number, string>()
     for (const p of plans) {
@@ -253,8 +286,15 @@ export function SubscriptionPlansCard({
   }
 
   if (loading) {
+    // The card sits above the top-up form. Where the last visit found nothing
+    // to show, holding its place would make the form jump once that is known.
+    if (hadNoPlans) return null
     return (
-      <Card data-card-hover='false' className='gap-0 overflow-hidden py-0'>
+      <Card
+        data-card-hover='false'
+        data-plans-loading='true'
+        className='gap-0 overflow-hidden py-0'
+      >
         <CardHeader className='border-b p-3 !pb-3 sm:p-5 sm:!pb-5'>
           <Skeleton className='h-6 w-32' />
         </CardHeader>
@@ -270,7 +310,7 @@ export function SubscriptionPlansCard({
     )
   }
 
-  if (plans.length === 0 && !hasAny) {
+  if (nothingToShow) {
     return null
   }
 
@@ -282,7 +322,8 @@ export function SubscriptionPlansCard({
         icon={<Crown className='h-4 w-4' />}
         iconTone='warning'
         disableHoverEffect
-        contentClassName='space-y-4 sm:space-y-5'
+        action={helpLink ? <PurchaseHelpLink /> : null}
+        contentClassName='@container space-y-4 sm:space-y-5'
       >
         {/* My subscriptions & billing preference */}
         <div className='rounded-xl border p-3 sm:p-4'>
@@ -430,8 +471,12 @@ export function SubscriptionPlansCard({
                   const remainDays = getRemainingDays(sub)
                   const usagePercent = getUsagePercent(sub)
                   const now = Date.now() / 1000
-                  const isExpired = (subscription?.end_time || 0) < now
+                  const noEndDate = hasNoEndDate(subscription)
+                  const isExpired =
+                    !noEndDate && (subscription?.end_time || 0) < now
                   const isCancelled = subscription?.status === 'cancelled'
+                  // Its quota was used up, which ended it: it had no end date.
+                  const isExhausted = subscription?.status === 'exhausted'
                   const isActive =
                     subscription?.status === 'active' && !isExpired
                   const nextResetTime = subscription?.next_reset_time ?? 0
@@ -458,6 +503,14 @@ export function SubscriptionPlansCard({
                         copyable={false}
                       />
                     )
+                  } else if (isExhausted) {
+                    statusBadge = (
+                      <StatusBadge
+                        label={t('Exhausted')}
+                        variant='neutral'
+                        copyable={false}
+                      />
+                    )
                   }
 
                   let endTimeLabel = t('Expired at')
@@ -465,7 +518,12 @@ export function SubscriptionPlansCard({
                     endTimeLabel = t('Until')
                   } else if (isCancelled) {
                     endTimeLabel = t('Cancelled at')
+                  } else if (isExhausted) {
+                    endTimeLabel = t('Quota used up at')
                   }
+                  const endTimeText = noEndDate
+                    ? t('No time limit')
+                    : `${endTimeLabel} ${formatTimestampToDate(subscription?.end_time, 'seconds', locale)}`
 
                   return (
                     <div
@@ -475,13 +533,18 @@ export function SubscriptionPlansCard({
                       <div className='flex items-center justify-between'>
                         <div className='flex items-center gap-2'>
                           <span className='font-medium'>
-                            {planTitle
-                              ? `${planTitle} · ${t('Subscription')} #${subscription?.id}`
-                              : `${t('Subscription')} #${subscription?.id}`}
+                            {planTitle ? (
+                              <>
+                                <bdi>{planTitle}</bdi>
+                                {` · ${t('Subscription')} #${subscription?.id}`}
+                              </>
+                            ) : (
+                              `${t('Subscription')} #${subscription?.id}`
+                            )}
                           </span>
                           {statusBadge}
                         </div>
-                        {isActive && (
+                        {isActive && !noEndDate && (
                           <span className='text-muted-foreground'>
                             {t('{{count}} days remaining', {
                               count: remainDays,
@@ -490,8 +553,7 @@ export function SubscriptionPlansCard({
                         )}
                       </div>
                       <div className='text-muted-foreground mt-1.5'>
-                        {endTimeLabel}{' '}
-                        {formatTimestampToDate(subscription?.end_time, 'seconds', locale)}
+                        {endTimeText}
                       </div>
                       {isActive && nextResetTime > 0 && (
                         <div className='text-muted-foreground mt-1'>
@@ -551,8 +613,8 @@ export function SubscriptionPlansCard({
 
         {/* Available plans grid */}
         {plans.length > 0 ? (
-          <div className='grid grid-cols-1 gap-3 2xl:grid-cols-2 2xl:gap-4'>
-            {plans.map((p, index) => {
+          <SubscriptionPlanLayout plans={plans}>
+            {(p, index) => {
               const plan = p?.plan
               if (!plan) return null
               const totalAmount = Number(plan.total_amount || 0)
@@ -579,7 +641,7 @@ export function SubscriptionPlansCard({
                   ? `${t('Purchase Limit')}: ${formatFixed(limit, 0, locale)}`
                   : null,
                 plan.upgrade_group
-                  ? `${t('Upgrade Group')}: ${plan.upgrade_group}`
+                  ? `${t('Upgrade Group')}: ${getUpgradeGroupName(p, i18n.language)}`
                   : null,
               ].filter(Boolean) as string[]
 
@@ -593,7 +655,8 @@ export function SubscriptionPlansCard({
                     <div className='mb-2 flex items-start justify-between gap-3'>
                       <div className='min-w-0'>
                         <h4 className='truncate font-semibold'>
-                          {plan.title || t('Subscription Plans')}
+                          {/* Isolated: a title in another script keeps its own order. */}
+                          <bdi>{plan.title || t('Subscription Plans')}</bdi>
                         </h4>
                         {plan.subtitle && (
                           <p className='text-muted-foreground truncate text-xs'>
@@ -656,6 +719,12 @@ export function SubscriptionPlansCard({
                       <Button
                         variant='outline'
                         className='w-full'
+                        disabled={p.included_in_user_group}
+                        aria-describedby={
+                          p.included_in_user_group
+                            ? `plan-${plan.id}-group-included`
+                            : undefined
+                        }
                         onClick={() => {
                           setSelectedPlan(p)
                           setPurchaseOpen(true)
@@ -664,11 +733,21 @@ export function SubscriptionPlansCard({
                         {t('Subscribe Now')}
                       </Button>
                     )}
+                    {p.included_in_user_group && (
+                      <p
+                        id={`plan-${plan.id}-group-included`}
+                        className='text-muted-foreground mt-2 text-center text-xs'
+                      >
+                        {t(
+                          "Your current group already includes this plan's group."
+                        )}
+                      </p>
+                    )}
                   </CardContent>
                 </Card>
               )
-            })}
-          </div>
+            }}
+          </SubscriptionPlanLayout>
         ) : (
           <p className='text-muted-foreground py-4 text-center text-sm'>
             {t('No plans available')}

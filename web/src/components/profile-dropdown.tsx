@@ -47,7 +47,7 @@ export function ProfileDropdown() {
   const user = useAuthStore((state) => state.auth.user)
   const { displayName, roleLabel } = useUserDisplay(user)
   const isSuperAdmin = user?.role === ROLE.SUPER_ADMIN
-  const isWalletVisible = useIsSidebarModuleVisible('/credit')
+  const isWalletVisible = useIsSidebarModuleVisible('/billing')
   const isSecurityVisible = useIsSidebarModuleVisible('/security')
   const avatarName = user?.username || displayName
   const avatarFallback = getUserAvatarFallback(avatarName)
@@ -116,9 +116,9 @@ export function ProfileDropdown() {
           )}
 
           {isWalletVisible && (
-            <DropdownMenuItem onClick={() => navigate({ to: '/credit' })}>
+            <DropdownMenuItem onClick={() => navigate({ to: '/billing' })}>
               <Wallet className='size-4' />
-              {t('Wallet')}
+              {t('Wallet_nav', { defaultValue: t('Wallet') })}
             </DropdownMenuItem>
           )}
 

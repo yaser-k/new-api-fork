@@ -40,6 +40,7 @@ var reservedRouteNamespaces = []string{
 	"/chat2link",
 	"/system-settings",
 	"/channels",
+	"/billing",
 	"/chat",
 	"/credit",
 	"/dashboard",

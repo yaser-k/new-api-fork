@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"cmp"
 	"strconv"
 	"strings"
 
@@ -16,6 +17,13 @@ import (
 
 type SubscriptionPlanDTO struct {
 	Plan model.SubscriptionPlan `json:"plan"`
+	// UpgradeGroupLabels are the display names of the plan's upgrade group by
+	// interface language code, the ones the pricing page shows for that group.
+	UpgradeGroupLabels map[string]string `json:"upgrade_group_labels,omitempty"`
+	// IncludedInUserGroup says that the user who reads the list cannot buy the
+	// plan: the subscription group order ranks the plan's upgrade group below
+	// the group the user is in.
+	IncludedInUserGroup bool `json:"included_in_user_group,omitempty"`
 }
 
 type BillingPreferenceRequest struct {
@@ -28,6 +36,31 @@ type SubscriptionBalancePayRequest struct {
 
 // ---- User APIs ----
 
+// refusePlanBelowUserGroup answers the purchase of a plan that is not sold to
+// its buyer, because the subscription group order ranks the plan's upgrade
+// group below the group the buyer is in, and reports whether it did. It names
+// both groups as the pricing page does in the buyer's language, else in
+// English, else by their keys.
+func refusePlanBelowUserGroup(c *gin.Context, plan *model.SubscriptionPlan) bool {
+	userId := c.GetInt("id")
+	userGroup, err := model.GetUserGroup(userId, true)
+	if err != nil {
+		common.ApiError(c, err)
+		return true
+	}
+	planGroup := strings.TrimSpace(plan.UpgradeGroup)
+	if !operation_setting.SubscriptionGroupBelow(planGroup, userGroup) {
+		return false
+	}
+	labels := operation_setting.GetPricingGroupLabels()
+	language := model.GetUserLanguage(userId)
+	common.ApiErrorT(c, "Your account is in the {{current}} group, which already includes {{target}}. This plan cannot be bought while that lasts.", map[string]any{
+		"current": cmp.Or(labels[userGroup][language], labels[userGroup]["en"], userGroup),
+		"target":  cmp.Or(labels[planGroup][language], labels[planGroup]["en"], planGroup),
+	})
+	return true
+}
+
 func GetSubscriptionPlans(c *gin.Context) {
 	if !operation_setting.IsPaymentComplianceConfirmed() {
 		common.ApiSuccess(c, []SubscriptionPlanDTO{})
@@ -39,11 +72,16 @@ func GetSubscriptionPlans(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	groupLabels := operation_setting.GetPricingGroupLabels()
+	userGroup := c.GetString("group")
 	result := make([]SubscriptionPlanDTO, 0, len(plans))
 	for _, p := range plans {
 		p.NormalizeDefaults()
 		result = append(result, SubscriptionPlanDTO{
-			Plan: p,
+			Plan:               p,
+			UpgradeGroupLabels: groupLabels[p.UpgradeGroup],
+			// The same rule that refuses the purchase of the plan.
+			IncludedInUserGroup: operation_setting.SubscriptionGroupBelow(strings.TrimSpace(p.UpgradeGroup), userGroup),
 		})
 	}
 	common.ApiSuccess(c, result)
@@ -108,6 +146,14 @@ func SubscriptionRequestBalancePay(c *gin.Context) {
 		return
 	}
 
+	plan, err := model.GetSubscriptionPlanById(req.PlanId)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if refusePlanBelowUserGroup(c, plan) {
+		return
+	}
 	if err := model.PurchaseSubscriptionWithBalance(userId, req.PlanId); err != nil {
 		common.ApiError(c, err)
 		return
@@ -135,6 +181,24 @@ func AdminListSubscriptionPlans(c *gin.Context) {
 
 type AdminUpsertSubscriptionPlanRequest struct {
 	Plan model.SubscriptionPlan `json:"plan"`
+}
+
+// refusePlanThatNeverEnds answers the saving of a plan with no end date whose
+// subscription would never end, and reports whether it did. Such a plan ends
+// when its units are spent, so it needs units and may not refill them.
+func refusePlanThatNeverEnds(c *gin.Context, plan *model.SubscriptionPlan) bool {
+	if plan.DurationUnit != model.SubscriptionDurationNone {
+		return false
+	}
+	if plan.TotalAmount <= 0 {
+		common.ApiErrorT(c, "A plan with no time limit needs a total quota above 0: it ends when that quota is used up")
+		return true
+	}
+	if plan.QuotaResetPeriod != model.SubscriptionResetNever {
+		common.ApiErrorT(c, "A plan with no time limit cannot reset its quota: it ends when that quota is used up")
+		return true
+	}
+	return false
 }
 
 func AdminCreateSubscriptionPlan(c *gin.Context) {
@@ -201,6 +265,9 @@ func AdminCreateSubscriptionPlan(c *gin.Context) {
 	req.Plan.QuotaResetPeriod = model.NormalizeResetPeriod(req.Plan.QuotaResetPeriod)
 	if req.Plan.QuotaResetPeriod == model.SubscriptionResetCustom && req.Plan.QuotaResetCustomSeconds <= 0 {
 		common.ApiErrorT(c, "Custom reset cycle must be greater than 0 seconds")
+		return
+	}
+	if refusePlanThatNeverEnds(c, &req.Plan) {
 		return
 	}
 	err := model.DB.Create(&req.Plan).Error
@@ -275,6 +342,9 @@ func AdminUpdateSubscriptionPlan(c *gin.Context) {
 	req.Plan.QuotaResetPeriod = model.NormalizeResetPeriod(req.Plan.QuotaResetPeriod)
 	if req.Plan.QuotaResetPeriod == model.SubscriptionResetCustom && req.Plan.QuotaResetCustomSeconds <= 0 {
 		common.ApiErrorT(c, "Custom reset cycle must be greater than 0 seconds")
+		return
+	}
+	if refusePlanThatNeverEnds(c, &req.Plan) {
 		return
 	}
 

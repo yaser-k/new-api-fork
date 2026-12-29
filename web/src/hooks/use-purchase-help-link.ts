@@ -16,21 +16,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { createFileRoute } from '@tanstack/react-router'
-import { z } from 'zod'
+import { useSystemConfigStore } from '@/stores/system-config-store'
 
-import { Wallet } from '@/features/wallet'
-
-const walletSearchSchema = z.object({
-  show_history: z.boolean().optional(),
-})
-
-export const Route = createFileRoute('/_authenticated/credit/')({
-  component: RouteComponent,
-  validateSearch: walletSearchSchema,
-})
-
-function RouteComponent() {
-  const { show_history } = Route.useSearch()
-  return <Wallet initialShowHistory={show_history} />
+/** The site's purchase help link, or '' on a site that has none. */
+export function usePurchaseHelpLink(): string {
+  return useSystemConfigStore((state) => state.config.payment.helpLink ?? '')
 }

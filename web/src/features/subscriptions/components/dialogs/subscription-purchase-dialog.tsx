@@ -21,6 +21,7 @@ import { useState, useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { BuyerNameDialog } from '@/components/buyer-name-dialog'
 import { Dialog } from '@/components/dialog'
 import { GroupBadge } from '@/components/group-badge'
 import { PaymentTaxLines } from '@/components/payment-tax-lines'
@@ -28,6 +29,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
 import { Separator } from '@/components/ui/separator'
+import { useBuyerNameGate } from '@/hooks/use-buyer-name'
 import { usePaymentCurrencyName } from '@/hooks/use-payment-currency-name'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { toIntlLocale } from '@/i18n/languages'
@@ -45,7 +47,12 @@ import {
   paySubscriptionWaffoPancake,
   paySubscriptionBalance,
 } from '../../api'
-import { formatDuration, getPlanPrice, formatResetPeriod } from '../../lib'
+import {
+  formatDuration,
+  getPlanPrice,
+  getUpgradeGroupName,
+  formatResetPeriod,
+} from '../../lib'
 import type { PlanRecord } from '../../types'
 
 interface PaymentMethod {
@@ -76,6 +83,10 @@ export function SubscriptionPurchaseDialog(props: Props) {
   const paymentCurrencyName = usePaymentCurrencyName()
   const [paying, setPaying] = useState(false)
   const [selectedEpayMethod, setSelectedEpayMethod] = useState('')
+  // The gate belongs to the plan this dialog shows while it is open.
+  const buyerNameGate = useBuyerNameGate(
+    props.open ? (props.plan?.plan?.id ?? null) : null
+  )
 
   useEffect(() => {
     if (props.open && props.epayMethods && props.epayMethods.length > 0) {
@@ -85,8 +96,9 @@ export function SubscriptionPurchaseDialog(props: Props) {
     }
   }, [props.open, props.epayMethods])
 
-  const plan = props.plan?.plan
-  if (!plan) return null
+  const record = props.plan
+  const plan = record?.plan
+  if (!record || !plan) return null
 
   const hasStripe = props.enableStripe && !!plan.stripe_price_id
   const hasCreem = props.enableCreem && !!plan.creem_product_id
@@ -116,6 +128,9 @@ export function SubscriptionPurchaseDialog(props: Props) {
   const limitReached =
     (props.purchaseLimit || 0) > 0 &&
     (props.purchaseCount || 0) >= (props.purchaseLimit || 0)
+  // The server refuses a plan whose group the user's group already includes.
+  const groupIncluded = record.included_in_user_group === true
+  const notSold = limitReached || groupIncluded
 
   const handlePayStripe = async () => {
     setPaying(true)
@@ -181,6 +196,17 @@ export function SubscriptionPurchaseDialog(props: Props) {
       toast.error(t('Please select a payment method'))
       return
     }
+    // An Epay order carries the buyer's name on a site that asks for it;
+    // nothing else can be started while the account is asked for it.
+    setPaying(true)
+    try {
+      await buyerNameGate.run(payEpayOrder)
+    } finally {
+      setPaying(false)
+    }
+  }
+
+  const payEpayOrder = async () => {
     setPaying(true)
     try {
       const res = await paySubscriptionEpay({
@@ -260,7 +286,7 @@ export function SubscriptionPurchaseDialog(props: Props) {
               {t('Plan Name')}
             </span>
             <span className='max-w-[200px] truncate text-sm font-medium'>
-              {plan.title}
+              <bdi>{plan.title}</bdi>
             </span>
           </div>
           <div className='flex items-center justify-between'>
@@ -298,7 +324,10 @@ export function SubscriptionPurchaseDialog(props: Props) {
               <span className='text-muted-foreground text-sm'>
                 {t('Upgrade Group')}
               </span>
-              <GroupBadge group={plan.upgrade_group} />
+              <GroupBadge
+                group={plan.upgrade_group}
+                label={getUpgradeGroupName(record, i18n.language)}
+              />
             </div>
           )}
           <Separator />
@@ -326,6 +355,14 @@ export function SubscriptionPurchaseDialog(props: Props) {
           </Alert>
         )}
 
+        {groupIncluded && (
+          <Alert>
+            <AlertDescription>
+              {t("Your current group already includes this plan's group.")}
+            </AlertDescription>
+          </Alert>
+        )}
+
         {allowBalancePay && (
           <div className='flex flex-col gap-2 rounded-md border p-3'>
             <div className='flex items-center justify-between gap-2 text-xs'>
@@ -344,7 +381,7 @@ export function SubscriptionPurchaseDialog(props: Props) {
             <Button
               variant='outline'
               onClick={handlePayBalance}
-              disabled={paying || limitReached || insufficientBalance}
+              disabled={paying || notSold || insufficientBalance}
             >
               {t('Pay with Balance')}
             </Button>
@@ -371,7 +408,7 @@ export function SubscriptionPurchaseDialog(props: Props) {
                     variant='outline'
                     className='flex-1'
                     onClick={handlePayStripe}
-                    disabled={paying || limitReached}
+                    disabled={paying || notSold}
                   >
                     Stripe
                   </Button>
@@ -381,7 +418,7 @@ export function SubscriptionPurchaseDialog(props: Props) {
                     variant='outline'
                     className='flex-1'
                     onClick={handlePayCreem}
-                    disabled={paying || limitReached}
+                    disabled={paying || notSold}
                   >
                     Creem
                   </Button>
@@ -391,7 +428,7 @@ export function SubscriptionPurchaseDialog(props: Props) {
                     variant='outline'
                     className='flex-1'
                     onClick={handlePayWaffoPancake}
-                    disabled={paying || limitReached}
+                    disabled={paying || notSold}
                   >
                     Waffo Pancake
                   </Button>
@@ -407,12 +444,12 @@ export function SubscriptionPurchaseDialog(props: Props) {
                   }))}
                   value={selectedEpayMethod}
                   onValueChange={(v) => v !== null && setSelectedEpayMethod(v)}
-                  disabled={limitReached}
+                  disabled={notSold}
                   className='flex-1'
                 />
                 <Button
                   onClick={handlePayEpay}
-                  disabled={paying || !selectedEpayMethod || limitReached}
+                  disabled={paying || !selectedEpayMethod || notSold}
                 >
                   {t('Pay')}
                 </Button>
@@ -421,6 +458,8 @@ export function SubscriptionPurchaseDialog(props: Props) {
           </div>
         )}
       </div>
+      {/* Inside this dialog, so that it opens as a dialog of this one. */}
+      <BuyerNameDialog {...buyerNameGate.dialog} />
     </Dialog>
   )
 }

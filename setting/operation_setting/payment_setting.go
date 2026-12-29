@@ -1,7 +1,9 @@
 package operation_setting
 
 import (
+	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/Calcium-Ion/go-epay/epay"
 	"github.com/QuantumNous/new-api/common"
@@ -22,7 +24,33 @@ type PaymentSetting struct {
 	EpaySignType           string `json:"epay_sign_type"`
 	EpayMerchantPrivateKey string `json:"epay_merchant_private_key"`
 	EpayPlatformPublicKey  string `json:"epay_platform_public_key"`
+
+	// BuyerNameRequired makes a buyer's first and last name a condition of an
+	// Epay order and sends them to the payment provider with the order.
+	BuyerNameRequired bool `json:"buyer_name_required"`
+
+	// SubscriptionGroupOrder lists groups from the lowest to the highest. A
+	// subscription never moves a user from one of them to a lower one. Empty,
+	// and for a group it does not name, subscriptions move groups as they did.
+	SubscriptionGroupOrder []string `json:"subscription_group_order"`
+
+	// SubscriptionPlanTabs lays the purchase page's plans out in tabs, in this
+	// order. Empty, the page lists the plans in one grid as it did.
+	SubscriptionPlanTabs SubscriptionPlanTabs `json:"subscription_plan_tabs"`
 }
+
+// SubscriptionPlanTab is one tab of the purchase page's plans: the plans that
+// move their buyer to Group, or with an empty Group the plans that change no
+// group. Label names the tab and Tagline is one line under the name, each by
+// interface language code.
+type SubscriptionPlanTab struct {
+	Group   string            `json:"group"`
+	Label   map[string]string `json:"label,omitempty"`
+	Tagline map[string]string `json:"tagline,omitempty"`
+}
+
+// SubscriptionPlanTabs is the ordered list of the purchase page's plan tabs.
+type SubscriptionPlanTabs []SubscriptionPlanTab
 
 const CurrentComplianceTermsVersion = "v1"
 
@@ -35,12 +63,28 @@ const (
 	EpayPlatformPublicKeyOptionKey  = "payment_setting.epay_platform_public_key"
 )
 
+// SubscriptionGroupOrderOptionKey is the option that stores the subscription
+// group order.
+const SubscriptionGroupOrderOptionKey = "payment_setting.subscription_group_order"
+
+// SubscriptionPlanTabsOptionKey is the option that stores the purchase page's
+// plan tabs.
+const SubscriptionPlanTabsOptionKey = "payment_setting.subscription_plan_tabs"
+
+// maxSubscriptionPlanTabTextLength bounds one label or tagline text of a plan
+// tab, in characters. /api/status answers the tabs to every visitor.
+const maxSubscriptionPlanTabTextLength = 100
+
 // 默认配置
 var paymentSetting = PaymentSetting{
 	AmountOptions:  []int{10, 20, 50, 100, 200, 500},
 	AmountDiscount: map[int]float64{},
 	// 没有保存过签名方式的站点按 MD5 运行，升级后行为不变。
 	EpaySignType: EpaySignTypeMD5,
+	// No group is ranked until an order is saved.
+	SubscriptionGroupOrder: []string{},
+	// The plans are in one grid until tabs are saved.
+	SubscriptionPlanTabs: SubscriptionPlanTabs{},
 }
 
 func init() {
@@ -55,6 +99,91 @@ func GetPaymentSetting() *PaymentSetting {
 func IsPaymentComplianceConfirmed() bool {
 	return paymentSetting.ComplianceConfirmed &&
 		paymentSetting.ComplianceTermsVersion == CurrentComplianceTermsVersion
+}
+
+// GetSubscriptionGroupOrder returns the subscription group order, the lowest
+// group first.
+func GetSubscriptionGroupOrder() []string {
+	// The order is written under OptionMapRWMutex by the option update path.
+	common.OptionMapRWMutex.RLock()
+	defer common.OptionMapRWMutex.RUnlock()
+	return slices.Clone(paymentSetting.SubscriptionGroupOrder)
+}
+
+// SubscriptionGroupBelow reports whether the subscription group order ranks
+// group below other. It is false unless the order names both.
+func SubscriptionGroupBelow(group, other string) bool {
+	order := GetSubscriptionGroupOrder()
+	rank := slices.Index(order, group)
+	return rank >= 0 && rank < slices.Index(order, other)
+}
+
+// ValidateSubscriptionGroupOrderJSON refuses a subscription group order that
+// is not a JSON array of distinct group names.
+func ValidateSubscriptionGroupOrderJSON(value string) error {
+	var order []string
+	valid := common.GetJsonType(common.RawMessage(value)) == "array" && common.UnmarshalJsonStr(value, &order) == nil
+	for i, group := range order {
+		valid = valid && group != "" && group == strings.TrimSpace(group) && !slices.Contains(order[:i], group)
+	}
+	if !valid {
+		return common.NewMessage("Subscription group order must be a JSON array of distinct group names")
+	}
+	return nil
+}
+
+// UnmarshalJSON reads the plan tabs from a JSON array of objects, each with a
+// group name and optionally a label and a tagline that are objects of texts
+// by language code. It refuses any other form, a group named twice and a text
+// over the length limit, and then leaves no tab.
+func (tabs *SubscriptionPlanTabs) UnmarshalJSON(data []byte) error {
+	*tabs = SubscriptionPlanTabs{}
+	notAList := common.NewMessage("Subscription plan tabs must be a JSON array of objects, each with a group name and optionally a label and a tagline")
+	var items []map[string]common.RawMessage
+	if common.GetJsonType(data) != "array" || common.Unmarshal(data, &items) != nil {
+		return notAList
+	}
+	parsed := make(SubscriptionPlanTabs, 0, len(items))
+	for _, item := range items {
+		var tab SubscriptionPlanTab
+		if common.GetJsonType(item["group"]) != "string" || common.Unmarshal(item["group"], &tab.Group) != nil {
+			return notAList
+		}
+		// A plan's group is compared without the spaces around it.
+		tab.Group = strings.TrimSpace(tab.Group)
+		if slices.ContainsFunc(parsed, func(other SubscriptionPlanTab) bool { return other.Group == tab.Group }) {
+			return common.NewMessage(`Subscription plan tabs name the group "{{group}}" more than once`, map[string]any{"group": tab.Group})
+		}
+		for member, value := range item {
+			texts := &tab.Label
+			switch member {
+			case "group":
+				continue
+			case "label":
+			case "tagline":
+				texts = &tab.Tagline
+			default:
+				return notAList
+			}
+			if common.GetJsonType(value) != "object" || common.Unmarshal(value, texts) != nil {
+				return common.NewMessage("The label and the tagline of a subscription plan tab must each be a JSON object of texts by language code")
+			}
+			for _, text := range *texts {
+				if utf8.RuneCountInString(text) > maxSubscriptionPlanTabTextLength {
+					return common.NewMessage("Each label and tagline of a subscription plan tab is limited to {{max}} characters", map[string]any{"max": maxSubscriptionPlanTabTextLength})
+				}
+			}
+		}
+		parsed = append(parsed, tab)
+	}
+	*tabs = parsed
+	return nil
+}
+
+// ValidateSubscriptionPlanTabsJSON refuses plan tabs that the purchase page
+// could not draw, with the reason.
+func ValidateSubscriptionPlanTabsJSON(value string) error {
+	return new(SubscriptionPlanTabs).UnmarshalJSON([]byte(value))
 }
 
 // ValidateEpaySignOption checks a change to the Epay signing settings against

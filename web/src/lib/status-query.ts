@@ -30,6 +30,7 @@ import {
   type CurrencyConfig,
   type CurrencyDisplayType,
   type PaymentDisplayConfig,
+  type PlanTabConfig,
   type SystemConfig,
   DEFAULT_CURRENCY_CONFIG,
   DEFAULT_PAYMENT_DISPLAY_CONFIG,
@@ -65,6 +66,48 @@ function toNumber(value: unknown, fallback: number): number {
 }
 
 /**
+ * A link the operator set for the purchase page: an http or https address, or
+ * a path on this site. Any other value would be unsafe or useless in a link,
+ * so it is no link.
+ */
+function readSiteLink(value: unknown): string {
+  if (typeof value !== 'string') return ''
+  const link = value.trim()
+  if (/^\/(?![/\\])/.test(link)) return link
+  try {
+    const { protocol } = new URL(link)
+    return protocol === 'http:' || protocol === 'https:' ? link : ''
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * The operator's plan tabs for the purchase page. A value that is not a list
+ * of tabs, each for another group and with texts per language, is no tabs.
+ */
+function readPlanTabs(value: unknown): PlanTabConfig[] {
+  if (!Array.isArray(value)) return []
+  const tabs: PlanTabConfig[] = []
+  for (const item of value as Partial<PlanTabConfig>[]) {
+    if (typeof item?.group !== 'string') return []
+    const group = item.group.trim()
+    if (tabs.some((tab) => tab.group === group)) return []
+    for (const texts of [item.label, item.tagline]) {
+      if (texts === undefined) continue
+      const perLanguage =
+        texts !== null &&
+        typeof texts === 'object' &&
+        !Array.isArray(texts) &&
+        Object.values(texts).every((text) => typeof text === 'string')
+      if (!perLanguage) return []
+    }
+    tabs.push({ group, label: item.label, tagline: item.tagline })
+  }
+  return tabs
+}
+
+/**
  * The operator's payment display setting (`interface_setting` on the backend)
  * and the top-up price. Unset or malformed, amounts to pay show as without it.
  */
@@ -85,6 +128,9 @@ function readPaymentDisplay(data: StatusData): PaymentDisplayConfig {
     planPriceByTopupPrice: data.plan_price_by_topup_price === true,
     topupPrice: toNumber(data.price, DEFAULT_PAYMENT_DISPLAY_CONFIG.topupPrice),
     taxPercent: Number.isFinite(taxPercent) && taxPercent > 0 ? taxPercent : 0,
+    helpLink: readSiteLink(data.purchase_help_link),
+    noticeLink: readSiteLink(data.purchase_notice_link),
+    planTabs: readPlanTabs(data.subscription_plan_tabs),
   }
 }
 

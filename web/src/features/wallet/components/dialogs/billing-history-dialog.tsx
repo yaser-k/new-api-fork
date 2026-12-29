@@ -44,10 +44,13 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
+import { getPlanPrice } from '@/features/subscriptions/lib/format'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
+import { usePaymentCurrencyName } from '@/hooks/use-payment-currency-name'
 import { toIntlLocale } from '@/i18n/languages'
-import { formatCurrencyFromUSD } from '@/lib/currency'
+import { formatCurrencyFromUSD, withPaymentCurrencyName } from '@/lib/currency'
 import { formatFixed, formatGregorianTitle, formatNumber } from '@/lib/format'
+import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { useBillingHistory } from '../../hooks/use-billing-history'
 import {
@@ -60,6 +63,19 @@ interface BillingHistoryDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
 }
+
+/**
+ * Payment methods that charge in a currency of their own. Every other method
+ * is a method of the site's payment gateway, which charges in the site's
+ * payment currency.
+ */
+const OWN_CURRENCY_PAYMENT_METHODS = new Set([
+  'stripe',
+  'creem',
+  'waffo',
+  'waffo_pancake',
+  'balance',
+])
 
 export function BillingHistoryDialog({
   open,
@@ -82,8 +98,15 @@ export function BillingHistoryDialog({
     handleCompleteOrder,
   } = useBillingHistory()
 
+  const payment = useSystemConfigStore((state) => state.config.payment)
+  const paymentCurrencyName = usePaymentCurrencyName()
   const [confirmTradeNo, setConfirmTradeNo] = useState<string | null>(null)
   const { copyToClipboard, copiedText } = useCopyToClipboard({ notify: false })
+
+  // A top-up order adds its amount to the balance. An order without an
+  // amount is a plan order: completing it grants the plan.
+  const confirmsPlanOrder =
+    records.find((record) => record.trade_no === confirmTradeNo)?.amount === 0
 
   const totalPages = Math.ceil(total / pageSize)
 
@@ -190,6 +213,21 @@ export function BillingHistoryDialog({
               <div className='space-y-3'>
                 {records.map((record) => {
                   const statusConfig = getStatusConfig(record.status)
+                  // A plan order adds no quota, and its payment is the plan's
+                  // price in US dollars: write it as the plan card prices it.
+                  const isPlanOrder = record.amount === 0
+                  const planPrice = isPlanOrder
+                    ? getPlanPrice(
+                        record.money,
+                        // The price of the day the order was placed, when the
+                        // row kept it, so a later price change leaves it be.
+                        record.topup_price
+                          ? { ...payment, topupPrice: record.topup_price }
+                          : payment,
+                        paymentCurrencyName,
+                        locale
+                      )
+                    : null
                   return (
                     <div
                       key={record.id}
@@ -259,12 +297,14 @@ export function BillingHistoryDialog({
                             {t('Amount')}
                           </Label>
                           <div className='text-sm font-semibold'>
-                            {formatCurrencyFromUSD(record.amount, {
-                              digitsLarge: 2,
-                              digitsSmall: 2,
-                              abbreviate: false,
-                              locale,
-                            })}
+                            {isPlanOrder
+                              ? t('Subscription')
+                              : formatCurrencyFromUSD(record.amount, {
+                                  digitsLarge: 2,
+                                  digitsSmall: 2,
+                                  abbreviate: false,
+                                  locale,
+                                })}
                           </div>
                         </div>
                         <div className='space-y-1'>
@@ -272,7 +312,16 @@ export function BillingHistoryDialog({
                             {t('Payment')}
                           </Label>
                           <div className='text-sm font-semibold text-red-600'>
-                            {formatNumber(record.money, locale)}
+                            {planPrice
+                              ? planPrice.format(planPrice.amount)
+                              : withPaymentCurrencyName(
+                                  formatNumber(record.money, locale),
+                                  OWN_CURRENCY_PAYMENT_METHODS.has(
+                                    record.payment_method
+                                  )
+                                    ? ''
+                                    : paymentCurrencyName
+                                )}
                           </div>
                         </div>
                       </div>
@@ -347,9 +396,13 @@ export function BillingHistoryDialog({
           <AlertDialogHeader>
             <AlertDialogTitle>{t('Complete Order')}</AlertDialogTitle>
             <AlertDialogDescription>
-              {t(
-                'Are you sure you want to manually complete this order? The user will be credited with the corresponding quota.'
-              )}
+              {confirmsPlanOrder
+                ? t(
+                    'Are you sure you want to manually complete this order? The user will be granted the subscription plan the order is for.'
+                  )
+                : t(
+                    'Are you sure you want to manually complete this order? The user will be credited with the corresponding quota.'
+                  )}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

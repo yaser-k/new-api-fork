@@ -667,3 +667,123 @@ func TestPricingListsNoModelPriceKeyAsAModel(t *testing.T) {
 	}
 	assert.Contains(t, adminNames, "zz-image-model#1024X1024")
 }
+
+// A plan card names the group a plan moves its buyer to. The plans list
+// carries that group's display names, the ones the pricing page uses, so the
+// card need not show the group's key; a group without names carries none.
+func TestSubscriptionPlansNameUpgradeGroup(t *testing.T) {
+	db := setupModelListControllerTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.SubscriptionPlan{}))
+	originalGeneral := *operation_setting.GetGeneralSetting()
+	originalPayment := *operation_setting.GetPaymentSetting()
+	t.Cleanup(func() {
+		*operation_setting.GetGeneralSetting() = originalGeneral
+		*operation_setting.GetPaymentSetting() = originalPayment
+	})
+	operation_setting.GetPaymentSetting().ComplianceConfirmed = true
+	operation_setting.GetPaymentSetting().ComplianceTermsVersion = operation_setting.CurrentComplianceTermsVersion
+	require.NoError(t, config.UpdateConfigFromMap(config.GlobalConfig.Get("general_setting"), map[string]string{
+		"pricing_group_labels": `{"partner":{"en":"Partner","fr":"Partenaire"}}`,
+	}))
+	require.NoError(t, db.Create(&[]model.SubscriptionPlan{
+		{Title: "Named group", PriceAmount: 10, Enabled: true, SortOrder: 3, UpgradeGroup: "partner"},
+		{Title: "Unnamed group", PriceAmount: 10, Enabled: true, SortOrder: 2, UpgradeGroup: "internal"},
+		{Title: "No group", PriceAmount: 10, Enabled: true, SortOrder: 1},
+	}).Error)
+
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/api/subscription/plans", nil)
+	GetSubscriptionPlans(ctx)
+	require.Equal(t, http.StatusOK, recorder.Code)
+
+	var response struct {
+		Success bool `json:"success"`
+		Data    []struct {
+			Plan struct {
+				Title string `json:"title"`
+			} `json:"plan"`
+			UpgradeGroupLabels map[string]string `json:"upgrade_group_labels"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
+	require.True(t, response.Success)
+	require.Len(t, response.Data, 3)
+
+	labels := map[string]map[string]string{}
+	for _, item := range response.Data {
+		labels[item.Plan.Title] = item.UpgradeGroupLabels
+	}
+	assert.Equal(t, map[string]map[string]string{
+		"Named group":   {"en": "Partner", "fr": "Partenaire"},
+		"Unnamed group": nil,
+		"No group":      nil,
+	}, labels)
+	assert.NotContains(t, recorder.Body.String(), `"upgrade_group_labels":null`, "a plan without names leaves the field out")
+}
+
+// With a subscription group order, the plans list tells a signed-in user which
+// plans cannot be bought because the user's group ranks above the plan's, and
+// says nothing of the order itself. Without one it marks no plan.
+func TestSubscriptionPlansMarkPlansBelowUsersGroup(t *testing.T) {
+	db := setupModelListControllerTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.SubscriptionPlan{}))
+	originalPayment := *operation_setting.GetPaymentSetting()
+	t.Cleanup(func() { *operation_setting.GetPaymentSetting() = originalPayment })
+	operation_setting.GetPaymentSetting().ComplianceConfirmed = true
+	operation_setting.GetPaymentSetting().ComplianceTermsVersion = operation_setting.CurrentComplianceTermsVersion
+	require.NoError(t, db.Create(&[]model.SubscriptionPlan{
+		{Title: "Low", PriceAmount: 10, Enabled: true, UpgradeGroup: "low"},
+		{Title: "Mid", PriceAmount: 10, Enabled: true, UpgradeGroup: "mid"},
+		{Title: "High", PriceAmount: 10, Enabled: true, UpgradeGroup: "high"},
+		{Title: "Unranked", PriceAmount: 10, Enabled: true, UpgradeGroup: "partner"},
+		{Title: "No group", PriceAmount: 10, Enabled: true},
+	}).Error)
+
+	tests := []struct {
+		name  string
+		order string
+		group string
+		want  []string
+	}{
+		{"the highest group", `["low","mid","high"]`, "high", []string{"Low", "Mid"}},
+		{"a middle group", `["low","mid","high"]`, "mid", []string{"Low"}},
+		{"the lowest group", `["low","mid","high"]`, "low", nil},
+		{"a group the order does not name", `["low","mid","high"]`, "partner", nil},
+		{"no order", `[]`, "high", nil},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, config.UpdateConfigFromMap(config.GlobalConfig.Get("payment_setting"), map[string]string{
+				"subscription_group_order": tc.order,
+			}))
+			recorder := httptest.NewRecorder()
+			ctx, _ := gin.CreateTestContext(recorder)
+			ctx.Request = httptest.NewRequest(http.MethodGet, "/api/subscription/plans", nil)
+			ctx.Set("group", tc.group)
+			GetSubscriptionPlans(ctx)
+			require.Equal(t, http.StatusOK, recorder.Code)
+
+			var response struct {
+				Data []struct {
+					Plan struct {
+						Title string `json:"title"`
+					} `json:"plan"`
+					IncludedInUserGroup bool `json:"included_in_user_group"`
+				} `json:"data"`
+			}
+			require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
+			require.Len(t, response.Data, 5)
+			var marked []string
+			for _, item := range response.Data {
+				if item.IncludedInUserGroup {
+					marked = append(marked, item.Plan.Title)
+				}
+			}
+			slices.Sort(marked)
+			assert.Equal(t, tc.want, marked)
+			assert.NotContains(t, recorder.Body.String(), `"included_in_user_group":false`, "a plan that can be bought leaves the field out")
+			assert.NotContains(t, recorder.Body.String(), "subscription_group_order")
+		})
+	}
+}

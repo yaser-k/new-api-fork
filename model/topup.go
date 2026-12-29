@@ -23,6 +23,11 @@ type TopUp struct {
 	CreateTime      int64   `json:"create_time"`
 	CompleteTime    int64   `json:"complete_time"`
 	Status          string  `json:"status"`
+	// TopupPrice is, on a plan order's row, the top-up price (payment
+	// currency per US dollar) in effect when the order was placed; Money is
+	// then in US dollars. 0 on a top-up's row and on rows written before it
+	// was kept.
+	TopupPrice float64 `json:"topup_price" gorm:"default:0"`
 }
 
 const (
@@ -450,6 +455,21 @@ func SearchAllTopUps(keyword string, pageInfo *common.PageInfo) (topups []*TopUp
 func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 	if tradeNo == "" {
 		return common.NewMessage("Order number not provided")
+	}
+
+	// A plan order is completed as a plan order: it grants the plan and never
+	// adds wallet quota.
+	if completed, err := completeSubscriptionOrder(tradeNo, "", "", ""); !errors.Is(err, ErrSubscriptionOrderNotFound) {
+		if errors.Is(err, ErrSubscriptionOrderStatusInvalid) {
+			return common.NewMessage("Order is not pending payment and cannot be completed")
+		}
+		if err != nil {
+			return err
+		}
+		if completed != nil {
+			RecordTopupLog(completed.UserId, common.NewMessage("Administrator completed the order, plan: {{plan}}, payment amount: {{amount}}", map[string]any{"plan": completed.PlanTitle, "amount": fmt.Sprintf("%.2f", completed.Money)}), callerIp, completed.PaymentMethod, "admin")
+		}
+		return nil
 	}
 
 	refCol := "`trade_no`"
