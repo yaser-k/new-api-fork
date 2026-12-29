@@ -29,6 +29,7 @@ import {
 } from '@/stores/display-currency-store'
 import {
   offersDisplayCurrency,
+  offersQuotaUsdView,
   useSystemConfigStore,
 } from '@/stores/system-config-store'
 
@@ -54,6 +55,28 @@ export function useDisplayCurrencyOptions() {
         value: 'site' as const,
         label: t('Site currency ({{currency}})', { currency: site.label }),
       },
+      { value: 'USD' as const, label: t('US dollar (USD)') },
+    ],
+  }
+}
+
+/**
+ * The views a viewer may read usage and remaining quota in on a site that
+ * counts both in quota: units, or US dollars. Null where the operator does not
+ * offer US dollars.
+ */
+export function useQuotaViewOptions() {
+  const { t } = useTranslation()
+  const offered = useSystemConfigStore((state) =>
+    offersQuotaUsdView(state.config)
+  )
+  const value = useDisplayCurrencyStore((state) => state.displayCurrency)
+  if (!offered) return null
+
+  return {
+    value,
+    items: [
+      { value: 'site' as const, label: t('units') },
       { value: 'USD' as const, label: t('US dollar (USD)') },
     ],
   }

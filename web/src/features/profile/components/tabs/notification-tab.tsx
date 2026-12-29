@@ -40,6 +40,7 @@ import {
 } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { ROLE } from '@/lib/roles'
+import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { updateUserSettings } from '../../api'
 import { NOTIFICATION_METHODS } from '../../constants'
@@ -51,6 +52,11 @@ const NOTIFICATION_ICONS: Record<NotifyType, typeof Mail> = {
   webhook: Webhook,
   bark: Bell,
   gotify: Server,
+}
+
+/** A threshold as typed; 0 means the site default and shows as an empty input. */
+function thresholdToInput(quota: number): string {
+  return quota ? String(quotaUnitsToDollars(quota)) : ''
 }
 
 // ============================================================================
@@ -78,6 +84,17 @@ export function NotificationTab({
   const [loading, setLoading] = useState(false)
   const [settings, setSettings] = useState(() => normalizeUserSettings())
   const [thresholdInput, setThresholdInput] = useState('')
+  const displayType = useSystemConfigStore(
+    (state) => state.config.currency.quotaDisplayType
+  )
+  const [thresholdType, setThresholdType] = useState(displayType)
+
+  // The threshold is typed in the currency on screen, which can change while
+  // this form is open: write the amount it holds in the new one.
+  if (thresholdType !== displayType) {
+    setThresholdType(displayType)
+    setThresholdInput(thresholdToInput(settings.quota_warning_threshold))
+  }
 
   // Update form field helper
   const updateField = useCallback(
@@ -94,12 +111,7 @@ export function NotificationTab({
     if (profile?.setting) {
       const next = normalizeUserSettings(profile.setting)
       setSettings(next)
-      // 0 means the site default and shows as an empty input.
-      setThresholdInput(
-        next.quota_warning_threshold
-          ? String(quotaUnitsToDollars(next.quota_warning_threshold))
-          : ''
-      )
+      setThresholdInput(thresholdToInput(next.quota_warning_threshold))
     }
   }, [profile])
 

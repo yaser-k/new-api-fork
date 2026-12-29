@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -70,8 +71,9 @@ func TestPricingVisibleGroups(t *testing.T) {
 // is shown, so the response also names the viewer's own groups for the card
 // headline, and a hidden group is listed only to viewers who may use it. Group
 // labels follow the listed groups, so a hidden group's label stays hidden too,
-// and the viewer's group is named only when it is listed: the group a new
-// account is created in is not listed to visitors here.
+// and so do the notes above the model list. The viewer's group is named only
+// when it is listed: the group a new account is created in is not listed to
+// visitors here.
 func TestPricingGroupsForViewer(t *testing.T) {
 	db := setupModelListControllerTestDB(t)
 	originalGroups := setting.UserUsableGroups2JSONString()
@@ -89,6 +91,7 @@ func TestPricingGroupsForViewer(t *testing.T) {
 		"pricing_show_all_groups": "true",
 		"pricing_hidden_groups":   `["internal"]`,
 		"pricing_group_labels":    `{"standard":{"en":"Standard"},"partner":{"en":"Partner","fr":"Partenaire"},"internal":{"en":"Internal"}}`,
+		"pricing_group_notes":     `{"standard":{"en":"Standard prices"},"partner":{"en":"Partner prices","fr":"Prix partenaire"},"internal":{"en":"Internal prices"}}`,
 	}))
 	require.NoError(t, db.Create(&[]model.Ability{
 		{Model: "standard-model", Group: "standard", ChannelId: 1, Enabled: true},
@@ -150,6 +153,7 @@ func TestPricingGroupsForViewer(t *testing.T) {
 				OwnGroups   []string                     `json:"own_groups"`
 				ViewerGroup string                       `json:"viewer_group"`
 				GroupLabels map[string]map[string]string `json:"group_labels"`
+				GroupNotes  map[string]map[string]string `json:"group_notes"`
 			}
 			require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
 			assert.Equal(t, tt.wantOwn, response.OwnGroups)
@@ -157,6 +161,8 @@ func TestPricingGroupsForViewer(t *testing.T) {
 			assert.ElementsMatch(t, tt.wantListed, slices.Collect(maps.Keys(response.UsableGroup)))
 			assert.ElementsMatch(t, tt.wantLabels, slices.Collect(maps.Keys(response.GroupLabels)))
 			assert.Equal(t, map[string]string{"en": "Partner", "fr": "Partenaire"}, response.GroupLabels["partner"])
+			assert.ElementsMatch(t, tt.wantLabels, slices.Collect(maps.Keys(response.GroupNotes)))
+			assert.Equal(t, map[string]string{"en": "Partner prices", "fr": "Prix partenaire"}, response.GroupNotes["partner"])
 			models := make([]string, 0, len(response.Data))
 			for _, item := range response.Data {
 				models = append(models, item.ModelName)
@@ -309,6 +315,58 @@ func TestPricingGroupLabelsOption(t *testing.T) {
 	stored, err = config.ConfigToMap(config.GlobalConfig.Get("general_setting"))
 	require.NoError(t, err)
 	assert.JSONEq(t, value, stored["pricing_group_labels"])
+}
+
+// The notes above the model list are stored like the group labels, with a limit
+// on each text, because every visitor's page reads them.
+func TestPricingGroupNotesOption(t *testing.T) {
+	db := setupModelListControllerTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.Option{}))
+	originalGeneral := *operation_setting.GetGeneralSetting()
+	common.OptionMapRWMutex.Lock()
+	originalOptions := common.OptionMap
+	common.OptionMap = map[string]string{}
+	common.OptionMapRWMutex.Unlock()
+	t.Cleanup(func() {
+		*operation_setting.GetGeneralSetting() = originalGeneral
+		common.OptionMapRWMutex.Lock()
+		common.OptionMap = originalOptions
+		common.OptionMapRWMutex.Unlock()
+		model.InvalidatePricingCache()
+	})
+	const (
+		optionKey  = "general_setting.pricing_group_notes"
+		notObjects = "Pricing group notes must be a JSON object of groups, each an object of texts by language code"
+		tooLong    = "Each pricing group note is limited to 500 characters"
+	)
+	// 500 characters, each of them more than one byte long.
+	longest := strings.Repeat("é", 500)
+
+	var response map[string]common.RawMessage
+	require.NoError(t, common.Unmarshal(servePricingAs(t, "", 0), &response))
+	assert.JSONEq(t, "{}", string(response["group_notes"]), "no notes set")
+
+	for value, message := range map[string]string{
+		`not json`:                        notObjects,
+		`[]`:                              notObjects,
+		`null`:                            notObjects,
+		`{"standard":"A note"}`:           notObjects,
+		`{"standard":null}`:               notObjects,
+		`{"standard":{"en":1}}`:           notObjects,
+		`{"a":{"en":"` + longest + `é"}}`: tooLong,
+		`{"a":{"en":"Short","fr":"` + longest + `é"}}`: tooLong,
+	} {
+		assert.EqualError(t, model.UpdateOption(optionKey, value), message, value)
+	}
+	stored, err := config.ConfigToMap(config.GlobalConfig.Get("general_setting"))
+	require.NoError(t, err)
+	assert.Equal(t, "{}", stored["pricing_group_notes"], "a refused value changes nothing")
+
+	value := `{"standard":{"en":"Standard prices","fr":"` + longest + `"}}`
+	require.NoError(t, model.UpdateOption(optionKey, value))
+	stored, err = config.ConfigToMap(config.GlobalConfig.Get("general_setting"))
+	require.NoError(t, err)
+	assert.JSONEq(t, value, stored["pricing_group_notes"])
 }
 
 const groupPricesPluginKey = "zz-group-prices-probe"

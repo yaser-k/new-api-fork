@@ -34,10 +34,15 @@ import {
   ModelCardGrid,
   ModelDetailsDrawer,
 } from './components'
-import { EXCLUDED_GROUPS, VIEW_MODES } from './constants'
-import { useCurrencyView } from './hooks/use-currency-view'
+import { CustomCurrencyNote, PricingNote } from './components/pricing-note'
+import { EXCLUDED_GROUPS, FILTER_ALL, VIEW_MODES } from './constants'
+import {
+  useCurrencyView,
+  useOfferedCurrencyView,
+} from './hooks/use-currency-view'
 import { useFilters } from './hooks/use-filters'
 import { usePricingData } from './hooks/use-pricing-data'
+import { pricingGroupNote } from './lib/group-labels'
 
 export function Pricing() {
   const { t, i18n } = useTranslation()
@@ -45,13 +50,16 @@ export function Pricing() {
   const [selectedModelName, setSelectedModelName] = useState<string | null>(
     null
   )
-  const currencyView = useCurrencyView()
+  const siteCurrencyView = useCurrencyView()
+  const offeredCurrencyView = useOfferedCurrencyView()
 
   const {
     models,
     vendors,
     groupRatio,
     groupLabels,
+    groupNotes,
+    viewerGroup,
     usableGroup,
     endpointMap,
     autoGroups,
@@ -119,6 +127,11 @@ export function Pricing() {
     clearSearch()
   }, [clearFilters, clearSearch])
 
+  // The group whose prices the list shows, and what the operator says of them
+  const pricedGroup = groupFilter === FILTER_ALL ? viewerGroup : groupFilter
+  const groupNote = pricingGroupNote(pricedGroup, groupNotes, i18n.language)
+  const notedGroup = groupNote ? pricedGroup : undefined
+
   const renderPricingContent = () => {
     if (filteredModels.length === 0) {
       return (
@@ -140,6 +153,7 @@ export function Pricing() {
           tokenUnit={tokenUnit}
           showRechargePrice={showRechargePrice}
           selectedGroup={groupFilter}
+          notedGroup={notedGroup}
         />
       )
     }
@@ -152,6 +166,7 @@ export function Pricing() {
         tokenUnit={tokenUnit}
         showRechargePrice={showRechargePrice}
         selectedGroup={groupFilter}
+        notedGroup={notedGroup}
         onModelClick={handleModelClick}
       />
     )
@@ -242,7 +257,7 @@ export function Pricing() {
                 onSortChange={setSortBy}
                 tokenUnit={tokenUnit}
                 onTokenUnitChange={setTokenUnit}
-                currencyView={currencyView}
+                currencyView={offeredCurrencyView ?? siteCurrencyView}
                 showRechargePrice={showRechargePrice}
                 onRechargePriceChange={setShowRechargePrice}
                 viewMode={viewMode}
@@ -268,6 +283,9 @@ export function Pricing() {
                 onClearFilters={clearFilters}
               />
 
+              {groupNote && <PricingNote text={groupNote} />}
+              <CustomCurrencyNote view={offeredCurrencyView} />
+
               {renderPricingContent()}
             </main>
           </div>
@@ -292,6 +310,7 @@ export function Pricing() {
               usdExchangeRate={usdExchangeRate ?? 1}
               tokenUnit={tokenUnit}
               showRechargePrice={showRechargePrice}
+              currencyView={offeredCurrencyView}
             />
           )}
         </PageTransition>

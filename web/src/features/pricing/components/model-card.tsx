@@ -60,6 +60,7 @@ import { taskPriceLabel, taskUsageUnitLabel } from '../lib/task-price-display'
 import type { PricingModel, TokenUnit } from '../types'
 import { ModelBillingModeBadge } from './model-billing-mode-badge'
 import { ModelPerfBadge, type ModelPerfBadgeData } from './model-perf-badge'
+import { PriceGroupTag } from './pricing-note'
 
 export interface ModelCardProps {
   model: PricingModel
@@ -69,6 +70,8 @@ export interface ModelCardProps {
   tokenUnit?: TokenUnit
   showRechargePrice?: boolean
   selectedGroup?: string
+  /** The group the note above the list speaks of, when there is a note. */
+  notedGroup?: string
   perf?: ModelPerfBadgeData
 }
 
@@ -451,6 +454,11 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
           className='mt-auto flex min-w-0 flex-col gap-1.5'
         >
           <ModelBillingModeBadge model={props.model} appearance='caption' />
+          <PriceGroupTag
+            model={props.model}
+            selectedGroup={props.selectedGroup}
+            notedGroup={props.notedGroup}
+          />
           {dynamicSummary?.providerCount && (
             <span className='text-muted-foreground text-xs break-words'>
               {t('{{count}} providers', {

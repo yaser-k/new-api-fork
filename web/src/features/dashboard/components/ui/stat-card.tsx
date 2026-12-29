@@ -41,6 +41,8 @@ export interface StatCardDetail {
 interface StatCardProps {
   title: string
   value: string | number
+  /** A line under the value, such as the same amount in another unit */
+  equivalent?: ReactNode
   description: string
   icon: LucideIcon
   sparkline?: number[]
@@ -276,6 +278,7 @@ export function StatCard(props: StatCardProps) {
         <div className='text-foreground font-mono text-base font-semibold tracking-tight break-normal tabular-nums sm:text-2xl'>
           {props.value}
         </div>
+        {props.equivalent}
         <p
           className={cn(
             'text-muted-foreground/60 line-clamp-1 text-[11px] leading-relaxed sm:text-xs',

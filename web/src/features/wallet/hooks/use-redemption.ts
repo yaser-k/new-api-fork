@@ -22,7 +22,7 @@ import { toast } from 'sonner'
 
 import { toIntlLocale } from '@/i18n/languages'
 import { getSelf } from '@/lib/api'
-import { formatQuota } from '@/lib/format'
+import { formatPurchaseQuota } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 
 import { redeemTopupCode } from '../api'
@@ -48,7 +48,7 @@ export function useRedemption() {
         const quotaAdded = response.data
         toast.success(
           i18next.t('Redemption successful! Added: {{quota}}', {
-            quota: formatQuota(
+            quota: formatPurchaseQuota(
               quotaAdded,
               toIntlLocale(i18next.resolvedLanguage || i18next.language)
             ),

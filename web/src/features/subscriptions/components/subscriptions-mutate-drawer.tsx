@@ -65,6 +65,10 @@ import { Switch } from '@/components/ui/switch'
 import { getPaymentErrorTranslation } from '@/features/wallet/lib/payment'
 import { getCurrencyDisplay, getCurrencyLabel } from '@/lib/currency'
 import { handleServerError } from '@/lib/handle-server-error'
+import {
+  offersQuotaUsdView,
+  useSystemConfigStore,
+} from '@/stores/system-config-store'
 
 import {
   createPlan,
@@ -101,6 +105,11 @@ export function SubscriptionsMutateDrawer({
   const { meta: currencyMeta } = getCurrencyDisplay()
   const tokensOnly = currencyMeta.kind === 'tokens'
   const currencyLabel = getCurrencyLabel()
+  // Quota set as a count is seldom a round amount of US dollars, and the
+  // browser refuses to save an amount between two steps.
+  const currencyStep = useSystemConfigStore((state) =>
+    offersQuotaUsdView(state.config) ? 0.000001 : 0.01
+  )
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [groupOptions, setGroupOptions] = useState<string[]>([])
   const [creatingPancakeProduct, setCreatingPancakeProduct] = useState(false)
@@ -374,7 +383,7 @@ export function SubscriptionsMutateDrawer({
                           {...field}
                           type='number'
                           min={0}
-                          step={tokensOnly ? 1 : 0.01}
+                          step={tokensOnly ? 1 : currencyStep}
                           placeholder={
                             tokensOnly
                               ? t('Enter quota in tokens')

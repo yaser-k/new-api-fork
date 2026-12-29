@@ -24,6 +24,7 @@ import {
   formatQuotaWithCurrency,
   getCurrencyDisplay,
   getCurrencyFractionDigits,
+  getPurchaseDisplayType,
 } from './currency'
 
 // ============================================================================
@@ -131,6 +132,22 @@ export function formatQuota(
     digitsSmall: 4,
     abbreviate: true,
     locale,
+  })
+}
+
+/**
+ * Format quota that is for sale or was bought: a plan's allowance, a pack, an
+ * order (see `getPurchaseDisplayType`). Pass the interface locale as above.
+ */
+export function formatPurchaseQuota(
+  quota: number,
+  locale?: Intl.LocalesArgument
+): string {
+  return formatQuotaWithCurrency(quota, {
+    digitsLarge: 2,
+    digitsSmall: 4,
+    locale,
+    displayType: getPurchaseDisplayType(),
   })
 }
 

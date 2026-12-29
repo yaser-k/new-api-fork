@@ -69,6 +69,7 @@ import { toIntlLocale } from '@/i18n/languages'
 import {
   appendPercentSign,
   formatFixed,
+  formatPurchaseQuota,
   formatQuota,
   formatTimestampToDate,
 } from '@/lib/format'
@@ -635,7 +636,7 @@ export function SubscriptionPlansCard({
                   ? `${t('Quota Reset')}: ${formatResetPeriod(plan, t, locale)}`
                   : null,
                 totalAmount > 0
-                  ? `${t('Total Quota')}: ${formatQuota(totalAmount, locale)}`
+                  ? `${t('Total Quota')}: ${formatPurchaseQuota(totalAmount, locale)}`
                   : `${t('Total Quota')}: ${t('Unlimited')}`,
                 limit > 0
                   ? `${t('Purchase Limit')}: ${formatFixed(limit, 0, locale)}`
