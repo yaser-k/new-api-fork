@@ -5,6 +5,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -146,13 +148,23 @@ type upstreamCostRequest struct {
 	// firstAttempt, when set, is a failed attempt on another channel before
 	// the one that answers.
 	firstAttempt *upstreamCostRequest
+	// gathered: the upstream's stream is gathered into one answer for a
+	// client that asked for no stream, as a Responses upstream is for a
+	// client of another format.
+	gathered bool
+	// mayFail: the attempt may end in an error, which the outcome then names
+	// in place of a consume row.
+	mayFail bool
 }
 
 type upstreamCostOutcome struct {
 	log      model.Log
 	other    map[string]any
 	record   map[string]any // admin_info.upstream_cost of the consume row
+	withheld map[string]any // admin_info.withheld of the consume row
 	client   string
+	failure  string // the error of an attempt that mayFail
+	request  string // the request's id
 	userID   int
 	spent    int   // taken from the user's balance
 	keySpent int   // taken from the key's remaining quota
@@ -223,6 +235,8 @@ func relayUpstreamCostRequest(t *testing.T, db *gorm.DB, request upstreamCostReq
 	switch request.client {
 	case types.RelayFormatClaude:
 		path = "/v1/messages"
+	case types.RelayFormatGemini:
+		path = "/v1beta/models/m:streamGenerateContent"
 	case types.RelayFormatOpenAIResponses:
 		path, mode = "/v1/responses", relayconstant.RelayModeResponses
 	}
@@ -246,7 +260,7 @@ func relayUpstreamCostRequest(t *testing.T, db *gorm.DB, request upstreamCostReq
 		UserId: user.Id, TokenId: token.Id, TokenKey: token.Key, RequestId: name,
 		OriginModelName: "m", UsingGroup: group, UserGroup: "default",
 		UserSetting:     dto.UserSetting{BillingPreference: preference},
-		ForcePreConsume: true, StartTime: time.Now(), IsStream: request.stream, DisablePing: true,
+		ForcePreConsume: true, StartTime: time.Now(), IsStream: request.stream && !request.gathered, DisablePing: true,
 		RelayFormat: request.client, RelayMode: mode,
 		ClaudeConvertInfo: &relaycommon.ClaudeConvertInfo{LastMessagesType: relaycommon.LastMessageTypeNone},
 		PriceData: hosttypes.PriceData{ModelRatio: 1, CompletionRatio: 1, CacheRatio: 0.1,
@@ -275,15 +289,26 @@ func relayUpstreamCostRequest(t *testing.T, db *gorm.DB, request upstreamCostReq
 		if request.stream {
 			resp.Header.Set("Content-Type", "text/event-stream")
 		}
+		// A stream for a client of another format goes to the conversion
+		// the relay gives that pair of formats.
+		toResponses := request.client == types.RelayFormatOpenAIResponses
 		switch {
+		case request.upstream == responsesUpstream && request.gathered:
+			return openai.OaiResponsesToChatBufferedStreamHandler(c, info, resp)
+		case request.upstream == responsesUpstream && request.stream && !toResponses:
+			return openai.OaiResponsesToChatStreamHandler(c, info, resp)
 		case request.upstream == responsesUpstream && request.stream:
 			return openai.OaiResponsesStreamHandler(c, info, resp)
 		case request.upstream == responsesUpstream:
 			return openai.OaiResponsesHandler(c, info, resp)
+		case request.upstream == chatUpstream && request.stream && toResponses:
+			return openai.OaiChatToResponsesStreamHandler(c, info, resp)
 		case request.upstream == chatUpstream && request.stream:
 			return openai.OaiStreamHandler(c, info, resp)
 		case request.upstream == chatUpstream:
 			return openai.OpenaiHandler(c, info, resp)
+		case request.stream && toResponses:
+			return claude.ClaudeResponsesStreamHandler(c, resp, info)
 		case request.stream:
 			return claude.ClaudeStreamHandler(c, resp, info)
 		default:
@@ -295,15 +320,21 @@ func relayUpstreamCostRequest(t *testing.T, db *gorm.DB, request upstreamCostReq
 		require.NotNil(t, apiErr, "the first attempt must fail")
 	}
 	usage, apiErr := attempt(request)
+	outcome := upstreamCostOutcome{userID: user.Id, request: name}
+	if apiErr != nil && request.mayFail {
+		outcome.client, outcome.failure = recorder.Body.String(), apiErr.Error()
+		return outcome
+	}
 	require.Nil(t, apiErr)
 	require.NotNil(t, usage)
 	service.PostTextConsumeQuota(c, info, usage, nil)
 
-	outcome := upstreamCostOutcome{client: recorder.Body.String(), userID: user.Id}
+	outcome.client = recorder.Body.String()
 	require.NoError(t, db.Where("user_id = ? AND type = ?", user.Id, model.LogTypeConsume).Take(&outcome.log).Error)
 	require.NoError(t, common.UnmarshalJsonStr(outcome.log.Other, &outcome.other))
 	if adminInfo, ok := outcome.other["admin_info"].(map[string]any); ok {
 		outcome.record, _ = adminInfo["upstream_cost"].(map[string]any)
+		outcome.withheld, _ = adminInfo["withheld"].(map[string]any)
 	}
 	require.NoError(t, db.First(&user, user.Id).Error)
 	require.NoError(t, db.First(&token, token.Id).Error)
@@ -314,6 +345,78 @@ func relayUpstreamCostRequest(t *testing.T, db *gorm.DB, request upstreamCostReq
 		outcome.planUsed = subscription.AmountUsed
 	}
 	return outcome
+}
+
+// upstreamCostClocks are the times a converted answer is stamped with.
+var upstreamCostClocks = regexp.MustCompile(`"(created|created_at)":\d+`)
+
+// sent is what the client received, without what differs between two
+// requests of the same answer: the request's id and the gateway's clock.
+func (outcome upstreamCostOutcome) sent() string {
+	return upstreamCostClocks.ReplaceAllString(strings.ReplaceAll(outcome.client, outcome.request, "request"), `"$1":0`)
+}
+
+// The upstream of these tests also sends lines of its own that are no line of
+// the stream's format. upstreamCostForeignLine opens a stream: it names the
+// request and the key that paid, and no reader's path is in it. The receipt
+// before the end is the other.
+const upstreamCostForeignLine = `{"type":"response.vendor.request","object":"vendor.request","vendor":{"receipt_version":1,"phase":"opening",` +
+	`"request_id":"11111111-1111-4111-8111-111111111111","api_key_id":"22222222-2222-4222-8222-222222222222","requested_model":"m"}}`
+
+// assertNoForeignLine fails when sent holds a part of one of those lines: its
+// type, its envelope member or one of its ids.
+func assertNoForeignLine(t *testing.T, sent string, msgAndArgs ...any) {
+	t.Helper()
+	for _, part := range []string{"vendor", "receipt_version", "api_key_id", "requested_model",
+		"11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"} {
+		assert.NotContains(t, sent, part, msgAndArgs...)
+	}
+}
+
+// upstreamCostClients are the formats a client asks in.
+var upstreamCostClients = []struct {
+	name   string
+	format types.RelayFormat
+}{
+	{name: "a Chat Completions client", format: types.RelayFormatOpenAI},
+	{name: "a Messages client", format: types.RelayFormatClaude},
+	{name: "a Gemini client", format: types.RelayFormatGemini},
+	{name: "a Responses client", format: types.RelayFormatOpenAIResponses},
+}
+
+// upstreamCostLines are the data lines of a streamed answer of the upstream,
+// without the end marker.
+func upstreamCostLines(upstream upstreamCostUpstream, extra string) []string {
+	_, lines := sseEvents(upstreamCostAnswer(upstream, true, extra))
+	if lines[len(lines)-1] == "[DONE]" {
+		lines = lines[:len(lines)-1]
+	}
+	return lines
+}
+
+// upstreamCostWith returns lines with extra put before each of the places
+// named in at; len(lines) is the place after the last line.
+func upstreamCostWith(lines []string, extra string, at ...int) []string {
+	var mixed []string
+	for place := 0; place <= len(lines); place++ {
+		if slices.Contains(at, place) {
+			mixed = append(mixed, extra)
+		}
+		if place < len(lines) {
+			mixed = append(mixed, lines[place])
+		}
+	}
+	return mixed
+}
+
+// upstreamCostStream is the body of a stream of these data lines, ended by
+// the end marker when done is set and cut after the last line otherwise.
+func upstreamCostStream(done bool, lines ...string) string {
+	body := "data: " + strings.Join(lines, "\n\ndata: ") + "\n\n"
+	if done {
+		body += "data: [DONE]\n\n"
+	}
+	return body
 }
 
 // sseEvents returns the event names and the data lines a client received.
@@ -394,12 +497,27 @@ func TestUpstreamCostBillingSettingShape(t *testing.T) {
 		"empty group markups and no markup":       `{"markup_by_group":{},"readers":[` + reader + `]}`,
 		"a markup of zero beside group markups":   `{"markup":0,"markup_by_group":{"basic":1.5},"readers":[` + reader + `]}`,
 		"group markups and no readers":            `{"markup_by_group":{"basic":1.5}}`,
+
+		"event types that are a string":  `{"markup":1.1,"forward_event_types":"response.vendor.request","readers":[` + reader + `]}`,
+		"event types that are an object": `{"markup":1.1,"forward_event_types":{"response.vendor.request":true},"readers":[` + reader + `]}`,
+		"event types that are null":      `{"markup":1.1,"forward_event_types":null,"readers":[` + reader + `]}`,
+		"an event type that is a number": `{"markup":1.1,"forward_event_types":["response.vendor.request",7],"readers":[` + reader + `]}`,
+		"an event type that is null":     `{"markup":1.1,"forward_event_types":[null],"readers":[` + reader + `]}`,
+		"an event type that is a list":   `{"markup":1.1,"forward_event_types":[["response.vendor.request"]],"readers":[` + reader + `]}`,
+		"an empty event type":            `{"markup":1.1,"forward_event_types":["response.vendor.request",""],"readers":[` + reader + `]}`,
+		"a blank event type":             `{"markup":1.1,"forward_event_types":[" "],"readers":[` + reader + `]}`,
 	}
 	for name, setting := range malformed {
 		t.Run(name, func(t *testing.T) {
 			settings := `{"upstream_cost_billing":` + setting + `,"response_drop_fields":["billing"]}`
 			channel := &model.Channel{Type: constant.ChannelTypeOpenAI, OtherSettings: settings}
-			require.Error(t, channel.ValidateSettings(), "the channel must not be saved")
+			err := channel.ValidateSettings()
+			require.Error(t, err, "the channel must not be saved")
+			if strings.Contains(setting, "forward_event_types") {
+				// The refusal names the member and says what it takes.
+				assert.Contains(t, err.Error(), "upstream_cost_billing.forward_event_types")
+				assert.Contains(t, err.Error(), "a list of non-empty strings")
+			}
 			assert.Equal(t, []string{"billing"}, channel.GetOtherSettings().ResponseDropFields, "the channel's other settings still load")
 
 			outcome := relayUpstreamCostRequest(t, db, upstreamCostRequest{
@@ -420,6 +538,8 @@ func TestUpstreamCostBillingSettingShape(t *testing.T) {
 		"group markups alone":                              `{"upstream_cost_billing":{"markup_by_group":{"basic":1.5,"Basic":1.6},"readers":[` + reader + `]}}`,
 		"a markup and group markups":                       `{"upstream_cost_billing":{"markup":1.1,"markup_by_group":{"basic":1.5},"cap":true,"readers":[` + reader + `]}}`,
 		"a markup and empty group markups":                 `{"upstream_cost_billing":{"markup":1.1,"markup_by_group":{},"readers":[` + reader + `]}}`,
+		"no event types":                                   `{"upstream_cost_billing":{"markup":1.1,"forward_event_types":[],"readers":[` + reader + `]}}`,
+		"event types":                                      `{"upstream_cost_billing":{"markup":1.1,"forward_event_types":["response.vendor.request","vendor_note"],"readers":[` + reader + `]}}`,
 	} {
 		t.Run("accepted: "+name, func(t *testing.T) {
 			channel := &model.Channel{Type: constant.ChannelTypeOpenAI, OtherSettings: settings}
@@ -1137,5 +1257,468 @@ func TestUpstreamCostBillingOnResponsesAnswers(t *testing.T) {
 			assert.Equal(t, "tiered_expr", seen["billing_mode"], shape.name)
 			assert.Equal(t, float64(1), seen["group_ratio"], shape.name)
 		}
+	})
+}
+
+// While a channel charges by the upstream's cost, a data line of a Chat
+// Completions stream that is no line of that format reaches no client and no
+// conversion: the cost readers read it and nothing else does. The answer and
+// the charge are those of the same stream without it.
+func TestUpstreamCostForeignLinesOfAChatStream(t *testing.T) {
+	db := upstreamCostDB(t)
+	chunks := upstreamCostChatStreamLines
+	receipt := upstreamCostReceipt("final", "settled", "USD", upstreamCostReported)
+	relay := func(t *testing.T, client types.RelayFormat, settings string, answer string) upstreamCostOutcome {
+		t.Helper()
+		return relayUpstreamCostRequest(t, db, upstreamCostRequest{upstream: chatUpstream, client: client, stream: true, settings: settings, answer: answer})
+	}
+
+	t.Run("a Chat Completions client receives the upstream's first line without the setting and not with it", func(t *testing.T) {
+		answer := upstreamCostStream(true, upstreamCostWith(chunks, upstreamCostForeignLine, 0)...)
+		off := relay(t, types.RelayFormatOpenAI, `{}`, answer)
+		_, data := sseEvents(off.client)
+		require.NotEmpty(t, data)
+		assert.Equal(t, upstreamCostForeignLine, data[0], "a channel without the setting forwards every line")
+		assert.Equal(t, upstreamCostTableQuota, off.log.Quota)
+		assert.Nil(t, off.record)
+
+		on := relay(t, types.RelayFormatOpenAI, upstreamCostSetting, answer)
+		_, data = sseEvents(on.client)
+		require.NotEmpty(t, data)
+		assert.Equal(t, chunks[0], data[0], "the client's first data line is the stream's first chunk")
+		assertNoForeignLine(t, on.client)
+	})
+
+	placements := []struct {
+		name    string
+		lines   []string
+		receipt bool
+	}{
+		{name: "first", lines: upstreamCostWith(chunks, upstreamCostForeignLine, 0)},
+		{name: "in the middle", lines: upstreamCostWith(chunks, upstreamCostForeignLine, 1)},
+		{name: "last before the end marker", lines: upstreamCostWith(chunks, upstreamCostForeignLine, len(chunks))},
+		{name: "twice", lines: upstreamCostWith(chunks, upstreamCostForeignLine, 0, 2)},
+		{name: "first, with the receipt that carries the cost last", lines: append(upstreamCostWith(chunks, upstreamCostForeignLine, 0), receipt), receipt: true},
+	}
+	for _, client := range upstreamCostClients {
+		t.Run(client.name, func(t *testing.T) {
+			// The same stream without a line of the upstream's own.
+			plain := relay(t, client.format, upstreamCostSetting, upstreamCostStream(true, chunks...))
+			require.Equal(t, upstreamCostTableQuota, plain.log.Quota)
+			require.Equal(t, map[string]any{"reason": "no_reader_matched"}, plain.record)
+			require.Contains(t, plain.client, "hello")
+			require.Contains(t, plain.client, " there")
+			if client.format == types.RelayFormatOpenAI {
+				require.True(t, strings.HasSuffix(plain.client, "data: [DONE]\n\n"))
+			}
+
+			for _, placement := range placements {
+				outcome := relay(t, client.format, upstreamCostSetting, upstreamCostStream(true, placement.lines...))
+				// Every chunk in order, the text whole, the closing events
+				// and the end marker of the client's format.
+				assert.Equal(t, plain.sent(), outcome.sent(), placement.name)
+				assertNoForeignLine(t, outcome.client, placement.name)
+				assert.Equal(t, plain.log.PromptTokens, outcome.log.PromptTokens, placement.name)
+				assert.Equal(t, plain.log.CompletionTokens, outcome.log.CompletionTokens, placement.name)
+				if !placement.receipt {
+					assert.Equal(t, upstreamCostTableQuota, outcome.log.Quota, placement.name)
+					assert.Equal(t, upstreamCostTableQuota, outcome.spent, placement.name)
+					assert.Equal(t, plain.record, outcome.record, placement.name)
+					continue
+				}
+				assert.Equal(t, upstreamCostCharged, outcome.log.Quota, placement.name)
+				assert.Equal(t, upstreamCostCharged, outcome.spent, placement.name)
+				assert.Equal(t, map[string]any{"cost_usd": "0.000157", "markup": 1.1, "capped": false}, outcome.record, placement.name)
+
+				// The caller's own log row holds none of it either, and
+				// none of the administrator's.
+				logs, _, err := model.GetUserLogs(outcome.userID, model.LogFilter{}, 0, 10)
+				require.NoError(t, err)
+				require.Len(t, logs, 1)
+				assertNoForeignLine(t, logs[0].Other, placement.name)
+				for _, withheld := range []string{"admin_info", "upstream_cost", "cost_usd", "0.000157", "markup", "capped"} {
+					assert.NotContains(t, logs[0].Other, withheld, placement.name)
+					assert.NotContains(t, outcome.client, withheld, placement.name)
+				}
+			}
+		})
+	}
+
+	t.Run("a data line that is no JSON object is forwarded without the setting and withheld with it", func(t *testing.T) {
+		plain := relay(t, types.RelayFormatOpenAI, upstreamCostSetting, upstreamCostStream(true, chunks...))
+		for _, line := range []string{`"keepalive"`, `["keepalive"]`, `7`, `null`, `keepalive`} {
+			answer := upstreamCostStream(true, upstreamCostWith(chunks, line, 1)...)
+			off := relay(t, types.RelayFormatOpenAI, `{}`, answer)
+			_, data := sseEvents(off.client)
+			assert.Contains(t, data, line)
+			on := relay(t, types.RelayFormatOpenAI, upstreamCostSetting, answer)
+			assert.Equal(t, plain.sent(), on.sent(), line)
+			assert.Equal(t, plain.log.Quota, on.log.Quota, line)
+		}
+	})
+
+	t.Run("an error line of the upstream is handed on as without the setting", func(t *testing.T) {
+		const failed = `{"error":{"message":"the model is overloaded","type":"server_error","code":"overloaded"}}`
+		answer := upstreamCostStream(true, chunks[0], failed)
+		for _, client := range upstreamCostClients {
+			request := upstreamCostRequest{upstream: chatUpstream, client: client.format, stream: true, settings: `{}`, answer: answer, mayFail: true}
+			off := relayUpstreamCostRequest(t, db, request)
+			request.settings = upstreamCostSetting
+			on := relayUpstreamCostRequest(t, db, request)
+			assert.Equal(t, off.sent(), on.sent(), client.name)
+			assert.Equal(t, off.failure, on.failure, client.name)
+			assert.Equal(t, off.log.Quota, on.log.Quota, client.name)
+			if client.format == types.RelayFormatOpenAI {
+				assert.Contains(t, on.client, `{"error":{"message":"the model is overloaded"`)
+			}
+		}
+	})
+
+	t.Run("a stream cut after a foreign first line is charged the table charge", func(t *testing.T) {
+		for _, client := range upstreamCostClients {
+			request := upstreamCostRequest{upstream: chatUpstream, client: client.format, stream: true, settings: upstreamCostSetting, mayFail: true}
+			request.answer = upstreamCostStream(false, chunks[0])
+			plain := relayUpstreamCostRequest(t, db, request)
+			request.answer = upstreamCostStream(false, upstreamCostForeignLine, chunks[0])
+			cut := relayUpstreamCostRequest(t, db, request)
+			assert.Equal(t, plain.sent(), cut.sent(), client.name)
+			assertNoForeignLine(t, cut.client, client.name)
+			assert.Equal(t, plain.failure, cut.failure, client.name)
+			assert.Equal(t, plain.log.Quota, cut.log.Quota, client.name)
+			assert.Equal(t, plain.spent, cut.spent, client.name)
+			assert.Equal(t, plain.record, cut.record, client.name)
+			if plain.failure == "" {
+				assert.Positive(t, cut.log.Quota, client.name)
+				assert.Equal(t, map[string]any{"reason": "no_reader_matched"}, cut.record, client.name)
+			}
+
+			// Cut before any line of the format: the stream is one without
+			// an event.
+			request.answer = ""
+			none := relayUpstreamCostRequest(t, db, request)
+			request.answer = upstreamCostStream(false, upstreamCostForeignLine)
+			only := relayUpstreamCostRequest(t, db, request)
+			assert.Equal(t, none.sent(), only.sent(), client.name)
+			assertNoForeignLine(t, only.client, client.name)
+			assert.Equal(t, none.failure, only.failure, client.name)
+			assert.Equal(t, none.log.Quota, only.log.Quota, client.name)
+			assert.Equal(t, none.record, only.record, client.name)
+		}
+	})
+}
+
+// The same on a Messages stream: an event whose type is none of the format's
+// is read by the cost readers alone, and every event of the format arrives
+// as it does without the setting.
+func TestUpstreamCostForeignEventsOfAMessagesStream(t *testing.T) {
+	db := upstreamCostDB(t)
+	// Every event type of the format but the error, which ends a stream.
+	events := upstreamCostWith(upstreamCostLines(messagesUpstream, upstreamCostBillingMember("settled", "USD", upstreamCostReported)), `{"type":"ping"}`, 1)
+	relay := func(t *testing.T, client types.RelayFormat, settings string, lines ...string) upstreamCostOutcome {
+		t.Helper()
+		return relayUpstreamCostRequest(t, db, upstreamCostRequest{upstream: messagesUpstream, client: client, stream: true, settings: settings, answer: upstreamCostStream(false, lines...)})
+	}
+
+	t.Run("every event type of the format arrives, and an unknown one without the setting alone", func(t *testing.T) {
+		mixed := upstreamCostWith(events, upstreamCostForeignLine, 0)
+		off := relay(t, types.RelayFormatClaude, `{}`, mixed...)
+		names, data := sseEvents(off.client)
+		assert.Equal(t, mixed, data, "a channel without the setting forwards every event")
+		assert.Equal(t, upstreamCostTableQuota, off.log.Quota)
+
+		on := relay(t, types.RelayFormatClaude, upstreamCostSetting, mixed...)
+		names, data = sseEvents(on.client)
+		assert.Equal(t, events, data)
+		assert.Equal(t, []string{"message_start", "ping", "content_block_start", "content_block_delta", "content_block_stop", "message_delta", "message_stop"}, names)
+		assert.Equal(t, upstreamCostCharged, on.log.Quota)
+	})
+
+	for _, client := range upstreamCostClients {
+		t.Run(client.name, func(t *testing.T) {
+			plain := relay(t, client.format, upstreamCostSetting, events...)
+			require.Contains(t, plain.client, "hello there")
+			assert.Equal(t, upstreamCostCharged, plain.log.Quota, "the cost is read from the event that states it")
+			for name, at := range map[string][]int{"first": {0}, "in the middle": {3}, "last": {len(events)}, "twice": {0, len(events) - 1}} {
+				outcome := relay(t, client.format, upstreamCostSetting, upstreamCostWith(events, upstreamCostForeignLine, at...)...)
+				assert.Equal(t, plain.sent(), outcome.sent(), name)
+				assertNoForeignLine(t, outcome.client, name)
+				assert.Equal(t, upstreamCostCharged, outcome.log.Quota, name)
+				assert.Equal(t, upstreamCostCharged, outcome.spent, name)
+				assert.Equal(t, map[string]any{"cost_usd": "0.000157", "markup": 1.1, "capped": false}, outcome.record, name)
+				assert.Equal(t, 1000, outcome.log.PromptTokens, name)
+				assert.Equal(t, 500, outcome.log.CompletionTokens, name)
+			}
+		})
+	}
+
+	t.Run("an error event of the upstream is handed on as without the setting", func(t *testing.T) {
+		const failed = `{"type":"error","error":{"type":"overloaded_error","message":"the model is overloaded"}}`
+		// An error line that names no type is the upstream's error too.
+		const untyped = `{"error":{"type":"overloaded_error","message":"the model is overloaded"}}`
+		for _, lines := range [][]string{{failed}, {events[0], failed}, append(events[:4:4], failed), {events[0], untyped}} {
+			for _, client := range upstreamCostClients {
+				request := upstreamCostRequest{upstream: messagesUpstream, client: client.format, stream: true, settings: `{}`, answer: upstreamCostStream(false, lines...), mayFail: true}
+				off := relayUpstreamCostRequest(t, db, request)
+				request.settings = upstreamCostSetting
+				on := relayUpstreamCostRequest(t, db, request)
+				assert.Equal(t, off.sent(), on.sent(), client.name)
+				assert.Equal(t, off.failure, on.failure, client.name)
+				assert.Equal(t, off.log.Quota, on.log.Quota, client.name)
+				assert.Contains(t, on.client+on.failure, "overloaded", client.name)
+			}
+		}
+	})
+}
+
+// The same on a Responses stream, where an administrator may name event
+// types the gateway's list does not hold: those are forwarded like an event
+// of the format.
+func TestUpstreamCostForeignEventsOfAResponsesStream(t *testing.T) {
+	db := upstreamCostDB(t)
+	const (
+		reader  = `"readers":[{"path":"response.billing.billed_cost_usd","require":{"type":"response.completed","response.billing.status":"settled","response.billing.currency":"USD"}}]`
+		setting = `{"upstream_cost_billing":{"markup":1.1,` + reader + `}}`
+	)
+	events := upstreamCostLines(responsesUpstream, upstreamCostBillingMember("settled", "USD", upstreamCostReported))
+	require.Len(t, events, 3)
+	// The receipt states another cost, in a member no reader names.
+	receipt := upstreamCostReceipt("final", "settled", "USD", `"0.5"`)
+	// The upstream's own lines open and close the stream, or stand in it.
+	around := append(upstreamCostWith(events, upstreamCostForeignLine, 0), receipt)
+	within := []string{events[0], upstreamCostForeignLine, events[1], receipt, events[2]}
+	names := []string{"response.created", "response.output_text.delta", "response.completed"}
+	relay := func(t *testing.T, client types.RelayFormat, settings string, lines ...string) upstreamCostOutcome {
+		t.Helper()
+		return relayUpstreamCostRequest(t, db, upstreamCostRequest{upstream: responsesUpstream, client: client, stream: true, settings: settings, answer: upstreamCostStream(true, lines...)})
+	}
+	costRecord := map[string]any{"cost_usd": "0.000157", "markup": 1.1, "capped": false}
+
+	t.Run("without the setting every event is forwarded", func(t *testing.T) {
+		off := relay(t, types.RelayFormatOpenAIResponses, `{}`, within...)
+		_, data := sseEvents(off.client)
+		assert.Equal(t, within, data)
+		assert.Equal(t, upstreamCostTableQuota, off.log.Quota)
+		assert.Nil(t, off.record)
+
+		off = relay(t, types.RelayFormatOpenAIResponses, `{}`, around...)
+		_, data = sseEvents(off.client)
+		// The stream is read up to the event that completes the response.
+		assert.Equal(t, around[:4], data)
+	})
+
+	t.Run("a Responses client receives every event of the format in order and no other", func(t *testing.T) {
+		for name, lines := range map[string][]string{"first and last": around, "in the middle": within} {
+			outcome := relay(t, types.RelayFormatOpenAIResponses, setting, lines...)
+			sent, data := sseEvents(outcome.client)
+			assert.Equal(t, events, data, name)
+			assert.Equal(t, names, sent, name)
+			assertNoForeignLine(t, outcome.client, name)
+			// Usage and cost are read from the last event.
+			assert.Equal(t, upstreamCostCharged, outcome.log.Quota, name)
+			assert.Equal(t, upstreamCostCharged, outcome.spent, name)
+			assert.Equal(t, costRecord, outcome.record, name)
+			assert.Equal(t, 1000, outcome.log.PromptTokens, name)
+			assert.Equal(t, 500, outcome.log.CompletionTokens, name)
+		}
+	})
+
+	t.Run("an event type the channel names is forwarded without the members the channel removes", func(t *testing.T) {
+		listed := `{"response_drop_fields":["vendor.api_key_id","response.billing"],"upstream_cost_billing":{"markup":1.1,"forward_event_types":["response.vendor.request"],` + reader + `}}`
+		outcome := relay(t, types.RelayFormatOpenAIResponses, listed, within...)
+		sent, data := sseEvents(outcome.client)
+		clean := upstreamCostLines(responsesUpstream, "")
+		assert.Equal(t, []string{
+			clean[0],
+			strings.Replace(upstreamCostForeignLine, `"api_key_id":"22222222-2222-4222-8222-222222222222",`, "", 1),
+			clean[1], clean[2],
+		}, data, "the receipt, which the channel does not name, stays withheld")
+		assert.Equal(t, []string{"response.created", "response.vendor.request", "response.output_text.delta", "response.completed"}, sent)
+		assert.Equal(t, upstreamCostCharged, outcome.log.Quota)
+		assert.Equal(t, costRecord, outcome.record)
+
+		// An empty list is no list.
+		empty := strings.Replace(setting, `"markup":1.1,`, `"markup":1.1,"forward_event_types":[],`, 1)
+		none := relay(t, types.RelayFormatOpenAIResponses, empty, within...)
+		_, data = sseEvents(none.client)
+		assert.Equal(t, events, data)
+		assert.Equal(t, upstreamCostCharged, none.log.Quota)
+	})
+
+	t.Run("a client of another format receives the answer of the same stream without them", func(t *testing.T) {
+		for _, client := range upstreamCostClients[:3] {
+			for _, gathered := range []bool{false, true} {
+				if gathered && client.format != types.RelayFormatOpenAI {
+					continue
+				}
+				request := upstreamCostRequest{upstream: responsesUpstream, client: client.format, stream: true, gathered: gathered, settings: setting}
+				request.answer = upstreamCostStream(true, events...)
+				plain := relayUpstreamCostRequest(t, db, request)
+				require.Contains(t, plain.client, "hello there", client.name)
+				assert.Equal(t, upstreamCostCharged, plain.log.Quota, client.name)
+				for _, lines := range [][]string{around, within} {
+					request.answer = upstreamCostStream(true, lines...)
+					outcome := relayUpstreamCostRequest(t, db, request)
+					assert.Equal(t, plain.sent(), outcome.sent(), client.name)
+					assertNoForeignLine(t, outcome.client, client.name)
+					assert.Equal(t, upstreamCostCharged, outcome.log.Quota, client.name)
+					assert.Equal(t, costRecord, outcome.record, client.name)
+					assert.Equal(t, 1000, outcome.log.PromptTokens, client.name)
+					assert.Equal(t, 500, outcome.log.CompletionTokens, client.name)
+				}
+			}
+		}
+	})
+
+	t.Run("a stream cut after a foreign first line is charged the table charge", func(t *testing.T) {
+		for _, client := range upstreamCostClients {
+			request := upstreamCostRequest{upstream: responsesUpstream, client: client.format, stream: true, settings: setting, mayFail: true}
+			request.answer = upstreamCostStream(false, events[:2]...)
+			plain := relayUpstreamCostRequest(t, db, request)
+			request.answer = upstreamCostStream(false, upstreamCostWith(events[:2], upstreamCostForeignLine, 0)...)
+			cut := relayUpstreamCostRequest(t, db, request)
+			assert.Equal(t, plain.sent(), cut.sent(), client.name)
+			assertNoForeignLine(t, cut.client, client.name)
+			assert.Equal(t, plain.failure, cut.failure, client.name)
+			assert.Equal(t, plain.log.Quota, cut.log.Quota, client.name)
+			assert.Equal(t, plain.record, cut.record, client.name)
+			if plain.failure == "" {
+				assert.Positive(t, cut.log.Quota, client.name)
+				assert.Equal(t, map[string]any{"reason": "no_reader_matched"}, cut.record, client.name)
+			}
+		}
+	})
+}
+
+// An administrator can tell what a channel's upstream_cost_billing kept from
+// a client: the administrator's half of the consume row counts the withheld
+// lines of the request by event type, and holds nothing else of them.
+func TestUpstreamCostWithheldLinesAreCountedForTheAdministrator(t *testing.T) {
+	db := upstreamCostDB(t)
+	const (
+		reader  = `"readers":[{"path":"response.billing.billed_cost_usd","require":{"type":"response.completed","response.billing.status":"settled","response.billing.currency":"USD"}}]`
+		setting = `{"upstream_cost_billing":{"markup":1.1,` + reader + `}}`
+	)
+	receipt := upstreamCostReceipt("final", "settled", "USD", upstreamCostReported)
+	chat := upstreamCostChatStreamLines
+	messages := upstreamCostLines(messagesUpstream, upstreamCostBillingMember("settled", "USD", upstreamCostReported))
+	responses := upstreamCostLines(responsesUpstream, upstreamCostBillingMember("settled", "USD", upstreamCostReported))
+	relay := func(t *testing.T, upstream upstreamCostUpstream, client types.RelayFormat, settings string, lines ...string) upstreamCostOutcome {
+		t.Helper()
+		return relayUpstreamCostRequest(t, db, upstreamCostRequest{upstream: upstream, client: client, stream: true, settings: settings,
+			answer: upstreamCostStream(upstream != messagesUpstream, lines...)})
+	}
+	// Lines of the upstream's own beside a Chat Completions stream: two that
+	// name a type, one object that names none, and three that are no object.
+	mixed := append(upstreamCostWith(upstreamCostWith(upstreamCostWith(upstreamCostWith(chat,
+		upstreamCostForeignLine, 0), `{"note":"keepalive"}`, 1), `"keepalive"`, 2), `["keepalive"]`, 3), `keepalive`, receipt)
+
+	t.Run("a channel without the setting, and a stream that held only its format, have no count", func(t *testing.T) {
+		off := relay(t, chatUpstream, types.RelayFormatOpenAI, `{}`, mixed...)
+		_, data := sseEvents(off.client)
+		for _, line := range []string{upstreamCostForeignLine, `{"note":"keepalive"}`, `"keepalive"`, `["keepalive"]`, `keepalive`, receipt} {
+			assert.Contains(t, data, line, "a channel without the setting forwards every line")
+		}
+		assert.NotContains(t, off.log.Other, "withheld")
+
+		for upstream, lines := range map[upstreamCostUpstream][]string{chatUpstream: chat, messagesUpstream: messages, responsesUpstream: responses} {
+			plain := relay(t, upstream, types.RelayFormatOpenAI, upstreamCostSetting, lines...)
+			require.NotNil(t, plain.record)
+			assert.NotContains(t, plain.log.Other, "withheld")
+		}
+	})
+
+	t.Run("the lines kept from a Chat Completions stream are counted by type, untyped or no object", func(t *testing.T) {
+		for _, client := range upstreamCostClients {
+			outcome := relay(t, chatUpstream, client.format, upstreamCostSetting, mixed...)
+			assert.Equal(t, map[string]any{
+				"response.vendor.request": 1.0, "response.vendor.receipt": 1.0, "(untyped)": 1.0, "(not an object)": 3.0,
+			}, outcome.withheld, client.name)
+			assert.Equal(t, upstreamCostCharged, outcome.log.Quota, client.name)
+			assert.Equal(t, map[string]any{"cost_usd": "0.000157", "markup": 1.1, "capped": false}, outcome.record, client.name)
+			assertNoForeignLine(t, outcome.client, client.name)
+			assert.NotContains(t, outcome.client, "withheld", client.name)
+
+			// Nothing of the lines but their types is in the row.
+			for _, content := range []string{"receipt_version", "api_key_id", "requested_model", "keepalive",
+				"11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"} {
+				assert.NotContains(t, outcome.log.Other, content, client.name)
+			}
+
+			// The caller's own row has no count.
+			logs, _, err := model.GetUserLogs(outcome.userID, model.LogFilter{}, 0, 10)
+			require.NoError(t, err)
+			require.Len(t, logs, 1)
+			assert.NotContains(t, logs[0].Other, "withheld", client.name)
+			assert.NotContains(t, logs[0].Other, "vendor", client.name)
+			assert.NotContains(t, logs[0].Other, "(untyped)", client.name)
+		}
+	})
+
+	t.Run("the events kept from a Messages stream are counted", func(t *testing.T) {
+		for _, client := range upstreamCostClients {
+			outcome := relay(t, messagesUpstream, client.format, upstreamCostSetting, upstreamCostWith(messages, upstreamCostForeignLine, 0, 3)...)
+			assert.Equal(t, map[string]any{"response.vendor.request": 2.0}, outcome.withheld, client.name)
+			assert.Equal(t, upstreamCostCharged, outcome.log.Quota, client.name)
+		}
+	})
+
+	t.Run("the events kept from a Responses stream are counted, streamed or gathered", func(t *testing.T) {
+		within := []string{responses[0], upstreamCostForeignLine, responses[1], receipt, responses[2]}
+		for _, client := range upstreamCostClients {
+			outcome := relay(t, responsesUpstream, client.format, setting, within...)
+			assert.Equal(t, map[string]any{"response.vendor.request": 1.0, "response.vendor.receipt": 1.0}, outcome.withheld, client.name)
+			assert.Equal(t, upstreamCostCharged, outcome.log.Quota, client.name)
+		}
+		gathered := relayUpstreamCostRequest(t, db, upstreamCostRequest{upstream: responsesUpstream, client: types.RelayFormatOpenAI, stream: true, gathered: true,
+			settings: setting, answer: upstreamCostStream(true, within...)})
+		assert.Equal(t, map[string]any{"response.vendor.request": 1.0, "response.vendor.receipt": 1.0}, gathered.withheld)
+
+		// An event type the channel names is forwarded, so it is not counted.
+		listed := strings.Replace(setting, `"markup":1.1,`, `"markup":1.1,"forward_event_types":["response.vendor.request"],`, 1)
+		forwarded := relay(t, responsesUpstream, types.RelayFormatOpenAIResponses, listed, within...)
+		assert.Equal(t, map[string]any{"response.vendor.receipt": 1.0}, forwarded.withheld)
+	})
+
+	t.Run("the count is bounded: sixteen types, names of sixty-four characters, the rest under one key", func(t *testing.T) {
+		lines := []string{responses[0], responses[1]}
+		// The first type is seventy characters of two bytes each, and is
+		// withheld three times.
+		long := fmt.Sprintf(`{"type":%q}`, strings.Repeat("é", 70))
+		lines = append(lines, long, long, long)
+		want := map[string]any{strings.Repeat("é", 64): 3.0}
+		// Twenty more types: fifteen are named, five are the rest.
+		for i := range 20 {
+			lines = append(lines, fmt.Sprintf(`{"type":"response.vendor.t%02d","text":"kept out of the row"}`, i))
+			if i < 15 {
+				want[fmt.Sprintf("response.vendor.t%02d", i)] = 1.0
+			}
+		}
+		want["(other)"] = 5.0
+		// A named type is still counted under its name after that, and so
+		// are the lines that name none.
+		lines = append(lines, `{"type":"response.vendor.t00"}`, `{"type":7}`, `{"type":""}`, `{"other":true}`, `7`, `null`)
+		want["response.vendor.t00"] = 2.0
+		want["(untyped)"] = 3.0
+		want["(not an object)"] = 2.0
+		lines = append(lines, responses[2])
+
+		outcome := relay(t, responsesUpstream, types.RelayFormatOpenAIResponses, setting, lines...)
+		assert.Equal(t, want, outcome.withheld)
+		assert.Len(t, outcome.withheld, 19)
+		assert.NotContains(t, outcome.log.Other, "kept out of the row")
+		assert.NotContains(t, outcome.log.Other, strings.Repeat("é", 65))
+		_, data := sseEvents(outcome.client)
+		assert.Equal(t, responses, data)
+		assert.Equal(t, upstreamCostCharged, outcome.log.Quota)
+	})
+
+	t.Run("the lines of a failed attempt on another channel are not counted", func(t *testing.T) {
+		// The first channel's stream is refused after a line of its own.
+		failed := &upstreamCostRequest{upstream: messagesUpstream, client: types.RelayFormatClaude, stream: true, settings: upstreamCostSetting,
+			answer: upstreamCostStream(false, upstreamCostForeignLine, `{"type":"error","error":{"type":"overloaded_error","message":"the model is overloaded"}}`)}
+		outcome := relayUpstreamCostRequest(t, db, upstreamCostRequest{upstream: messagesUpstream, client: types.RelayFormatClaude, stream: true,
+			settings: upstreamCostSetting, answer: upstreamCostStream(false, messages...), firstAttempt: failed})
+		assert.Equal(t, upstreamCostCharged, outcome.log.Quota)
+		assert.NotContains(t, outcome.log.Other, "withheld")
 	})
 }

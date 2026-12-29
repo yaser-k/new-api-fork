@@ -2,6 +2,7 @@ package dto
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/url"
@@ -187,6 +188,12 @@ type UpstreamCostBilling struct {
 	Readers []UpstreamCostReader `json:"readers"`
 	// Cap keeps the charge at or below the table charge.
 	Cap bool `json:"cap,omitempty"`
+	// ForwardEventTypes names event types of the upstream's own that a
+	// Messages or Responses stream forwards although they are none of the
+	// stream's format. While the setting is in force, an event of any other
+	// type that the format does not have is read by the readers and kept
+	// from the client.
+	ForwardEventTypes []string `json:"forward_event_types,omitempty"`
 	// malformed is why the saved value cannot be used; such a setting is off.
 	malformed error
 }
@@ -227,6 +234,7 @@ func parseUpstreamCostBilling(data []byte) (UpstreamCostBilling, error) {
 	var markup *float64
 	var markupByGroup map[string]*float64
 	var readers []map[string]json.RawMessage
+	var forwardEventTypes []*string
 	_, hasMarkup := members["markup"]
 	for member, value := range members {
 		var err error
@@ -239,6 +247,10 @@ func parseUpstreamCostBilling(data []byte) (UpstreamCostBilling, error) {
 			err = kitutil.Unmarshal(value, &readers)
 		case "cap":
 			err = kitutil.Unmarshal(value, &billing.Cap)
+		case "forward_event_types":
+			if kitutil.Unmarshal(value, &forwardEventTypes) != nil || strings.TrimSpace(string(value)) == "null" {
+				return billing, errForwardEventTypes
+			}
 		default:
 			err = fmt.Errorf("unknown member")
 		}
@@ -263,6 +275,12 @@ func parseUpstreamCostBilling(data []byte) (UpstreamCostBilling, error) {
 			return billing, fmt.Errorf("upstream_cost_billing.markup must be a finite number above 0")
 		}
 		billing.Markup = *markup
+	}
+	for _, eventType := range forwardEventTypes {
+		if eventType == nil || strings.TrimSpace(*eventType) == "" {
+			return billing, errForwardEventTypes
+		}
+		billing.ForwardEventTypes = append(billing.ForwardEventTypes, *eventType)
 	}
 	if len(readers) == 0 {
 		return billing, fmt.Errorf("upstream_cost_billing.readers must list at least one reader")
@@ -301,6 +319,10 @@ func parseUpstreamCostBilling(data []byte) (UpstreamCostBilling, error) {
 	}
 	return billing, nil
 }
+
+// errForwardEventTypes refuses a forward_event_types that is no list of
+// event type names.
+var errForwardEventTypes = errors.New("upstream_cost_billing.forward_event_types must be a list of non-empty strings")
 
 // ValidateUpstreamCostBilling refuses a malformed upstream_cost_billing where
 // a channel is saved.
