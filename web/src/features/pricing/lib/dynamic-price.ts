@@ -16,10 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import {
-  formatBillingCurrencyFromUSD,
-  isCurrencyDisplayEnabled,
-} from '@/lib/currency'
+import { isCurrencyDisplayEnabled } from '@/lib/currency'
 
 import { TOKEN_UNIT_DIVISORS } from '../constants'
 import type {
@@ -57,6 +54,7 @@ import {
 } from './group-prices'
 import { getDisplayGroupRatio } from './model-helpers'
 import { withPluginPricing } from './plugin-pricing'
+import { formatListedPrice } from './price'
 import {
   evaluateTaskVisualConfig,
   getTaskNumberFields,
@@ -77,6 +75,11 @@ export type DynamicPriceOptions = {
   group?: string
   usageSchema?: BillingUsageSchema
   now?: Date
+  /**
+   * Keep the decimals of a quota price of any size. The usage log sets it: a
+   * price there explains a charge, where the pricing pages list it.
+   */
+  exactQuota?: boolean
 }
 
 export type DynamicPriceLabelKind = 'i18n' | 'schema'
@@ -272,11 +275,12 @@ export function formatDynamicUnitPrice(
     usdExchangeRate
   )
 
-  return formatBillingCurrencyFromUSD(displayPrice, {
+  return formatListedPrice(displayPrice, {
     showSymbol: options.showCurrencySymbol ?? true,
     digitsLarge: 4,
     digitsSmall: 6,
     abbreviate: false,
+    exactQuota: options.exactQuota,
   })
 }
 
@@ -295,11 +299,12 @@ export function formatTaskUsageUnitPrice(
     usdExchangeRate
   )
 
-  return formatBillingCurrencyFromUSD(displayPrice, {
+  return formatListedPrice(displayPrice, {
     showSymbol: options.showCurrencySymbol ?? true,
     digitsLarge: 4,
     digitsSmall: 6,
     abbreviate: false,
+    exactQuota: options.exactQuota,
   })
 }
 

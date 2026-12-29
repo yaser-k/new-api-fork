@@ -32,7 +32,7 @@ import {
 import type { PricingModel } from '../types'
 
 // $3 input and $12 output per 1M tokens. One US dollar is 500,000 quota, so
-// 1K input tokens use 1,500 quota and 1K output tokens 6,000.
+// 1M input tokens use 1,500,000 quota and 1M output tokens 6,000,000.
 function pricingModel(overrides: Partial<PricingModel> = {}): PricingModel {
   return {
     id: 1,
@@ -79,20 +79,21 @@ afterEach(() => {
 })
 
 describe('model price cell on a site that counts balance in quota', () => {
-  it('shows the quota 1K tokens use, not a US dollar price', () => {
+  it('shows the quota 1M tokens use, not a US dollar price', () => {
     const cell = renderCell(pricingModel())
+
+    expect(screen.getByText('1,500,000')).toBeVisible()
+    expect(screen.getByText('6,000,000')).toBeVisible()
+    expect(screen.getByText('units / 1M tokens')).toBeVisible()
+    expect(cell).not.toHaveTextContent(/USD|\$/)
+  })
+
+  it('shows the per 1K tokens view when it is asked for', () => {
+    renderCell(pricingModel(), { tokenUnit: 'K' })
 
     expect(screen.getByText('1,500')).toBeVisible()
     expect(screen.getByText('6,000')).toBeVisible()
     expect(screen.getByText('units / 1K tokens')).toBeVisible()
-    expect(cell).not.toHaveTextContent(/USD|\$/)
-  })
-
-  it('keeps the per 1M tokens view when it is asked for', () => {
-    renderCell(pricingModel(), { tokenUnit: 'M' })
-
-    expect(screen.getByText('1,500,000')).toBeVisible()
-    expect(screen.getByText('units / 1M tokens')).toBeVisible()
   })
 
   it('shows the quota one request uses for a model priced per request', () => {
@@ -110,8 +111,8 @@ describe('model price cell on a site that counts balance in quota', () => {
       usdExchangeRate: 7.3,
     })
 
-    expect(screen.getByText('1,500')).toBeVisible()
-    expect(screen.getByText('6,000')).toBeVisible()
+    expect(screen.getByText('1,500,000')).toBeVisible()
+    expect(screen.getByText('6,000,000')).toBeVisible()
   })
 })
 
@@ -124,5 +125,71 @@ describe('model card on a site that counts balance in quota', () => {
     expect(screen.getByText('1,500 units')).toBeVisible()
     expect(screen.getByText('6,000 units')).toBeVisible()
     expect(card).not.toHaveTextContent(/USD|\$/)
+  })
+})
+
+// `ratio` is a model ratio and `usd` a US dollar price of a billing
+// expression, both per 1M tokens: they use the same quota.
+describe.each([
+  {
+    quota: '116,999.9999',
+    ratio: 0.1169999999,
+    usd: 0.2339999998,
+    listed: '117,000',
+  },
+  { quota: '3,217.5', ratio: 0.0032175, usd: 0.006435, listed: '3,218' },
+  { quota: '1,000', ratio: 0.001, usd: 0.002, listed: '1,000' },
+  { quota: '999.6', ratio: 0.0009996, usd: 0.0019992, listed: '999.6' },
+  { quota: '1.463', ratio: 0.000001463, usd: 0.000002926, listed: '1.463' },
+])(
+  'a listed price of $quota quota on a site that counts balance in quota',
+  ({ ratio, usd, listed }) => {
+    const priced = {
+      'a ratio': { model_ratio: ratio },
+      'a tiered billing expression': {
+        billing_mode: 'tiered_expr',
+        billing_expr: `len <= 200000 ? tier("short", p * ${usd.toFixed(12)} + c * 12) : tier("long", p * 6 + c * 24)`,
+      },
+    }
+
+    it.each(['a ratio', 'a tiered billing expression'] as const)(
+      `reads ${listed} by %s, with the unit word on the card and without it in the cell`,
+      (by) => {
+        render(<ModelCard model={pricingModel(priced[by])} onClick={vi.fn()} />)
+        renderCell(pricingModel(priced[by]))
+
+        expect(screen.getByText(`${listed} units`)).toBeVisible()
+        expect(screen.getByText(listed)).toBeVisible()
+      }
+    )
+  }
+)
+
+describe('other listed prices on a site that counts balance in quota', () => {
+  it('keeps the decimals of a cheap model in the per 1K tokens view', () => {
+    renderCell(pricingModel({ model_ratio: 0.0032175 }), { tokenUnit: 'K' })
+
+    expect(screen.getByText('3.2175')).toBeVisible()
+    expect(screen.getByText('12.87')).toBeVisible()
+  })
+
+  it('writes a price per request of 1,000 quota or more as a whole number', () => {
+    renderCell(pricingModel({ quota_type: 1, model_price: 0.0041235 }))
+
+    expect(screen.getByText('2,062')).toBeVisible()
+  })
+
+  it('leaves a currency its decimals from 1,000 up', () => {
+    useSystemConfigStore.getState().setConfig({
+      currency: {
+        ...DEFAULT_CURRENCY_CONFIG,
+        quotaDisplayType: 'CUSTOM',
+        customCurrencySymbol: 'L',
+        customCurrencyExchangeRate: 500_000,
+      },
+    })
+    renderCell(pricingModel({ model_ratio: 0.0032175 }))
+
+    expect(screen.getByText('3,217.5')).toBeVisible()
   })
 })

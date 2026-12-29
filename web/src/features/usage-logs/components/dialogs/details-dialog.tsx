@@ -1299,6 +1299,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
               requestRules={other.request_rules}
               hideCacheColumns={!hasAnyCacheTokens(other)}
               usageSchema={billingUsageSchema}
+              taskPriceOptions={{ exactQuota: true }}
               usageFacts={other.usage_facts}
             />
           </DetailSection>
