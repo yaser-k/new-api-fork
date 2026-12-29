@@ -176,6 +176,8 @@ export type PricingModel = {
   group_ratio?: Record<string, number>
   /** Groups the viewer may use; absent when the server does not send them. */
   own_groups?: string[]
+  /** The viewer's own user group, which heads the model when it lists it. */
+  viewer_group?: string
   /** Display names of the listed groups; older servers omit them. */
   group_labels?: GroupLabels
   /** Each listed group's prices, sent instead of ratios below administrator. */
@@ -252,6 +254,12 @@ export type PricingData = {
   usable_group: Record<string, { desc: string; ratio: number }>
   /** The groups of usable_group the viewer may use; older servers omit it. */
   own_groups?: string[]
+  /**
+   * The group of usable_group the viewer's requests are made in: a signed-in
+   * viewer's user group, a visitor's the group a new account is created in.
+   * Empty when it is not listed; older servers omit it.
+   */
+  viewer_group?: string
   /** Display names of the groups in usable_group; older servers omit it. */
   group_labels?: GroupLabels
   supported_endpoint: Record<string, string>
