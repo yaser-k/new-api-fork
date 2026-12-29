@@ -126,6 +126,9 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 			return
 		}
 
+		// The cost readers see every line as the upstream wrote it.
+		info.ObserveUpstreamCost(data)
+
 		var errorResp dto.OpenAITextResponse
 		if err := common.UnmarshalJsonStr(data, &errorResp); err == nil {
 			if oaiError := errorResp.GetOpenAIError(); oaiError != nil && oaiError.Type != "" {
@@ -179,7 +182,7 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 				return
 			}
 		}
-	}, helper.WithFirstResponsePredicate(hasOpenAIStreamOutput))
+	}, helper.WithFirstResponsePredicate(hasOpenAIStreamOutput), helper.WithUpstreamStreamFormat(relaycommon.UpstreamStreamChatCompletions))
 
 	if streamErr != nil {
 		return nil, streamErr

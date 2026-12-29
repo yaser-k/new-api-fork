@@ -194,6 +194,12 @@ type RelayInfo struct {
 	// present. InitChannelMeta drops it, so a failed attempt's cost is ignored.
 	UpstreamCost *UpstreamCostReading
 
+	// WithheldStreamLines counts, by event type, the lines of the upstream's
+	// stream that the channel's upstream_cost_billing kept from the client in
+	// the current attempt (see CountWithheldStreamLine); nil when there was
+	// none. InitChannelMeta drops it with UpstreamCost.
+	WithheldStreamLines map[string]int
+
 	// TieredBillingSnapshot captures tiered billing rules at pre-consume time.
 	// Auto-group retries refresh its group-dependent fields before each attempt
 	// and again before settlement. Non-nil only when billing mode is "tiered_expr".
@@ -291,6 +297,7 @@ func (info *RelayInfo) RequestedImageCount() int {
 func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 	info.ResponseModel = nil
 	info.UpstreamCost = nil
+	info.WithheldStreamLines = nil
 	info.FinalRequestRelayFormat = ""
 	info.RequestConversionChain = nil
 	info.InitRequestConversionChain()
