@@ -83,6 +83,17 @@ func GetPricing(c *gin.Context) {
 		pricing = model.GetPricing()
 	}
 	pricing = filterPricingByUsableGroups(withoutRetiredPricing(pricing, retirements), usableGroup)
+	if !isAdmin {
+		// A channel may list a price row of a model's key (<model>#<key>);
+		// it is no model a customer can choose.
+		models := make([]model.Pricing, 0, len(pricing))
+		for _, item := range pricing {
+			if !ratio_setting.IsModelPriceKey(item.ModelName) {
+				models = append(models, item)
+			}
+		}
+		pricing = models
+	}
 	groupRatio := ratio_setting.GetGroupRatioCopy()
 	for group := range groupRatio {
 		if _, ok := usableGroup[group]; !ok {

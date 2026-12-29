@@ -193,8 +193,10 @@ export function ModelPriceCell(props: {
     }
     const tokenBased = isTokenBasedModel(model)
     let unitPrice = tokenBased ? model.model_ratio : model.model_price
+    let perImage = false
     if (hasGroupPrices(model)) {
       const price = getSummaryGroupPrice(model, options.selectedGroup)
+      perImage = Boolean(price?.per_image)
       unitPrice = tokenBased
         ? groupTokenPrice(price, 'input')
         : groupRequestPrice(price)
@@ -238,7 +240,7 @@ export function ModelPriceCell(props: {
     } else {
       metrics = [
         {
-          label: t('Per-request'),
+          label: perImage ? t('Per image') : t('Per-request'),
           value: formatRequestPrice(
             model,
             options.showRechargePrice,
@@ -249,7 +251,7 @@ export function ModelPriceCell(props: {
           ),
         },
       ]
-      caption = `${currencyLabel} / ${t('request')}`
+      caption = `${currencyLabel} / ${perImage ? t('image') : t('request')}`
     }
   }
   return (
