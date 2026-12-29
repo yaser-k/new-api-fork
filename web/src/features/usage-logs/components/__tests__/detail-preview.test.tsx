@@ -420,6 +420,30 @@ test.each([
   }
 )
 
+test('a task log price keeps its decimals on a site that counts balance in quota', () => {
+  useSystemConfigStore.getState().setConfig({
+    currency: { ...DEFAULT_CURRENCY_CONFIG, quotaDisplayType: 'TOKENS' },
+  })
+  client.setQueryData(['pricing'], {
+    data: [
+      {
+        model_name: 'wan2.5-i2v-preview',
+        billing_usage_schema: { clips: { type: 'number', unit: 'count' } },
+      },
+    ],
+    vendors: [],
+  })
+  const preview = renderPreview({
+    is_task: true,
+    billing_mode: 'tiered_expr',
+    expr_b64: btoa('tier("mixed", 0.0041235 + u("clips") * 0.006435)'),
+    matched_tier: 'mixed',
+  })
+  expect(preview.textContent).toBe(
+    'mixed · clips 3,217.5 units/unit · Additional charge 2,061.75 units/request'
+  )
+})
+
 test('task log prices use localized unit labels from pricing metadata', async () => {
   client.setQueryData(['pricing'], {
     data: [
