@@ -38,9 +38,16 @@ const hookErrorMessageLimit = 512
 // HookError reports a JavaScript exception thrown by a plugin hook. Message
 // is the sanitized JS error message with engine prefixes stripped; it is safe
 // to surface to API callers.
+//
+// Reason is Message when it is the plugin's own word on the request: the hook
+// threw it as a plain Error or a string. It is empty for an error of the
+// engine or a host function, for an error of another name, which cannot be
+// told from the engine's, and once the call has used utils.fetch, whose
+// failure the plugin may tell in its own words.
 type HookError struct {
 	Hook    string
 	Message string
+	Reason  string
 	wrapped error
 }
 
@@ -73,7 +80,8 @@ func (e *ResultError) Unwrap() error {
 	return e.err
 }
 
-func newHookError(hook, rawMessage string, wrapped error) *HookError {
+func newHookError(call *runtimeCall, exception *moejs.Exception, wrapped error) *HookError {
+	rawMessage := exception.Message()
 	var b strings.Builder
 	b.Grow(len(rawMessage))
 	count := 0
@@ -87,11 +95,14 @@ func newHookError(hook, rawMessage string, wrapped error) *HookError {
 		b.WriteRune(r)
 		count++
 	}
-	message := b.String()
-	if message == "" {
-		message = "plugin hook failed"
+	hookErr := &HookError{Hook: call.hook, Message: b.String(), wrapped: wrapped}
+	if name := exception.Name(); (name == "" || name == "Error") && exception.Unwrap() == nil && !call.fetched {
+		hookErr.Reason = hookErr.Message
 	}
-	return &HookError{Hook: hook, Message: message, wrapped: wrapped}
+	if hookErr.Message == "" {
+		hookErr.Message = "plugin hook failed"
+	}
+	return hookErr
 }
 
 var forbiddenSyntax = regexp.MustCompile(`(?m)(^|[^A-Za-z0-9_$])(async|await|import)([^A-Za-z0-9_$]|$)`)
@@ -557,7 +568,7 @@ func (e *Engine) call(ctx context.Context, opts callOptions, exportName string, 
 		return nil, nil, fmt.Errorf("plugin %s@%s hook %s failed: %w", e.key, e.version, hook.Name(), interruptCause(interrupted))
 	case errors.As(err, &exception):
 		wrapped := fmt.Errorf("plugin %s@%s hook %s failed: %w%s", e.key, e.version, hook.Name(), err, thrownAt(instance.runtime, exception))
-		return nil, nil, newHookError(hook.Name(), exception.Message(), wrapped)
+		return nil, nil, newHookError(call, exception, wrapped)
 	}
 	reusable = false
 	return nil, nil, fmt.Errorf("plugin %s@%s hook %s failed: %w", e.key, e.version, hook.Name(), err)

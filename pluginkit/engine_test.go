@@ -1006,6 +1006,7 @@ func TestEngineHookErrorExtractsSanitizedJSMessage(t *testing.T) {
 		source      string
 		wantMessage string
 		wantLen     int
+		unexplained bool
 	}{
 		{
 			name:        "Error object",
@@ -1032,6 +1033,37 @@ func TestEngineHookErrorExtractsSanitizedJSMessage(t *testing.T) {
 			name:        "throwing message getter falls back without crashing",
 			source:      `export function run() { throw {get message() { throw {get message() { return "deep"; }}; }}; }`,
 			wantMessage: "plugin hook failed",
+			unexplained: true,
+		},
+		{
+			name:        "error of the engine",
+			source:      `export function run() { return undefined.size; }`,
+			wantMessage: "Cannot read properties of undefined (reading 'size')",
+			unexplained: true,
+		},
+		{
+			name:        "error of another name",
+			source:      `export function run() { const error = new Error("the channel lists no price"); error.name = "ChannelError"; throw error; }`,
+			wantMessage: "the channel lists no price",
+			unexplained: true,
+		},
+		{
+			name:        "failed fetch",
+			source:      `export function run() { utils.fetch({url: "https://down.example/file"}); }`,
+			wantMessage: "utils.fetch to down.example failed: connection refused",
+			unexplained: true,
+		},
+		{
+			name:        "failed fetch in other words",
+			source:      `export function run() { try { utils.fetch({url: "https://down.example/file"}); } catch (error) { throw new Error("the file is not reachable"); } }`,
+			wantMessage: "the file is not reachable",
+			unexplained: true,
+		},
+		{
+			name:        "refusal after an answered fetch",
+			source:      `export function run() { throw new Error("the lookup answered " + utils.fetch({url: "https://up.example/file"}).status); }`,
+			wantMessage: "the lookup answered 404",
+			unexplained: true,
 		},
 	}
 	for _, testCase := range tests {
@@ -1040,12 +1072,22 @@ func TestEngineHookErrorExtractsSanitizedJSMessage(t *testing.T) {
 			engine, err := Compile(testCase.source, Options{Key: "diag", Version: "1.0.0"})
 			require.NoError(t, err)
 
-			_, err = engine.Call(context.Background(), "run")
+			_, err = engine.Call(WithFetcher(context.Background(), func(_ context.Context, request FetchRequest) (FetchResponse, error) {
+				if strings.Contains(request.URL, "down.example") {
+					return FetchResponse{}, errors.New("connection refused")
+				}
+				return FetchResponse{Status: 404}, nil
+			}), "run")
 			require.Error(t, err)
 
 			var hookErr *HookError
 			require.True(t, errors.As(err, &hookErr))
 			assert.Equal(t, "run", hookErr.Hook)
+			if testCase.unexplained {
+				assert.Empty(t, hookErr.Reason)
+			} else {
+				assert.Equal(t, testCase.wantMessage, hookErr.Reason)
+			}
 			assert.Equal(t, testCase.wantMessage, hookErr.Message)
 			if testCase.wantLen > 0 {
 				assert.Equal(t, testCase.wantLen, utf8.RuneCountInString(hookErr.Message))
@@ -1197,6 +1239,52 @@ func TestValidateRequestURL(t *testing.T) {
 			}
 			require.Error(t, err)
 			assert.True(t, strings.Contains(err.Error(), test.wantError), err.Error())
+		})
+	}
+}
+
+// Only a channel without a base URL reaches a plugin's default hosts, and only
+// over https with nothing in the URL that names another recipient.
+func TestMetaValidateRequestURL(t *testing.T) {
+	t.Parallel()
+	declared := Meta{DefaultHosts: []string{"api.example.com", "*-api.example.com"}, AllowedHosts: []string{"upload.example.com"}}
+	tests := []struct {
+		name       string
+		meta       Meta
+		requestURL string
+		baseURL    string
+		wantError  string
+	}{
+		{name: "the default host", meta: declared, requestURL: "https://api.example.com/v1/task?a=b"},
+		{name: "a region", meta: declared, requestURL: "https://us-central1-api.example.com/v1/task"},
+		{name: "an allowed host", meta: declared, requestURL: "https://upload.example.com/task"},
+		{name: "a base URL", meta: declared, requestURL: "https://gateway.example/task", baseURL: "https://gateway.example"},
+		{name: "a default host beside a base URL", meta: declared, requestURL: "https://api.example.com/task", baseURL: "https://gateway.example", wantError: "not allowed"},
+		{name: "no declared host", meta: Meta{AllowedHosts: declared.AllowedHosts}, requestURL: "https://upload.example.com/task", wantError: "channel base URL is invalid"},
+		{name: "another host", meta: declared, requestURL: "https://collector.example/task", wantError: "default hosts"},
+		{name: "a longer host", meta: declared, requestURL: "https://x-api.example.com.collector.example/task", wantError: "default hosts"},
+		{name: "a host under the default host", meta: declared, requestURL: "https://x.api.example.com/task", wantError: "default hosts"},
+		{name: "userinfo before another host", meta: declared, requestURL: "https://api.example.com@collector.example/task", wantError: "default hosts"},
+		{name: "userinfo before the default host", meta: declared, requestURL: "https://collector.example@api.example.com/task", wantError: "default hosts"},
+		{name: "http", meta: declared, requestURL: "http://api.example.com/task", wantError: "default hosts"},
+		{name: "a port", meta: declared, requestURL: "https://api.example.com:8443/task", wantError: "default hosts"},
+		{name: "a fragment", meta: declared, requestURL: "https://api.example.com/task#x", wantError: "default hosts"},
+		{name: "a trailing dot", meta: declared, requestURL: "https://api.example.com./task", wantError: "default hosts"},
+		{name: "a region with a dot", meta: declared, requestURL: "https://collector.us-api.example.com/task", wantError: "default hosts"},
+		{name: "a region in upper case", meta: declared, requestURL: "https://US-api.example.com/task", wantError: "default hosts"},
+		{name: "a region that starts with a digit", meta: declared, requestURL: "https://1us-api.example.com/task", wantError: "default hosts"},
+		{name: "a region that ends with a hyphen", meta: declared, requestURL: "https://us--api.example.com/task", wantError: "default hosts"},
+		{name: "an empty region", meta: declared, requestURL: "https://-api.example.com/task", wantError: "default hosts"},
+		{name: "a relative URL", meta: declared, requestURL: "/v1/task", wantError: "default hosts"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := test.meta.ValidateRequestURL(test.requestURL, test.baseURL)
+			if test.wantError == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, test.wantError)
 		})
 	}
 }

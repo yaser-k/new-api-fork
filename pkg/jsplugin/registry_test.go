@@ -1,6 +1,8 @@
 package jsplugin
 
 import (
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -645,8 +647,8 @@ func TestRegistryAddedModelsAreServedAsDeclaredOnes(t *testing.T) {
 	require.Greater(t, generation.Number, before)
 	plugin, ok := generation.Get("added")
 	require.True(t, ok)
-	// A model another plugin declares in any letter case, and one the plugin
-	// declares itself, give way to the declaration.
+	// A model another plugin declares in another letter case, and one the
+	// plugin declares itself, give way to the declaration.
 	assert.Equal(t, []string{"added-declared", "added-extra"}, generation.Models(plugin))
 	assert.Equal(t, []string{"added-extra"}, generation.AddedModels("added"))
 	assert.Equal(t, []string{"added-declared"}, plugin.Meta.Models, "the plugin's own declaration is unchanged")
@@ -678,4 +680,102 @@ func TestRegistryAddedModelsAreServedAsDeclaredOnes(t *testing.T) {
 	assert.False(t, ok)
 	_, ok = generation.LookupEndpoint("POST", "/v1/responses", "added-extra")
 	assert.False(t, ok)
+}
+
+// A model an administrator adds to several plugins, or adds to one plugin
+// while another declares it, is shared as if each of them declared it: the
+// same candidates in the same order, whichever plugin loaded first.
+func TestRegistryAddedModelsAreSharedAsDeclaredOnes(t *testing.T) {
+	const model, responses = "shared-video", `{name: "openai_responses", supports: ["stream", "sync", "background"]}`
+	source := func(key, models, protocol string) string {
+		return routingTestPluginSource(key, 0, models, `protocols: [`+protocol+`],`, routingProtocolExport("openai_responses"))
+	}
+	type view struct {
+		Plugins, Endpoint, Alpha, Beta []string
+		First, Canonical               string
+		Shared                         bool
+	}
+	read := func(t *testing.T, alphaModels, betaModels, betaProtocol string, added map[string][]string, betaFirst bool) (view, *RoutingGeneration) {
+		t.Helper()
+		registry := NewRegistry()
+		sources := []string{source("alpha", alphaModels, responses), source("beta", betaModels, betaProtocol)}
+		if betaFirst {
+			slices.Reverse(sources)
+		}
+		for _, text := range sources {
+			_, err := registry.RegisterFactory(text, Options{})
+			require.NoError(t, err)
+		}
+		registry.SetAddedModels(added)
+		generation := registry.Generation()
+		var got view
+		for _, plugin := range generation.PluginsByModel(model) {
+			got.Plugins = append(got.Plugins, plugin.Meta.Key)
+		}
+		for _, binding := range generation.LookupEndpointCandidates("POST", "/v1/responses", model) {
+			assert.Equal(t, model, binding.Model)
+			assert.Equal(t, "openai_responses", binding.Protocol)
+			got.Endpoint = append(got.Endpoint, binding.Plugin.Meta.Key)
+		}
+		if first, ok := generation.GetByModel(model); ok {
+			got.First = first.Meta.Key
+		}
+		got.Canonical, _ = generation.CanonicalModel("SHARED-Video")
+		got.Shared = generation.SharedModel(model)
+		alpha, _ := generation.Get("alpha")
+		beta, _ := generation.Get("beta")
+		got.Alpha, got.Beta = generation.Models(alpha), generation.Models(beta)
+		return got, generation
+	}
+	const both, none = `["shared-video"]`, `["other-video"]`
+	for _, tc := range []struct {
+		name, alpha, beta string
+		added             map[string][]string
+	}{
+		{"added to both", none, none, map[string][]string{"alpha": {model}, "beta": {model}}},
+		{"added to the first, declared by the second", none, both, map[string][]string{"alpha": {model}}},
+		{"declared by the first, added to the second", both, none, map[string][]string{"beta": {model}}},
+		{"added twice to one of them", none, none, map[string][]string{"alpha": {model, " " + model}, "beta": {model}}},
+	} {
+		for _, betaFirst := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/beta first %t", tc.name, betaFirst), func(t *testing.T) {
+				alpha, beta := strings.Replace(tc.alpha, "other", "alpha", 1), strings.Replace(tc.beta, "other", "beta", 1)
+				got, generation := read(t, alpha, beta, responses, tc.added, betaFirst)
+				declared, _ := read(t, both, both, responses, nil, betaFirst)
+				assert.Equal(t, []string{"alpha", "beta"}, declared.Plugins)
+				declared.Alpha, declared.Beta = got.Alpha, got.Beta
+				assert.Equal(t, declared, got, "an added model is served like a declared one")
+				for _, models := range [][]string{got.Alpha, got.Beta} {
+					assert.Contains(t, models, model)
+					assert.Len(t, slices.Compact(slices.Sorted(slices.Values(models))), len(models), "each model is listed once")
+				}
+
+				// A generation rebuilt from the same plugins shares it still.
+				rebuilt, err := generation.RebuildWithPlugins(generation.Plugins())
+				require.NoError(t, err)
+				assert.Len(t, rebuilt.LookupEndpointCandidates("POST", "/v1/responses", model), 2)
+			})
+		}
+	}
+
+	t.Run("two spellings", func(t *testing.T) {
+		// A declared pair fails the generation; an added name never does, so
+		// the first spelling in key order stays alone.
+		registry := NewRegistry()
+		_, err := registry.RegisterFactory(source("alpha", both, responses), Options{})
+		require.NoError(t, err)
+		_, err = registry.RegisterFactory(source("beta", `["Shared-Video"]`, responses), Options{})
+		require.ErrorContains(t, err, "conflicts with plugin alpha")
+		got, generation := read(t, `["alpha-video"]`, `["beta-video"]`, responses, map[string][]string{"alpha": {model}, "beta": {"Shared-Video"}}, false)
+		assert.Equal(t, []string{"alpha"}, got.Plugins)
+		assert.Equal(t, []string{"alpha"}, got.Endpoint)
+		assert.Equal(t, []string{"beta-video"}, got.Beta)
+		assert.Empty(t, generation.AddedModels("beta"))
+	})
+
+	t.Run("a claim that lists its models", func(t *testing.T) {
+		got, _ := read(t, `["alpha-video"]`, `["beta-video"]`, `{name: "openai_responses", supports: ["stream", "sync", "background"], models: ["beta-video"]}`, map[string][]string{"alpha": {model}, "beta": {model}}, false)
+		assert.Equal(t, []string{"alpha", "beta"}, got.Plugins)
+		assert.Equal(t, []string{"alpha"}, got.Endpoint, "the protocol stays bound to the models its claim lists")
+	})
 }

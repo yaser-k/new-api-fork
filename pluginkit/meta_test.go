@@ -495,6 +495,40 @@ func TestRegistryNormalizesAllowedHosts(t *testing.T) {
 	}
 }
 
+func TestRegistryValidatesDefaultHosts(t *testing.T) {
+	tests := []struct {
+		name      string
+		hosts     string
+		wantError string
+	}{
+		{name: "a host and its regions", hosts: `["api.example.com", "*-api.example.com"]`},
+		{name: "a port", hosts: `["api.example.com:8443"]`, wantError: "lower case"},
+		{name: "a scheme", hosts: `["https://api.example.com"]`, wantError: "lower case"},
+		{name: "a path", hosts: `["api.example.com/v1"]`, wantError: "lower case"},
+		{name: "upper case", hosts: `["API.example.com"]`, wantError: "lower case"},
+		{name: "a name without a domain", hosts: `["localhost"]`, wantError: "lower case"},
+		{name: "any subdomain", hosts: `["*.example.com"]`, wantError: "lower case"},
+		{name: "a star at the end of a label", hosts: `["api-*.example.com"]`, wantError: "lower case"},
+		{name: "a star in a later label", hosts: `["api.*-example.com"]`, wantError: "lower case"},
+		{name: "a repeated host", hosts: `["api.example.com", "api.example.com"]`, wantError: "unique"},
+		{name: "not a list", hosts: `"api.example.com"`, wantError: "defaultHosts"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			loaded, err := CompilePlugin(routingTestPluginSource("hosts", 0, `["model"]`, "defaultHosts: "+test.hosts+",", ""), Options{})
+			if test.wantError != "" {
+				require.ErrorContains(t, err, test.wantError)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, []string{"api.example.com", "*-api.example.com"}, loaded.Meta.DefaultHosts)
+			clone := loaded.Meta.Clone()
+			clone.DefaultHosts[0] = "changed.example"
+			assert.Equal(t, "api.example.com", loaded.Meta.DefaultHosts[0])
+		})
+	}
+}
+
 func TestRegistryRejectsImageReferencesInMetaIcon(t *testing.T) {
 	for _, icon := range []string{"data:image/png;base64,iVBORw0KGgo=", "https://example.com/icon.png"} {
 		_, err := CompilePlugin(routingTestPluginSource("icon-ref", 0, `["model"]`, fmt.Sprintf("icon: %q,", icon), ""), Options{})

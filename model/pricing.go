@@ -456,11 +456,19 @@ func updatePricing() {
 			pricing.BillingUsageExamples = jsplugin.CloneUsageExamples(usageExamples)
 		}
 		providers := pluginGeneration.PluginsByModel(model)
-		setPricingProviders(&pricing, providers, ordinaryChannelModels[model], "")
+		setPricingProviders(&pricing, providers, ordinaryChannelModels[model])
 		publicRow := pricing
 		if publicExpr != "" {
+			// The public price is the whole price of the row: which providers
+			// serve the model, and what each charges, stays internal.
 			publicRow.BillingExpr = publicExpr
-			setPricingProviders(&publicRow, providers, ordinaryChannelModels[model], publicExpr)
+			setPricingProviders(&publicRow, providers, ordinaryChannelModels[model])
+			publicRow.BillingPluginVariants = nil
+			if provider := publicPriceProvider(publicExpr, model, providers); provider != nil {
+				usageSchema, usageExamples := provider.Meta.UsageForModel(model)
+				publicRow.BillingUsageSchema = jsplugin.CloneUsageSchema(usageSchema)
+				publicRow.BillingUsageExamples = jsplugin.CloneUsageExamples(usageExamples)
+			}
 			pricing.PublicExpr = publicExpr
 		}
 		pricingMap = append(pricingMap, pricing)
@@ -487,11 +495,31 @@ func updatePricing() {
 	lastGetPricingTime = time.Now()
 }
 
+// publicPriceProvider returns the provider whose usage schema labels a model's
+// public price: the one whose schema reads the most tiers of the expression,
+// else the first that has every usage key it reads, else the first. Providers
+// come in ascending key order, so the choice does not depend on the order the
+// plugins were loaded in.
+func publicPriceProvider(expression, model string, providers []*jsplugin.LoadedPlugin) *jsplugin.LoadedPlugin {
+	var chosen *jsplugin.LoadedPlugin
+	rank := -1
+	for _, provider := range providers {
+		schema, _ := provider.Meta.UsageForModel(model)
+		providerRank := 0
+		if billing_setting.TaskExprCompatible(expression, schema) {
+			providerRank = 1 + len(billingexpr.ReadTaskDisplay(expression, taskDisplayFields(schema)))
+		}
+		if providerRank > rank {
+			chosen, rank = provider, providerRank
+		}
+	}
+	return chosen
+}
+
 // setPricingProviders lists a model's plugin providers with the price each
 // charges, and whether ordinary requests still pay the model-level price, both
-// read from the row's model-level expression. A provider without its own price
-// inherits that expression; inheritedExpr, when set, is shown in its place.
-func setPricingProviders(pricing *Pricing, providers []*jsplugin.LoadedPlugin, ordinaryChannel bool, inheritedExpr string) {
+// read from the row's model-level expression.
+func setPricingProviders(pricing *Pricing, providers []*jsplugin.LoadedPlugin, ordinaryChannel bool) {
 	model := pricing.ModelName
 	pricing.BillingPluginVariants, pricing.OrdinaryPricing = nil, false
 	hasProviderOverride, relayed := false, false
@@ -517,9 +545,6 @@ func setPricingProviders(pricing *Pricing, providers []*jsplugin.LoadedPlugin, o
 			schema = map[string]jsplugin.UsageFieldSchema{}
 		}
 		expression, overridden, hasExpression := billing_setting.ResolveTaskBillingExpr(provider.Meta.Key, model, "")
-		if hasExpression && !overridden && inheritedExpr != "" {
-			expression = inheritedExpr
-		}
 		relaysModel := provider.Meta.RelaysModel(model)
 		mode := billing_setting.BillingModeRatio
 		// Inherited ratio pricing prices the provider's tasks per call
