@@ -3354,34 +3354,34 @@ export function ChannelMutateDrawer({
                   )}
                 />
               )}
-
-              <FormField
-                control={form.control}
-                name='response_drop_fields'
-                render={({ field }) => (
-                  <FormItem className='space-y-2 px-4 py-3'>
-                    <FormLabel className='text-sm'>
-                      {t('Response fields to remove')}
-                    </FormLabel>
-                    <FormControl>
-                      <Textarea
-                        rows={3}
-                        placeholder={t('One JSON path per line')}
-                        {...field}
-                        disabled={sensitiveLocked}
-                      />
-                    </FormControl>
-                    <FormDescription>
-                      {t(
-                        'Remove these JSON paths, such as billing or usage.some_field, from Claude-format answers forwarded to clients as they came'
-                      )}
-                    </FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
             </>
           )}
+
+          <FormField
+            control={form.control}
+            name='response_drop_fields'
+            render={({ field }) => (
+              <FormItem className='space-y-2 px-4 py-3'>
+                <FormLabel className='text-sm'>
+                  {t('Response fields to remove')}
+                </FormLabel>
+                <FormControl>
+                  <Textarea
+                    rows={3}
+                    placeholder={t('One JSON path per line')}
+                    {...field}
+                    disabled={sensitiveLocked}
+                  />
+                </FormControl>
+                <FormDescription>
+                  {t(
+                    'Remove these JSON paths from Messages, Responses and Chat Completions answers forwarded to clients as they came. A path is relative to the body, or to each event or chunk of a stream: billing, usage.some_field, or response.billing in a Responses stream.'
+                  )}
+                </FormDescription>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
 
           <FormField
             control={form.control}

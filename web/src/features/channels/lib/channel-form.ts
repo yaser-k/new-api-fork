@@ -302,7 +302,7 @@ export const channelFormSchema = z
     allow_inference_geo: z.boolean().optional(), // OpenAI/Anthropic: inference geography
     allow_speed: z.boolean().optional(), // Anthropic: speed mode control
     claude_beta_query: z.boolean().optional(), // Anthropic: beta query passthrough
-    response_drop_fields: z.string().optional(), // Anthropic: JSON paths removed from forwarded answers, one per line
+    response_drop_fields: z.string().optional(), // OpenAI/Anthropic: JSON paths removed from forwarded answers, one per line
     upstream_cost_billing: z
       .string()
       .optional()
@@ -894,21 +894,18 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
     delete settingsObj.allow_speed
   }
 
-  // Omit an empty list so unchanged channels keep equivalent JSON.
-  const responseDropFields = parseResponseDropFields(
-    formData.response_drop_fields
-  )
-  if (
-    CLAUDE_FIELD_PASSTHROUGH_TYPES.has(formData.type) &&
-    responseDropFields.length > 0
-  ) {
-    settingsObj.response_drop_fields = responseDropFields
-  } else {
-    delete settingsObj.response_drop_fields
-  }
-
-  // A channel type without the field keeps what it has saved.
+  // A channel type without these two fields keeps what it has saved.
   if (FIELD_PASSTHROUGH_TYPES.has(formData.type)) {
+    // Omit an empty list so unchanged channels keep equivalent JSON.
+    const responseDropFields = parseResponseDropFields(
+      formData.response_drop_fields
+    )
+    if (responseDropFields.length > 0) {
+      settingsObj.response_drop_fields = responseDropFields
+    } else {
+      delete settingsObj.response_drop_fields
+    }
+
     const upstreamCostBilling = parseOptionalJson(
       formData.upstream_cost_billing
     )
