@@ -37,6 +37,7 @@ const endpointMap = {
 }
 
 const url = `${window.location.origin}/v1/videos`
+const imageUrl = `${window.location.origin}/v1/images/generations`
 
 function row(overrides: Record<string, unknown> = {}): PricingModel {
   return {
@@ -381,6 +382,128 @@ await writeFile('video.mp4', Buffer.from(await response.arrayBuffer()))`,
        "seconds": "4"
      }'`)
   })
+})
+
+describe('the sample of an image model', () => {
+  it.each([
+    [
+      'cURL',
+      `image=$(curl -sS ${imageUrl} \\
+  -H "Authorization: Bearer $NEW_API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '{
+       "model": "example-model",
+       "prompt": "A serene koi pond at sunset, ukiyo-e style.",
+       "size": "1024x1024",
+       "n": 1
+     }')
+data=$(printf '%s' "$image" | jq -r '.data[0].b64_json // empty')
+url=$(printf '%s' "$image" | jq -r '.data[0].url // empty')
+
+if [ -n "$data" ]; then
+  printf '%s' "$data" | base64 --decode > image.png
+elif [ -n "$url" ]; then
+  curl -fsSL "$url" -o image.png
+else
+  printf '%s' "$image" | jq '.error // .' >&2
+  false
+fi`,
+    ],
+    [
+      'Python',
+      `import base64
+
+import requests
+from openai import OpenAI
+
+client = OpenAI(base_url="${window.location.origin}/v1", api_key="<YOUR_API_KEY>")
+
+response = client.images.generate(
+    model="example-model",
+    prompt="A serene koi pond at sunset, ukiyo-e style.",
+    size="1024x1024",
+    n=1,
+)
+
+image = response.data[0]
+if image.b64_json:
+    content = base64.b64decode(image.b64_json)
+elif image.url:
+    download = requests.get(image.url)
+    download.raise_for_status()
+    content = download.content
+else:
+    raise RuntimeError(response)
+
+with open("image.png", "wb") as file:
+    file.write(content)`,
+    ],
+    [
+      'TypeScript',
+      `import { writeFile } from 'node:fs/promises'
+import OpenAI from 'openai'
+
+const client = new OpenAI({
+  baseURL: '${window.location.origin}/v1',
+  apiKey: process.env.NEW_API_KEY,
+})
+
+const response = await client.images.generate({
+  model: 'example-model',
+  prompt: 'A serene koi pond at sunset, ukiyo-e style.',
+  size: '1024x1024',
+  n: 1,
+})
+
+const image = response.data?.[0]
+if (image?.b64_json) {
+  await writeFile('image.png', Buffer.from(image.b64_json, 'base64'))
+} else if (image?.url) {
+  const download = await fetch(image.url)
+  if (!download.ok) throw new Error(await download.text())
+  await writeFile('image.png', Buffer.from(await download.arrayBuffer()))
+} else {
+  throw new Error(JSON.stringify(response))
+}`,
+    ],
+    [
+      'JavaScript',
+      `import { writeFile } from 'node:fs/promises'
+
+const response = await fetch('${imageUrl}', {
+  method: 'POST',
+  headers: {
+    Authorization: \`Bearer \${process.env.NEW_API_KEY}\`,
+    'Content-Type': 'application/json',
+  },
+  body: JSON.stringify({
+    model: 'example-model',
+    prompt: 'A serene koi pond at sunset, ukiyo-e style.',
+    size: '1024x1024',
+    n: 1,
+  }),
+})
+
+const data = await response.json()
+const image = data.data?.[0]
+if (image?.b64_json) {
+  await writeFile('image.png', Buffer.from(image.b64_json, 'base64'))
+} else if (image?.url) {
+  const download = await fetch(image.url)
+  if (!download.ok) throw new Error(await download.text())
+  await writeFile('image.png', Buffer.from(await download.arrayBuffer()))
+} else {
+  throw new Error(JSON.stringify(data.error ?? data))
+}`,
+    ],
+  ])(
+    'saves the image, sent in the answer or behind its address, in %s',
+    async (language, expected) => {
+      const model = row({ supported_endpoint_types: ['image-generation'] })
+
+      expect(await copiedSample(model, language)).toBe(expected)
+    }
+  )
 })
 
 describe('the example of another endpoint type', () => {

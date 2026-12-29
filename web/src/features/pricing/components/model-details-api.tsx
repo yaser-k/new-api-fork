@@ -453,6 +453,10 @@ function buildEmbeddingSample(lang: Lang, ctx: SampleContext): string {
   ].join('\n')
 }
 
+/**
+ * An image request whose answer ends up in a file. An answer without a picture
+ * is a refusal and ends the sample with its error, as the SDKs do themselves.
+ */
 function buildImageSample(lang: Lang, ctx: SampleContext): string {
   const url = `${ctx.baseUrl}${ctx.endpointPath}`
   const prompt = sampleText(
@@ -472,14 +476,28 @@ function buildImageSample(lang: Lang, ctx: SampleContext): string {
       ...Object.fromEntries(example),
     }
     return [
-      `curl ${url} \\`,
+      `image=$(curl -sS ${url} \\`,
       `  -H "Authorization: Bearer $${ctx.apiKeyEnv}" \\`,
       `  -H "Content-Type: application/json" \\`,
-      `  -d ${curlBody(body)}`,
+      `  -d ${curlBody(body)})`,
+      `data=$(printf '%s' "$image" | jq -r '.data[0].b64_json // empty')`,
+      `url=$(printf '%s' "$image" | jq -r '.data[0].url // empty')`,
+      '',
+      `if [ -n "$data" ]; then`,
+      `  printf '%s' "$data" | base64 --decode > image.png`,
+      `elif [ -n "$url" ]; then`,
+      `  curl -fsSL "$url" -o image.png`,
+      `else`,
+      `  printf '%s' "$image" | jq '.error // .' >&2`,
+      `  false`,
+      `fi`,
     ].join('\n')
   }
   if (lang === 'python') {
     return [
+      'import base64',
+      '',
+      'import requests',
       'from openai import OpenAI',
       '',
       `client = OpenAI(base_url="${ctx.baseUrl}/v1", api_key="<YOUR_API_KEY>")`,
@@ -490,11 +508,34 @@ function buildImageSample(lang: Lang, ctx: SampleContext): string {
       ...pythonArguments(shown, 'prompt'),
       ')',
       '',
-      'print(response.data[0].url)',
+      'image = response.data[0]',
+      'if image.b64_json:',
+      '    content = base64.b64decode(image.b64_json)',
+      'elif image.url:',
+      '    download = requests.get(image.url)',
+      '    download.raise_for_status()',
+      '    content = download.content',
+      'else:',
+      '    raise RuntimeError(response)',
+      '',
+      'with open("image.png", "wb") as file:',
+      '    file.write(content)',
     ].join('\n')
   }
+
+  // The answer holds the picture itself or the address it is behind.
+  const saveImage = [
+    `if (image?.b64_json) {`,
+    `  await writeFile('image.png', Buffer.from(image.b64_json, 'base64'))`,
+    `} else if (image?.url) {`,
+    `  const download = await fetch(image.url)`,
+    `  if (!download.ok) throw new Error(await download.text())`,
+    `  await writeFile('image.png', Buffer.from(await download.arrayBuffer()))`,
+    `} else {`,
+  ]
   if (lang === 'typescript') {
     return [
+      `import { writeFile } from 'node:fs/promises'`,
       `import OpenAI from 'openai'`,
       '',
       `const client = new OpenAI({`,
@@ -508,10 +549,15 @@ function buildImageSample(lang: Lang, ctx: SampleContext): string {
       ...scriptMembers(example, '  '),
       `})`,
       '',
-      `console.log(response.data[0].url)`,
+      `const image = response.data?.[0]`,
+      ...saveImage,
+      `  throw new Error(JSON.stringify(response))`,
+      `}`,
     ].join('\n')
   }
   return [
+    `import { writeFile } from 'node:fs/promises'`,
+    '',
     `const response = await fetch('${url}', {`,
     `  method: 'POST',`,
     `  headers: {`,
@@ -526,7 +572,10 @@ function buildImageSample(lang: Lang, ctx: SampleContext): string {
     `})`,
     '',
     `const data = await response.json()`,
-    `console.log(data.data[0].url)`,
+    `const image = data.data?.[0]`,
+    ...saveImage,
+    `  throw new Error(JSON.stringify(data.error ?? data))`,
+    `}`,
   ].join('\n')
 }
 
