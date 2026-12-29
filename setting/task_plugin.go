@@ -16,7 +16,8 @@ const (
 	TaskPluginDisabledFactoryKeysKey = "TaskPluginDisabledFactoryKeys"
 	// TaskPluginModelsKey holds the models an administrator adds to task
 	// plugins: a JSON object from plugin key to a list of model names. A task
-	// plugin serves each added model as if it declared it.
+	// plugin serves each added model as if it declared it, together with the
+	// other plugins that declare or add the same name.
 	TaskPluginModelsKey = "TaskPluginModels"
 
 	officialTaskPluginMarketplaceIndexURL = "https://www.newapi.ai/api/v1/plugins/index.json"

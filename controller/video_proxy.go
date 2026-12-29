@@ -238,6 +238,9 @@ func proxyTaskMedia(c *gin.Context, task *model.Task, descriptor *relaychannel.T
 			trustedOrigin = channelURL
 		}
 	}
+	if descriptor.DefaultHost {
+		trustedOrigin = parsedURL
+	}
 	if trustedOrigin == nil {
 		if err := validateTaskMediaURL(rawURL, proxy); err != nil {
 			return &taskMediaProxyError{

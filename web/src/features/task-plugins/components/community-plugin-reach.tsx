@@ -26,6 +26,7 @@ import {
   parsePluginMetaPreview,
   readPluginSourceParts,
   resolvePluginMetaPreview,
+  resolveRequestHosts,
 } from '../lib/plugin-meta-preview'
 import { resolvePluginParts } from '../lib/plugin-parts'
 import type { MarketplaceIndexVersion, MarketplacePlugin } from '../types'
@@ -77,15 +78,16 @@ export function CommunityPluginReach(props: CommunityPluginReachProps) {
     const host = hostOf(fields.baseUrl.value)
     if (host) hosts.add(host)
   }
-  if (fields.allowedHosts.state === 'value') {
-    for (const host of fields.allowedHosts.value) hosts.add(host)
+  const requestHosts = resolveRequestHosts(fields)
+  if (requestHosts.state === 'value') {
+    for (const host of requestHosts.value) hosts.add(host)
   }
   if (hosts.size > 0) {
     lines.push(
       t('Other addresses: {{hosts}}', { hosts: [...hosts].join(', ') })
     )
   }
-  if (fields.allowedHosts.state === 'unknown') {
+  if (requestHosts.state === 'unknown') {
     lines.push(t('Other addresses: could not be read from the code'))
   }
 

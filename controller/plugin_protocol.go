@@ -1252,21 +1252,27 @@ func respondPluginProtocolSubmissionError(c *gin.Context, taskErr *dto.TaskError
 		respondPluginProtocolError(c, status, taskErr.Code, common.MessageWithRequestId(taskErr.Message, c.GetString(common.RequestIdKey)))
 		return
 	}
+	code, message := publicPluginProtocolError(taskErr, status)
+	respondPluginProtocolError(c, status, code, message)
+}
+
+// publicPluginProtocolError is what a Responses client is told of a submission
+// that failed with status.
+func publicPluginProtocolError(taskErr *dto.TaskError, status int) (code, message string) {
 	switch status {
 	case http.StatusBadRequest:
-		message := "Invalid task protocol request"
-		if taskErr != nil && taskErr.Message != "" && (taskErr.Code == "invalid_request" || strings.HasPrefix(taskErr.Code, "invalid_request")) {
-			message = taskErr.Message
+		if taskErr != nil && taskErr.Message != "" && strings.HasPrefix(taskErr.Code, "invalid_request") {
+			return "invalid_request_error", taskErr.Message
 		}
-		respondPluginProtocolError(c, status, "invalid_request_error", message)
+		return "invalid_request_error", "Invalid task protocol request"
 	case http.StatusUnauthorized:
-		respondPluginProtocolError(c, status, "authentication_error", "Authentication failed")
+		return "authentication_error", "Authentication failed"
 	case http.StatusForbidden:
-		respondPluginProtocolError(c, status, "permission_denied", "Task protocol request was denied")
+		return "permission_denied", "Task protocol request was denied"
 	case http.StatusTooManyRequests:
-		respondPluginProtocolError(c, status, "rate_limit_exceeded", "Too many requests")
+		return "rate_limit_exceeded", "Too many requests"
 	default:
-		respondPluginProtocolError(c, status, "task_protocol_error", "Task protocol request failed")
+		return "task_protocol_error", "Task protocol request failed"
 	}
 }
 
