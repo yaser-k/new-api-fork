@@ -602,12 +602,15 @@ export function formatQuotaWithCurrency(
  * Returns a simple string label representing the current display currency.
  * Useful for labels, tooltips, and UI text.
  *
- * @returns Currency label string (e.g., "USD", "CNY", "Tokens")
+ * A site that counts balance in quota (the Tokens display type) has no
+ * currency: an amount there is named by the interface text "units".
+ *
+ * @returns Currency label string (e.g., "USD", "CNY", "units")
  *
  * @example
  * getCurrencyLabel() → "USD"
  * getCurrencyLabel() → "CNY"
- * getCurrencyLabel() → "Tokens"
+ * getCurrencyLabel() → "units"
  *
  * @remarks
  * Use this for:
@@ -619,7 +622,7 @@ export function getCurrencyLabel(): string {
   const { config, meta } = getCurrencyDisplay()
 
   if (meta.kind === 'tokens') {
-    return 'Tokens'
+    return isolateCurrencySymbol(i18next.t('units'))
   }
 
   switch (config.quotaDisplayType) {
