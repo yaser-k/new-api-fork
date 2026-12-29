@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 
@@ -120,6 +121,49 @@ func planVideo(t *testing.T, plugin *jsplugin.LoadedPlugin, model string, body, 
 	facts, err := callJSON(t, plugin, []string{"extractUsage"}, driver)
 	require.NoError(t, err, "extractUsage accepts what buildSubmitRequest accepts")
 	return descriptor["body"].(map[string]any), facts, nil
+}
+
+// sentVideo is what the plugin makes of a request: the upstream body, the
+// usage facts and the data of the finished task.
+type sentVideo struct{ body, facts, data map[string]any }
+
+// sendVideoAs takes a request for model with the given further members the way
+// a client sends it, "json" or "form" on POST /v1/videos or "responses" on
+// POST /v1/responses, through every hook up to the finished task.
+func sendVideoAs(t *testing.T, plugin *jsplugin.LoadedPlugin, way, model string, members, models map[string]any) (sentVideo, error) {
+	t.Helper()
+	protocol, kind := "openai_video", "json"
+	value := map[string]any{"model": model, "prompt": "p"}
+	switch way {
+	case "form":
+		kind = "multipart"
+	case "responses":
+		protocol, value = "openai_responses", map[string]any{"model": model, "input": "p", "stream": true}
+	}
+	maps.Copy(value, members)
+	fields := map[string]any{}
+	for name, member := range value {
+		fields[name] = []any{fmt.Sprint(member)}
+	}
+	decoded, err := callJSON(t, plugin, []string{"protocols", protocol, "decodeRequest"}, map[string]any{
+		"model": model, "upstreamModel": model, "protocol": protocol, "operation": "create",
+		"body": map[string]any{"kind": kind, "value": value, "fields": fields},
+	})
+	if err != nil {
+		return sentVideo{}, err
+	}
+	driver := syncVideoDriver(model, model, decoded["requestBody"].(map[string]any), models)
+	facts, factsErr := callJSON(t, plugin, []string{"extractUsage"}, driver)
+	descriptor, err := callJSON(t, plugin, []string{"buildSubmitRequest"}, driver)
+	if err != nil {
+		require.Error(t, factsErr, "extractUsage refuses what buildSubmitRequest refuses")
+		return sentVideo{}, err
+	}
+	require.NoError(t, factsErr)
+	answer := map[string]any{"id": "job", "status": "completed", "videos": []any{map[string]any{"url": "https://objects.upstream.example/a.mp4", "duration_seconds": 2}}}
+	parsed, err := callJSON(t, plugin, []string{"parseSubmitResponse"}, driver, map[string]any{"statusCode": 200, "headers": map[string]any{}, "body": answer})
+	require.NoError(t, err)
+	return sentVideo{descriptor["body"].(map[string]any), facts, parsed["taskData"].(map[string]any)}, nil
 }
 
 func videoFacts(seconds float64, resolution, tier, modifier string) map[string]any {
@@ -313,7 +357,6 @@ func TestOpenAISyncVideoRefusesWhatItCannotBill(t *testing.T) {
 			{"no resolution on a model with several rates", model, "resolution is required: one of 480P, 720P, 1080P", map[string]any{"prompt": "p", "seconds": 2}},
 			{"a duration over the model's longest", model, "duration must not exceed 10 seconds for model " + model, map[string]any{"prompt": "p", "resolution": "480P", "duration": 11}},
 			{"image input", model, "field input_reference is not supported by this upstream", map[string]any{"prompt": "p", "resolution": "480P", "seconds": 2, "input_reference": "https://example.com/a.png"}},
-			{"size instead of resolution", model, "field size is not supported by this upstream", map[string]any{"prompt": "p", "size": "1280x720", "seconds": 2}},
 			{"no duration where the model requires one", "per-video-model", "duration is required for model per-video-model", map[string]any{"prompt": "p"}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -657,7 +700,7 @@ func TestOpenAISyncVideoSubmissionManifest(t *testing.T) {
 	assert.Equal(t, false, manifest["submitIdempotent"])
 	assert.Equal(t, map[string]any{"afterSeconds": float64(10), "timeoutSeconds": float64(900)}, manifest["submitDetach"])
 	assert.Equal(t, true, manifest["submitOversizedReply"])
-	assert.Equal(t, "2.1.1", manifest["version"])
+	assert.Equal(t, "2.2.0", manifest["version"])
 }
 
 // TestOpenAISyncVideoChannelModelTable reads each model's price keys from the
@@ -667,7 +710,7 @@ func TestOpenAISyncVideoChannelModelTable(t *testing.T) {
 	plugin := loadSyncVideoPlugin(t, syncVideoSource(t))
 
 	t.Run("the setting is a channel config field", func(t *testing.T) {
-		models := `{"models":{"video-a":{"keys":["480P","720P+AUDIO"],"members":{"AUDIO":"generate_audio=true"},"duration_required":true,"max_duration":10}}}`
+		models := `{"models":{"video-a":{"keys":["480P","720P+AUDIO"],"members":{"AUDIO":"generate_audio=true"},"duration_required":true,"max_duration":10,"aspect_ratios":["9:16"]}}}`
 		saved, err := plugin.ValidateChannelConfig(json.RawMessage(models))
 		require.NoError(t, err)
 		assert.JSONEq(t, models, string(saved))
@@ -745,6 +788,11 @@ func TestOpenAISyncVideoChannelModelTable(t *testing.T) {
 		{"a member the plugin reads itself", "member of PRO cannot be duration", map[string]any{"keys": []any{"PRO"}, "members": map[string]any{"PRO": "duration=10"}}},
 		{"a longest duration over the host cap", "max_duration must be a number of seconds between 0 and 3600", map[string]any{"keys": []any{"480P"}, "max_duration": 3601}},
 		{"a duration rule that is not a boolean", "duration_required must be a boolean", map[string]any{"keys": []any{"480P"}, "duration_required": "yes"}},
+		{"a member size gives the resolution of", "member of PRO cannot be size", map[string]any{"keys": []any{"PRO"}, "members": map[string]any{"PRO": "size=1792x1024"}}},
+		{"a shape it does not know", "aspect_ratios: 16:9 is not a shape this plugin sends: use 9:16", map[string]any{"keys": []any{"480P"}, "aspect_ratios": []any{"9:16", "16:9"}}},
+		{"a shape that is not text", "aspect_ratios: 9 is not a shape this plugin sends: use 9:16", map[string]any{"keys": []any{"480P"}, "aspect_ratios": []any{9}}},
+		{"shapes that are not a list", "aspect_ratios must be a list", map[string]any{"keys": []any{"480P"}, "aspect_ratios": "9:16"}},
+		{"shapes beside a member that sends one", "has aspect_ratios and a member named aspect_ratio", map[string]any{"keys": []any{"480P", "480P+JOB"}, "members": map[string]any{"JOB": "aspect_ratio=9:16"}, "aspect_ratios": []any{"9:16"}}},
 		{"an entry that is not an object", "video-x price keys must be an object", []any{"480P"}},
 	} {
 		t.Run("rejects "+tc.name, func(t *testing.T) {
@@ -770,6 +818,171 @@ func TestOpenAISyncVideoChannelModelTable(t *testing.T) {
 		require.Contains(t, source, "submitIdempotent: false,")
 		_, err := jsplugin.NewRegistry().RegisterFactory(strings.Replace(source, "submitIdempotent: false,", `submitIdempotent: "false",`, 1), jsplugin.Options{Key: syncVideoKey})
 		require.ErrorContains(t, err, "submitIdempotent must be a boolean")
+	})
+}
+
+// TestOpenAISyncVideoSize reads the size of the OpenAI video API as one of the
+// resolutions a model has a price for, and refuses every other size: none may
+// reach a cheaper rate or the rate of a model with one price.
+func TestOpenAISyncVideoSize(t *testing.T) {
+	plugin := loadSyncVideoPlugin(t, syncVideoSource(t))
+	everyRate := []any{"480P", "720P", "1080P", "1440P", "4K"}
+	models := map[string]any{
+		"every-rate":     map[string]any{"keys": everyRate},
+		"both-shapes":    map[string]any{"keys": everyRate, "aspect_ratios": []any{"9:16"}},
+		"without-720p":   map[string]any{"keys": []any{"480P", "1080P"}, "aspect_ratios": []any{}},
+		"one-rate":       map[string]any{"keys": []any{"720P"}},
+		"one-price":      map[string]any{"keys": []any{"DEFAULT"}, "aspect_ratios": []any{"9:16"}},
+		"other-rates":    map[string]any{"keys": []any{"540P", "2K", "2160P"}},
+		"several-prices": map[string]any{"keys": []any{"720P", "720P+AUDIO", "1080P"}, "members": map[string]any{"AUDIO": "generate_audio=true"}},
+	}
+	const (
+		form      = "size must be one string of the form <width>x<height>, such as 1280x720"
+		landscape = "832x480, 848x480, 854x480, 1280x720, 1920x1080, 2560x1440, 3840x2160"
+		portrait  = "480x832, 480x848, 480x854, 720x1280, 1080x1920, 1440x2560, 2160x3840"
+		noSize    = "field size is not supported by this upstream"
+	)
+	ways := []string{"json", "form", "responses"}
+
+	for _, tc := range []struct {
+		name, model string
+		size        any
+		resolution  string
+		want        string
+	}{
+		{"a number", "every-rate", 1280, "", form},
+		{"an object", "every-rate", map[string]any{"width": 1280, "height": 720}, "", form},
+		{"a list", "every-rate", []any{"1280x720"}, "", form},
+		{"a boolean", "every-rate", true, "", form},
+		{"an empty string", "every-rate", "", "", form},
+		{"a space", "every-rate", " ", "", form},
+		{"a space inside", "every-rate", "1280 x 720", "", form},
+		{"a space before", "every-rate", " 1280x720", "", form},
+		{"a space after", "every-rate", "1280x720 ", "", form},
+		{"a line end", "every-rate", "1280x720\n", "", form},
+		{"another sign", "every-rate", "1280*720", "", form},
+		{"the multiplication sign", "every-rate", "1280×720", "", form},
+		{"one side", "every-rate", "1280x", "", form},
+		{"three sides", "every-rate", "1280x720x2", "", form},
+		{"a negative side", "every-rate", "-1280x720", "", form},
+		{"a fraction", "every-rate", "1280.0x720", "", form},
+		{"a resolution", "every-rate", "720p", "", form},
+		{"a word", "every-rate", "auto", "", form},
+		{"a wrong form beside a resolution", "every-rate", "720p", "720P", form},
+		{"a wrong form on a model with one price", "one-price", "720p", "", form},
+
+		{"a size outside the list", "every-rate", "1000x700", "", "size 1000x700 is not supported: this model takes " + landscape},
+		{"a size of an image model", "every-rate", "1792x1024", "", "size 1792x1024 is not supported: this model takes " + landscape},
+		{"a square", "every-rate", "1024x1024", "", "size 1024x1024 is not supported: this model takes " + landscape},
+		{"a square on a model of both shapes", "both-shapes", "1024x1024", "", "size 1024x1024 is not supported: this model takes " + landscape + ", " + portrait},
+		{"a size one pixel off", "every-rate", "1281x720", "", "size 1281x720 is not supported: this model takes " + landscape},
+		{"a size with a leading zero", "every-rate", "01280x720", "", "size 01280x720 is not supported: this model takes " + landscape},
+		{"a size outside the list beside a resolution", "every-rate", "1000x700", "720P", "size 1000x700 is not supported: this model takes " + landscape},
+		{"a size outside the list on a model with one rate", "one-rate", "1000x700", "", "size 1000x700 is not supported: this model takes 1280x720"},
+
+		{"a size whose resolution has no price", "without-720p", "1280x720", "", "size 1280x720 is not supported: this model takes 832x480, 848x480, 854x480, 1920x1080"},
+		{"such a size in capitals", "without-720p", "1280X720", "", "size 1280x720 is not supported: this model takes 832x480, 848x480, 854x480, 1920x1080"},
+		{"such a size beside its resolution", "without-720p", "1280x720", "720P", "size 1280x720 is not supported: this model takes 832x480, 848x480, 854x480, 1920x1080"},
+		{"a larger size on a model with one rate", "one-rate", "1920x1080", "", "size 1920x1080 is not supported: this model takes 1280x720"},
+		{"a model with one price", "one-price", "1280x720", "", noSize},
+		{"a model with one price, beside the resolution", "one-price", "1280x720", "720P", noSize},
+		{"a model with one price, portrait", "one-price", "720x1280", "", noSize},
+		{"a model of other resolutions", "other-rates", "2560x1440", "", noSize},
+		{"a model of other resolutions, the largest size", "other-rates", "3840x2160", "", noSize},
+
+		{"portrait", "every-rate", "720x1280", "", "size 720x1280 is not supported: this model takes landscape sizes: " + landscape},
+		{"portrait beside its resolution", "every-rate", "720x1280", "720P", "size 720x1280 is not supported: this model takes landscape sizes: " + landscape},
+		{"portrait on a model with one rate", "one-rate", "720X1280", "", "size 720x1280 is not supported: this model takes landscape sizes: 1280x720"},
+		{"portrait on a model whose list of shapes is empty", "without-720p", "1080x1920", "", "size 1080x1920 is not supported: this model takes landscape sizes: 832x480, 848x480, 854x480, 1920x1080"},
+
+		{"a lower resolution", "every-rate", "1920x1080", "480p", "size 1920x1080 is 1080P, but resolution is 480P: send one of them, or the same resolution in both"},
+		{"a higher resolution", "every-rate", "1280x720", "1080P", "size 1280x720 is 720P, but resolution is 1080P: send one of them, or the same resolution in both"},
+		{"a different resolution, portrait", "both-shapes", "720x1280", "1080P", "size 720x1280 is 720P, but resolution is 1080P: send one of them, or the same resolution in both"},
+		{"another name of a like resolution", "other-rates", "2560x1440", "2K", "size 2560x1440 is 1440P, but resolution is 2K: send one of them, or the same resolution in both"},
+	} {
+		t.Run("refuses "+tc.name, func(t *testing.T) {
+			_, isText := tc.size.(string)
+			for _, way := range ways {
+				if way == "form" && !isText {
+					continue
+				}
+				members := map[string]any{"size": tc.size, "seconds": 2}
+				if tc.resolution != "" {
+					members["resolution"] = tc.resolution
+				}
+				_, err := sendVideoAs(t, plugin, way, tc.model, members, models)
+				var refusal *jsplugin.HookError
+				require.ErrorAs(t, err, &refusal, way)
+				assert.Equal(t, tc.want, refusal.Reason, way)
+			}
+		})
+	}
+	t.Run("refuses a size given twice in a form", func(t *testing.T) {
+		_, err := callJSON(t, plugin, []string{"protocols", "openai_video", "decodeRequest"}, map[string]any{
+			"model": "every-rate", "body": map[string]any{"kind": "multipart", "fields": map[string]any{"prompt": []any{"p"}, "size": []any{"1280x720", "1280x720"}}},
+		})
+		require.ErrorContains(t, err, "size must be provided once")
+	})
+
+	turned := func(size string) string {
+		width, height, _ := strings.Cut(size, "x")
+		return height + "x" + width
+	}
+	for size, resolution := range map[string]string{
+		"832x480": "480P", "848x480": "480P", "854x480": "480P", "1280x720": "720P", "1920x1080": "1080P", "2560x1440": "1440P", "3840x2160": "4K",
+	} {
+		t.Run(size+" is "+resolution, func(t *testing.T) {
+			for _, way := range ways {
+				for _, model := range []string{"every-rate", "both-shapes"} {
+					want, err := sendVideoAs(t, plugin, way, model, map[string]any{"resolution": resolution, "seconds": 2}, models)
+					require.NoError(t, err)
+					require.Equal(t, resolution, want.body["resolution"])
+					require.Equal(t, resolution, want.facts["resolution"])
+					require.Equal(t, resolution, want.data["resolution"])
+					for _, members := range []map[string]any{
+						{"size": size, "seconds": 2},
+						{"size": strings.ToUpper(size), "seconds": 2},
+						{"size": size, "resolution": resolution, "seconds": 2},
+						{"size": size, "resolution": strings.ToLower(resolution), "seconds": 2},
+					} {
+						got, err := sendVideoAs(t, plugin, way, model, members, models)
+						require.NoError(t, err, "%s %v", way, members)
+						assert.Equal(t, want, got, "%s %v is the request with the resolution alone", way, members)
+					}
+				}
+				want, err := sendVideoAs(t, plugin, way, "both-shapes", map[string]any{"resolution": resolution, "seconds": 2}, models)
+				require.NoError(t, err)
+				want.body["aspect_ratio"] = "9:16"
+				for _, members := range []map[string]any{
+					{"size": turned(size), "seconds": 2},
+					{"size": strings.ToUpper(turned(size)), "seconds": 2},
+					{"size": turned(size), "resolution": resolution, "seconds": 2},
+				} {
+					got, err := sendVideoAs(t, plugin, way, "both-shapes", members, models)
+					require.NoError(t, err, "%s %v", way, members)
+					assert.Equal(t, want, got, "%s %v sends the shape beside the resolution", way, members)
+				}
+			}
+		})
+	}
+
+	t.Run("a model with one rate", func(t *testing.T) {
+		got, err := sendVideoAs(t, plugin, "json", "one-rate", map[string]any{"size": "1280x720", "seconds": 2}, models)
+		require.NoError(t, err)
+		assert.Equal(t, map[string]any{"model": "one-rate", "prompt": "p", "resolution": "720P", "duration": float64(2)}, got.body)
+	})
+	t.Run("an option beside the size", func(t *testing.T) {
+		got, err := sendVideoAs(t, plugin, "json", "several-prices", map[string]any{"size": "1280x720", "generate_audio": true, "seconds": 2}, models)
+		require.NoError(t, err)
+		assert.Equal(t, map[string]any{"model": "several-prices", "prompt": "p", "resolution": "720P", "duration": float64(2), "generate_audio": true}, got.body)
+		assert.Equal(t, videoFacts(2, "720P", "NONE", "AUDIO"), got.facts)
+		_, err = sendVideoAs(t, plugin, "json", "several-prices", map[string]any{"size": "1920x1080", "generate_audio": true, "seconds": 2}, models)
+		require.ErrorContains(t, err, "has no price for 1080P+AUDIO")
+	})
+	t.Run("a size of null is no size, as with every other member", func(t *testing.T) {
+		got, err := sendVideoAs(t, plugin, "json", "one-price", map[string]any{"size": nil, "seconds": 2}, models)
+		require.NoError(t, err)
+		assert.Equal(t, map[string]any{"model": "one-price", "prompt": "p", "duration": float64(2)}, got.body)
 	})
 }
 
