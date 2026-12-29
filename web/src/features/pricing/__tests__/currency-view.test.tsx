@@ -935,6 +935,36 @@ describe("the operator's pricing views on a site that counts balance in quota", 
     }
   )
 
+  test.each(['/pricing', '/pricing?currency=USD', '/pricing/example-model'])(
+    'a viewer who reads usage in US dollars sees %s in quota with no switch, until the operator offers views',
+    async (path) => {
+      preferCurrency('USD')
+      offerViews([], { quota_usd_view: true })
+      const router = await renderAt(path)
+
+      expect(
+        (await screen.findAllByText(priceText('1,000,000 units'))).length
+      ).toBeGreaterThan(0)
+      expect(
+        screen.queryByRole('group', { name: 'Currency' })
+      ).not.toBeInTheDocument()
+
+      act(() => router.history.push('/elsewhere'))
+      expect(await screen.findByText('Balance $1.5')).toBeVisible()
+    }
+  )
+
+  test('a viewer who reads usage in US dollars gets them again after the custom currency', async () => {
+    preferCurrency('USD')
+    offerViews(['CUSTOM', 'USD', 'site'], { quota_usd_view: true })
+    const router = await renderAt('/pricing')
+    expect(await screen.findByText('L 500')).toBeVisible()
+
+    act(() => router.history.push('/elsewhere'))
+
+    expect(await screen.findByText('Balance $1.5')).toBeVisible()
+  })
+
   test("a model's page has the switch too, and the list opens in the view picked there", async () => {
     offerViews(['CUSTOM', 'USD', 'site'])
     const router = await renderAt('/pricing/example-model')

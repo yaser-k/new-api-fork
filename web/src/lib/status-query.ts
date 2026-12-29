@@ -192,6 +192,7 @@ export function mapStatusDataToConfig(
     siteCurrency: currency,
     payment: readPaymentDisplay(data),
     pricingCurrencyViews: readPricingViews(data.pricing_currency_views),
+    quotaUsdView: data.quota_usd_view === true,
   }
 }
 

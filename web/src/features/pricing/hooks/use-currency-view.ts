@@ -32,6 +32,7 @@ import {
 } from '@/stores/display-currency-store'
 import {
   offeredPricingViews,
+  offersDisplayCurrency,
   useSystemConfigStore,
 } from '@/stores/system-config-store'
 
@@ -63,19 +64,23 @@ function keepView(view: PricingCurrencyView): void {
 
 /**
  * Where the operator offers views: the link's, else the one this browser kept,
- * else the first. Elsewhere the link's, which may name no custom currency.
+ * else the first. Elsewhere the link's, which may name no custom currency; a
+ * site with no currency of its own keeps its prices as they are there, whatever
+ * a viewer reads usage in.
  */
 function showCurrencyView(match: {
   search: { currency?: PricingCurrencyView }
 }): void {
   const linked = match.search.currency
-  const views = offeredPricingViews(useSystemConfigStore.getState().config)
+  const { config } = useSystemConfigStore.getState()
+  const views = offeredPricingViews(config)
   const shown =
     views.length > 0
       ? (views.find((view) => view === linked) ??
         views.find((view) => view === readKeptView()) ??
         views[0])
-      : parseDisplayCurrency(linked)
+      : (parseDisplayCurrency(linked) ??
+        (offersDisplayCurrency(config.siteCurrency) ? null : 'site'))
   useDisplayCurrencyStore.getState().setViewDisplayCurrency(shown)
 }
 

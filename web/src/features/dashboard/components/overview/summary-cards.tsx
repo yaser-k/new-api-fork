@@ -35,6 +35,7 @@ import { requireServerSuccess } from '@/lib/server-error-message'
 import { computeTimeRange } from '@/lib/time'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
+import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { StatCard } from '../ui/stat-card'
 
@@ -143,6 +144,9 @@ export function SummaryCards() {
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const user = useAuthStore((state) => state.auth.user)
   const { status, loading } = useStatus()
+  // The formatters read the currency from the store; subscribe so that a
+  // changed choice writes the figures anew.
+  useSystemConfigStore((state) => state.config.currency)
 
   const summaryTimeRange = useMemo(() => computeTimeRange(1), [])
   const remainQuota = Number(user?.quota ?? 0)
@@ -168,22 +172,18 @@ export function SummaryCards() {
     staleTime: 60 * 1000,
   })
 
-  const summaryValues = useMemo(() => {
-    return {
-      usedDisplay: formatQuota(usedQuota, locale),
-      requestCountDisplay: formatNumber(requestCount, locale),
-    }
-  }, [locale, requestCount, usedQuota])
+  const summaryValues = {
+    usedDisplay: formatQuota(usedQuota, locale),
+    requestCountDisplay: formatNumber(requestCount, locale),
+  }
 
   const currencyEnabledFromStore = isCurrencyDisplayEnabled()
   const statusCurrencyFlag =
     typeof status?.display_in_currency === 'boolean'
       ? Boolean(status.display_in_currency)
       : undefined
-  const currencyEnabled =
-    statusCurrencyFlag !== undefined
-      ? statusCurrencyFlag
-      : currencyEnabledFromStore
+  // The status speaks for the site; its viewer may still read US dollars.
+  const currencyEnabled = statusCurrencyFlag || currencyEnabledFromStore
   const currencyLabel = currencyEnabled ? getCurrencyLabel() : 'Tokens'
 
   const sparklineData = useMemo(

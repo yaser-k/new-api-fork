@@ -26,10 +26,14 @@ import {
   getCurrencyFractionDigits,
   getCurrencyLabel,
 } from '@/lib/currency'
+import { formatLogQuota, formatPurchaseQuota } from '@/lib/format'
+import { mapStatusDataToConfig } from '@/lib/status-query'
 import { useAuthStore } from '@/stores/auth-store'
 import { useDisplayCurrencyStore } from '@/stores/display-currency-store'
 import {
   DEFAULT_CURRENCY_CONFIG,
+  offersDisplayCurrency,
+  offersQuotaUsdView,
   useSystemConfigStore,
   type CurrencyConfig,
   type CurrencyDisplayType,
@@ -328,4 +332,124 @@ describe('display currency stored values', () => {
       expect(useDisplayCurrencyStore.getState().displayCurrency).toBe('USD')
     }
   )
+})
+
+describe('usage and remaining quota in US dollars on a site that counts both in quota', () => {
+  function offerUsdView(type: CurrencyDisplayType, quotaUsdView = true): void {
+    showSite(SITES[type])
+    useSystemConfigStore.getState().setConfig({ quotaUsdView })
+  }
+
+  test('reads units until a viewer chooses', () => {
+    offerUsdView('TOKENS')
+
+    expect(figures()).toEqual(SITE_FIGURES.TOKENS)
+  })
+
+  test('reads every figure in $ at rate 1 for a viewer who chose US dollars, and in units again after', () => {
+    offerUsdView('TOKENS')
+    const { setDisplayCurrency } = useDisplayCurrencyStore.getState()
+
+    setDisplayCurrency('USD')
+    expect(figures()).toEqual({
+      ...USD_FIGURES,
+      local: SITE_FIGURES.TOKENS.local,
+    })
+    expect(useSystemConfigStore.getState().config.siteCurrency).toEqual(
+      SITES.TOKENS
+    )
+
+    setDisplayCurrency('site')
+    expect(figures()).toEqual(SITE_FIGURES.TOKENS)
+  })
+
+  test('starts and ends with the setting, for a choice made before', () => {
+    useDisplayCurrencyStore.getState().setDisplayCurrency('USD')
+    offerUsdView('TOKENS')
+    expect(formatQuotaWithCurrency(750_000)).toBe('$1.5')
+
+    offerUsdView('TOKENS', false)
+    expect(figures()).toEqual(SITE_FIGURES.TOKENS)
+  })
+
+  test('holds after a reload', async () => {
+    useDisplayCurrencyStore.getState().setDisplayCurrency('USD')
+    localStorage.setItem(
+      'system-config-storage',
+      JSON.stringify({
+        state: { config: { siteCurrency: SITES.TOKENS, quotaUsdView: true } },
+      })
+    )
+
+    await useSystemConfigStore.persist.rehydrate()
+
+    expect(formatQuotaWithCurrency(750_000)).toBe('$1.5')
+  })
+
+  test.each(['CUSTOM', 'CNY', 'USD'] as const)(
+    'changes nothing on a %s site',
+    (type) => {
+      offerUsdView(type)
+      expect(figures()).toEqual(SITE_FIGURES[type])
+
+      useDisplayCurrencyStore.getState().setDisplayCurrency('USD')
+      expect(figures()).toEqual({
+        ...USD_FIGURES,
+        local: SITE_FIGURES[type].local,
+      })
+    }
+  )
+
+  test('is a rule of its own, beside the one for a site with a currency', () => {
+    offerUsdView('TOKENS')
+    const { config } = useSystemConfigStore.getState()
+
+    expect(offersQuotaUsdView(config)).toBe(true)
+    expect(offersDisplayCurrency(config.siteCurrency)).toBe(false)
+  })
+
+  test.each([
+    { quota: 0, text: '$0' },
+    { quota: 0.4, text: '$0.000001' },
+    { quota: 1, text: '$0.000002' },
+    { quota: 137, text: '$0.000274' },
+    { quota: 4_000, text: '$0.008' },
+    { quota: 617_284, text: '$1.2346' },
+  ])('a log cost of $quota quota reads $text', ({ quota, text }) => {
+    offerUsdView('TOKENS')
+    useDisplayCurrencyStore.getState().setDisplayCurrency('USD')
+
+    expect(formatLogQuota(quota, 'en')).toBe(text)
+  })
+
+  test.each([
+    { value: true, offered: true },
+    { value: 'true', offered: false },
+    { value: undefined, offered: false },
+  ])('/api/status with quota_usd_view $value', ({ value, offered }) => {
+    expect(mapStatusDataToConfig({ quota_usd_view: value }).quotaUsdView).toBe(
+      offered
+    )
+  })
+})
+
+describe('quota the site sells', () => {
+  test.each(['site', 'USD'] as const)(
+    'stays a count on a site that counts balance in quota when the viewer reads %s',
+    (choice) => {
+      showSite(SITES.TOKENS)
+      useSystemConfigStore.getState().setConfig({ quotaUsdView: true })
+      useDisplayCurrencyStore.getState().setDisplayCurrency(choice)
+
+      expect(formatPurchaseQuota(5_000_000, 'en')).toBe('5,000,000')
+    }
+  )
+
+  test('follows the viewer on a site with a currency of its own, as before', () => {
+    showSite(SITES.CUSTOM)
+    expect(formatPurchaseQuota(750_000, 'en')).toBe('L 375')
+
+    useDisplayCurrencyStore.getState().setDisplayCurrency('USD')
+    expect(formatPurchaseQuota(750_000, 'en')).toBe('$1.5')
+  })
 })

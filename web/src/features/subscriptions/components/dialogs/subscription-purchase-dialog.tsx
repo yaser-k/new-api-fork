@@ -33,7 +33,7 @@ import { useBuyerNameGate } from '@/hooks/use-buyer-name'
 import { usePaymentCurrencyName } from '@/hooks/use-payment-currency-name'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { toIntlLocale } from '@/i18n/languages'
-import { formatFixed, formatQuota } from '@/lib/format'
+import { formatFixed, formatPurchaseQuota } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import {
   DEFAULT_CURRENCY_CONFIG,
@@ -315,7 +315,7 @@ export function SubscriptionPurchaseDialog(props: Props) {
             <span className='flex items-center gap-1 text-sm'>
               <Package className='h-3.5 w-3.5' />
               {totalAmount > 0
-                ? formatQuota(totalAmount, locale)
+                ? formatPurchaseQuota(totalAmount, locale)
                 : t('Unlimited')}
             </span>
           </div>
@@ -367,11 +367,11 @@ export function SubscriptionPurchaseDialog(props: Props) {
           <div className='flex flex-col gap-2 rounded-md border p-3'>
             <div className='flex items-center justify-between gap-2 text-xs'>
               <span className='text-muted-foreground'>{t('Required')}</span>
-              <span>{formatQuota(balanceCost, locale)}</span>
+              <span>{formatPurchaseQuota(balanceCost, locale)}</span>
             </div>
             <div className='flex items-center justify-between gap-2 text-xs'>
               <span className='text-muted-foreground'>{t('Available')}</span>
-              <span>{formatQuota(userQuota, locale)}</span>
+              <span>{formatPurchaseQuota(userQuota, locale)}</span>
             </div>
             {insufficientBalance && (
               <Alert variant='destructive'>
