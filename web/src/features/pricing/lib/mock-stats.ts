@@ -23,6 +23,7 @@ import {
   randomIntInRange,
   seededRandom,
 } from './seed'
+import { pricedResolutions } from './task-price-display'
 
 // ----------------------------------------------------------------------------
 // Mock model statistics
@@ -742,24 +743,14 @@ const VIDEO_PARAMS: SupportedParameter[] = [
     descriptionKey: 'Text description of the desired video',
   },
   {
-    name: 'duration',
-    type: 'integer',
-    range: '1 ~ 60',
+    name: 'seconds',
+    type: 'string',
     descriptionKey: 'Video length in seconds',
   },
   {
-    name: 'aspect_ratio',
-    type: 'enum',
-    enumValues: ['16:9', '9:16', '1:1'],
-    defaultValue: '16:9',
-    descriptionKey: 'Output aspect ratio',
-  },
-  {
-    name: 'fps',
-    type: 'integer',
-    range: '8 ~ 60',
-    defaultValue: 24,
-    descriptionKey: 'Frames per second',
+    name: 'size',
+    type: 'string',
+    descriptionKey: 'Output width and height in pixels, such as 1280x720',
   },
 ]
 
@@ -782,18 +773,39 @@ function apiCategoryOf(model: PricingModel): ApiCategory {
   return 'chat'
 }
 
+const ENDPOINT_CATEGORIES: Record<string, ApiCategory> = {
+  'openai-video': 'video',
+  'image-generation': 'image',
+  embeddings: 'embedding',
+}
+
 /**
  * Build the list of request parameters that the model accepts. The list is
  * shaped per-modality so reasoning, embedding, image, video and chat models
- * each show their relevant parameter set.
+ * each show their relevant parameter set. The first endpoint type of a video,
+ * image or embedding model says which it is, the name any other model.
  */
 export function buildSupportedParameters(
   model: PricingModel
 ): SupportedParameter[] {
-  const cat = apiCategoryOf(model)
+  const cat =
+    ENDPOINT_CATEGORIES[model.supported_endpoint_types?.[0] ?? ''] ??
+    apiCategoryOf(model)
   if (cat === 'reasoning') return REASONING_PARAMS
   if (cat === 'embedding') return EMBEDDING_PARAMS
   if (cat === 'image') return IMAGE_PARAMS
-  if (cat === 'video') return VIDEO_PARAMS
+  if (cat === 'video') {
+    const resolutions = pricedResolutions(model)
+    if (resolutions.length === 0) return VIDEO_PARAMS
+    return [
+      ...VIDEO_PARAMS,
+      {
+        name: 'resolution',
+        type: 'enum',
+        enumValues: resolutions,
+        descriptionKey: 'Output resolution',
+      },
+    ]
+  }
   return COMMON_CHAT_PARAMS
 }
