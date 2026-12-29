@@ -1020,6 +1020,33 @@ func UpdateSelf(c *gin.Context) {
 		return
 	}
 
+	// A buyer's first and last name, kept for payments that need them; both
+	// are saved together.
+	_, firstNameSent := requestData["first_name"]
+	_, lastNameSent := requestData["last_name"]
+	if (firstNameSent || lastNameSent) && !passwordRequested {
+		firstName, firstOk := buyerNamePart(requestData["first_name"])
+		lastName, lastOk := buyerNamePart(requestData["last_name"])
+		if !firstOk || !lastOk {
+			common.ApiErrorT(c, "First and last name must each be 1 to 50 characters")
+			return
+		}
+		user, err := model.GetUserById(c.GetInt("id"), false)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		currentSetting := user.GetSetting()
+		currentSetting.FirstName = firstName
+		currentSetting.LastName = lastName
+		if err := model.UpdateUserSetting(user.Id, currentSetting); err != nil {
+			common.ApiErrorT(c, "Update failed")
+			return
+		}
+		common.ApiSuccessT(c, "Update successful", nil)
+		return
+	}
+
 	// 原有的用户信息更新逻辑
 	var user model.User
 	requestDataBytes, err := common.Marshal(requestData)

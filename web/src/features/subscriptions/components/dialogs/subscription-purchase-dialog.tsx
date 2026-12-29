@@ -21,6 +21,7 @@ import { useState, useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { BuyerNameDialog } from '@/components/buyer-name-dialog'
 import { Dialog } from '@/components/dialog'
 import { GroupBadge } from '@/components/group-badge'
 import { PaymentTaxLines } from '@/components/payment-tax-lines'
@@ -28,6 +29,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
 import { Separator } from '@/components/ui/separator'
+import { useBuyerNameGate } from '@/hooks/use-buyer-name'
 import { usePaymentCurrencyName } from '@/hooks/use-payment-currency-name'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { toIntlLocale } from '@/i18n/languages'
@@ -81,6 +83,10 @@ export function SubscriptionPurchaseDialog(props: Props) {
   const paymentCurrencyName = usePaymentCurrencyName()
   const [paying, setPaying] = useState(false)
   const [selectedEpayMethod, setSelectedEpayMethod] = useState('')
+  // The gate belongs to the plan this dialog shows while it is open.
+  const buyerNameGate = useBuyerNameGate(
+    props.open ? (props.plan?.plan?.id ?? null) : null
+  )
 
   useEffect(() => {
     if (props.open && props.epayMethods && props.epayMethods.length > 0) {
@@ -187,6 +193,17 @@ export function SubscriptionPurchaseDialog(props: Props) {
       toast.error(t('Please select a payment method'))
       return
     }
+    // An Epay order carries the buyer's name on a site that asks for it;
+    // nothing else can be started while the account is asked for it.
+    setPaying(true)
+    try {
+      await buyerNameGate.run(payEpayOrder)
+    } finally {
+      setPaying(false)
+    }
+  }
+
+  const payEpayOrder = async () => {
     setPaying(true)
     try {
       const res = await paySubscriptionEpay({
@@ -430,6 +447,8 @@ export function SubscriptionPurchaseDialog(props: Props) {
           </div>
         )}
       </div>
+      {/* Inside this dialog, so that it opens as a dialog of this one. */}
+      <BuyerNameDialog {...buyerNameGate.dialog} />
     </Dialog>
   )
 }
