@@ -6796,6 +6796,7 @@
     "The gateway rejected this plugin": "La passerelle a rejeté ce plugin",
     "The guide must start with a level-1 heading": "Le guide doit commencer par un titre de niveau 1",
     "The installed plugin or the marketplace release changed after review.": "Le plugin installé ou la version du catalogue a changé depuis la vérification.",
+    "The key uses your account's group, and moves with it when that group changes.": "La clé utilise le groupe de votre compte et le suit quand ce groupe change.",
     "The keys and API addresses of the channels that use it": "Les clés et adresses d'API des canaux qui l'utilisent",
     "The label and the tagline of a subscription plan tab must each be a JSON object of texts by language code": "Le libellé et l'accroche d'un onglet de plans d'abonnement doivent chacun être un objet JSON de textes par code de langue",
     "The language in the metadata does not match the file": "La langue des métadonnées ne correspond pas au fichier",
