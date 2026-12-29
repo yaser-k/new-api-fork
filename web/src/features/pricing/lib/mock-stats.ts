@@ -700,38 +700,8 @@ const IMAGE_PARAMS: SupportedParameter[] = [
   },
   {
     name: 'size',
-    type: 'enum',
-    enumValues: ['256x256', '512x512', '1024x1024', '1024x1792', '1792x1024'],
-    defaultValue: '1024x1024',
+    type: 'string',
     descriptionKey: 'Output image size',
-  },
-  {
-    name: 'quality',
-    type: 'enum',
-    enumValues: ['standard', 'hd'],
-    defaultValue: 'standard',
-    descriptionKey: 'Generation quality preset',
-  },
-  {
-    name: 'style',
-    type: 'enum',
-    enumValues: ['vivid', 'natural'],
-    defaultValue: 'vivid',
-    descriptionKey: 'Aesthetic style',
-  },
-  {
-    name: 'n',
-    type: 'integer',
-    defaultValue: 1,
-    range: '1 ~ 10',
-    descriptionKey: 'Number of images to generate',
-  },
-  {
-    name: 'response_format',
-    type: 'enum',
-    enumValues: ['url', 'b64_json'],
-    defaultValue: 'url',
-    descriptionKey: 'How to deliver the resulting image',
   },
 ]
 

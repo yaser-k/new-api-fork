@@ -627,12 +627,39 @@ describe('the supported parameters', () => {
   })
 
   it.each([
-    ['image-generation', 'quality'],
-    ['embeddings', 'dimensions'],
-  ])('follow the first endpoint type %s, not the name', (type, parameter) => {
-    const model = row({ supported_endpoint_types: [type, 'openai'] })
+    ['endpoint type', { supported_endpoint_types: ['image-generation'] }],
+    [
+      'name',
+      { model_name: 'example-image', supported_endpoint_types: ['openai'] },
+    ],
+  ])(
+    'are the prompt and any size for an image model known by its %s',
+    (_known, known) => {
+      renderApiTab(row(known))
 
-    expect(Object.keys(parameters(model))).toContain(parameter)
+      const [, ...rows] = screen.getAllByRole('row')
+      expect(
+        rows.map((item) =>
+          within(item)
+            .getAllByRole('cell')
+            .map((cell) => cell.textContent)
+        )
+      ).toEqual([
+        [
+          'promptrequired',
+          'string',
+          '—',
+          'Text description of the desired image',
+        ],
+        ['size', 'string', '—', 'Output image size'],
+      ])
+    }
+  )
+
+  it('follow the first endpoint type, not the name', () => {
+    const model = row({ supported_endpoint_types: ['embeddings', 'openai'] })
+
+    expect(Object.keys(parameters(model))).toContain('dimensions')
   })
 
   it('follow the name behind any other first endpoint type', () => {
