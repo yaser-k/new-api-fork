@@ -56,6 +56,7 @@ import {
   getSuccessRateTextClass,
 } from '@/features/performance-metrics/lib/format'
 import { PluginIcon } from '@/features/task-plugins/components/plugin-icon'
+import { useIsAdmin } from '@/hooks/use-admin'
 import { getLobeIcon } from '@/lib/lobe-icon'
 import { resolveLocalizedTextString } from '@/lib/localized-text-string'
 import { requireServerSuccess } from '@/lib/server-error-message'
@@ -66,7 +67,7 @@ import { DEFAULT_TOKEN_UNIT } from '../constants'
 import { useBillingTime } from '../hooks/use-billing-time'
 import { usePricingData } from '../hooks/use-pricing-data'
 import type { ParsedTaskTier, ParsedTier } from '../lib/billing-expr'
-import { formatBillingCondition } from '../lib/billing-expression/condition-display'
+import { formatTierCondition } from '../lib/billing-expression/condition-display'
 import { getTierCachePricingMode } from '../lib/cache-pricing'
 import {
   formatTaskUsageUnitPrice,
@@ -80,6 +81,7 @@ import {
   type DynamicPriceEntry,
 } from '../lib/dynamic-price'
 import { parseTags } from '../lib/filters'
+import { pricingGroupLabel } from '../lib/group-labels'
 import { getAvailableGroups, isTokenBasedModel } from '../lib/model-helpers'
 import {
   withBasePricing,
@@ -308,7 +310,10 @@ function OverviewSummaryGrid(props: { model: PricingModel }) {
   )
 }
 
-function CatalogPillList(props: { items: string[] }) {
+function CatalogPillList(props: {
+  items: string[]
+  label?: (item: string) => string
+}) {
   return (
     <div className='flex min-w-0 flex-wrap gap-1.5'>
       {props.items.map((item) => (
@@ -316,7 +321,7 @@ function CatalogPillList(props: { items: string[] }) {
           key={item}
           className='bg-muted text-muted-foreground rounded-md px-2 py-1 text-xs font-medium'
         >
-          {item}
+          {props.label?.(item) ?? item}
         </span>
       ))}
     </div>
@@ -522,7 +527,7 @@ function ModelBackendSignalsSection(props: { model: PricingModel }) {
 }
 
 function ModelBackendProviderSection(props: { model: PricingModel }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const model = props.model
   const groups = normalizeCatalogItems(model.enable_groups)
   const endpoints = normalizeCatalogItems(model.supported_endpoint_types)
@@ -546,7 +551,12 @@ function ModelBackendProviderSection(props: { model: PricingModel }) {
   if (groups.length > 0) {
     cells.push(
       <CatalogInfoCell key='groups' label={t('Groups')}>
-        <CatalogPillList items={groups} />
+        <CatalogPillList
+          items={groups}
+          label={(group) =>
+            pricingGroupLabel(group, model.group_labels, i18n.language) ?? group
+          }
+        />
       </CatalogInfoCell>
     )
   }
@@ -933,7 +943,7 @@ function PriceSection(props: {
 // ----------------------------------------------------------------------------
 
 function AutoGroupChain(props: { model: PricingModel; autoGroups: string[] }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const modelEnableGroups = Array.isArray(props.model.enable_groups)
     ? props.model.enable_groups
     : []
@@ -949,7 +959,15 @@ function AutoGroupChain(props: { model: PricingModel; autoGroups: string[] }) {
       <span className='text-muted-foreground/40'>→</span>
       {autoChain.map((g, idx) => (
         <span key={g} className='flex items-center gap-1'>
-          <GroupBadge group={g} size='sm' />
+          <GroupBadge
+            group={g}
+            label={pricingGroupLabel(
+              g,
+              props.model.group_labels,
+              i18n.language
+            )}
+            size='sm'
+          />
           {idx < autoChain.length - 1 && (
             <span className='text-muted-foreground/40'>→</span>
           )}
@@ -1096,6 +1114,7 @@ function ProviderGroupPricingSection(
   props: GroupPricingSectionProps & { hideTitle?: boolean }
 ) {
   const { t, i18n } = useTranslation()
+  const isAdmin = useIsAdmin()
   const showRechargePrice = props.showRechargePrice ?? false
 
   const availableGroups = useMemo(
@@ -1193,6 +1212,23 @@ function ProviderGroupPricingSection(
       )
     }
 
+    // Tiers are named by their conditions; tier names are internal.
+    const tierConditions = new Map(
+      dynamicTiers.map((tier) => [
+        tier,
+        'unitPrices' in tier
+          ? taskTierConditions(
+              tier as ParsedTaskTier,
+              props.model.billing_usage_schema,
+              i18n.language,
+              t
+            )
+          : formatTierCondition(tier, t, i18n.language),
+      ])
+    )
+    const showTierColumn =
+      !hasSimpleTaskPricing(props.model) &&
+      (dynamicTiers.length > 1 || Boolean(tierConditions.get(dynamicTiers[0])))
     const usageExampleRows = evaluateTaskUsageExamples(
       props.model.billing_expr,
       props.model.billing_usage_schema,
@@ -1241,10 +1277,20 @@ function ProviderGroupPricingSection(
             return (
               <div key={group} className='overflow-hidden rounded-lg border'>
                 <div className='bg-muted/20 flex items-center justify-between gap-3 border-b px-3 py-2'>
-                  <GroupBadge group={group} size='sm' />
-                  <span className='text-muted-foreground font-mono text-xs'>
-                    {ratio}x
-                  </span>
+                  <GroupBadge
+                    group={group}
+                    label={pricingGroupLabel(
+                      group,
+                      props.model.group_labels,
+                      i18n.language
+                    )}
+                    size='sm'
+                  />
+                  {isAdmin && (
+                    <span className='text-muted-foreground font-mono text-xs'>
+                      {ratio}x
+                    </span>
+                  )}
                 </div>
                 <StaticDataTable
                   className='rounded-none border-0'
@@ -1255,7 +1301,7 @@ function ProviderGroupPricingSection(
                     `${group}-${tier.label}-${tierIndex}`
                   }
                   columns={[
-                    ...(hasSimpleTaskPricing(props.model)
+                    ...(!showTierColumn
                       ? []
                       : [
                           {
@@ -1266,27 +1312,10 @@ function ProviderGroupPricingSection(
                             className: thClass,
                             cellClassName:
                               'text-muted-foreground py-2.5 whitespace-normal break-words',
-                            cell: (tier: DynamicPricingTier) => {
-                              if ('unitPrices' in tier) {
-                                return (
-                                  taskTierConditions(
-                                    tier as ParsedTaskTier,
-                                    props.model.billing_usage_schema,
-                                    i18n.language,
-                                    t
-                                  ) ||
-                                  t(
-                                    dynamicTiers.length > 1
-                                      ? 'Other cases'
-                                      : 'All requests'
-                                  )
-                                )
-                              }
-                              if (tier.conditionText) {
-                                return `${tier.label}: ${formatBillingCondition(tier.conditionText, t, i18n.language) ?? tier.conditionText}`
-                              }
-                              return tier.label || t('Default')
-                            },
+                            // The column shows only beside other tiers
+                            // when a tier has no condition.
+                            cell: (tier: DynamicPricingTier) =>
+                              tierConditions.get(tier) || t('Other cases'),
                           },
                         ]),
                     ...priceFields.map((fieldEntry) => {
@@ -1432,15 +1461,29 @@ function ProviderGroupPricingSection(
             header: t('Group'),
             className: thClass,
             cellClassName: 'py-2.5',
-            cell: (group) => <GroupBadge group={group} size='sm' />,
+            cell: (group) => (
+              <GroupBadge
+                group={group}
+                label={pricingGroupLabel(
+                  group,
+                  props.model.group_labels,
+                  i18n.language
+                )}
+                size='sm'
+              />
+            ),
           },
-          {
-            id: 'ratio',
-            header: t('Ratio'),
-            className: thClass,
-            cellClassName: 'text-muted-foreground py-2.5 font-mono',
-            cell: (group) => `${props.groupRatio[group] || 1}x`,
-          },
+          ...(isAdmin
+            ? [
+                {
+                  id: 'ratio',
+                  header: t('Ratio'),
+                  className: thClass,
+                  cellClassName: 'text-muted-foreground py-2.5 font-mono',
+                  cell: (group: string) => `${props.groupRatio[group] || 1}x`,
+                },
+              ]
+            : []),
           ...(isTokenBased
             ? [
                 {
@@ -1513,6 +1556,7 @@ export interface ModelDetailsContentProps {
 
 export function ModelDetailsContent(props: ModelDetailsContentProps) {
   const { t } = useTranslation()
+  const isAdmin = useIsAdmin()
   const showRechargePrice = props.showRechargePrice ?? false
   // The group pricing tabs list a model-level base price beside the plugin
   // prices.
@@ -1557,7 +1601,8 @@ export function ModelDetailsContent(props: ModelDetailsContentProps) {
 
           <section className='bg-card/60 space-y-5 rounded-xl border p-4 shadow-sm'>
             <SectionTitle>{t('Pricing')}</SectionTitle>
-            {showBasePrices && (
+            {/* Base prices before any group ratio are for administrators. */}
+            {showBasePrices && isAdmin && (
               <PriceSection
                 model={baseModel}
                 priceRate={props.priceRate}
@@ -1576,6 +1621,7 @@ export function ModelDetailsContent(props: ModelDetailsContentProps) {
                   priceRate: props.priceRate,
                   usdExchangeRate: props.usdExchangeRate,
                 }}
+                hideTierTable={!isAdmin}
               />
             )}
             <GroupPricingSection
