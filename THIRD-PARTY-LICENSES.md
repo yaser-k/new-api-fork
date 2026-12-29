@@ -105,6 +105,7 @@ Transitive dependencies should be audited before a final external release.
 | web      | production  | npm       | `@visactor/react-vchart`                                | `2.1.4`                              | MIT                     |
 | web      | production  | npm       | `@visactor/vchart`                                      | `2.1.4`                              | MIT                     |
 | web      | production  | npm       | `ai`                                                    | `7.0.136`                            | Apache-2.0              |
+| web      | production  | npm       | `altcha`                                                | `3.9.2`                              | MIT                     |
 | web      | production  | npm       | `auto-skeleton-react`                                   | `1.0.5`                              | MIT                     |
 | web      | production  | npm       | `axios`                                                 | `1.18.1`                             | MIT                     |
 | web      | production  | npm       | `class-variance-authority`                              | `0.7.1`                              | Apache-2.0              |
