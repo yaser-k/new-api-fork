@@ -778,7 +778,8 @@ func TestOpenaiImageAnswersWithoutUpstreamLinksOrFields(t *testing.T) {
 			if tc.wantForwarded {
 				assert.Equal(t, 1.0, info.PriceData.OtherRatios()["n"], "billed per image returned")
 				assert.Equal(t, tc.body, out)
-				assert.Equal(t, "upstream-request-id", recorder.Header().Get("X-Request-Id"))
+				assert.Empty(t, recorder.Header().Get("X-Request-Id"), "a forwarded answer carries the upstream's body, not its headers")
+				assert.Empty(t, recorder.Header().Get("Set-Cookie"), "a forwarded answer carries the upstream's body, not its headers")
 				return
 			}
 			require.True(t, ojson.Valid(out), out)
