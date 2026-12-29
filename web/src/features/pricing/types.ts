@@ -147,6 +147,12 @@ export type GroupPrice = GroupPriceValues & {
   task_usage?: boolean
 }
 
+/**
+ * The members of a request body, besides the model and the input, that the
+ * sample of an endpoint type shows for one model.
+ */
+export type EndpointExample = Record<string, string | number | boolean>
+
 export type PricingModel = {
   billing_plugin_variants?: BillingPluginVariant[]
   // Requests outside the plugin variants still pay the model-level price.
@@ -172,6 +178,8 @@ export type PricingModel = {
   enable_groups: string[]
   tags?: string
   supported_endpoint_types?: string[]
+  /** The examples of the model's row, by endpoint type; most rows have none. */
+  endpoint_examples?: Record<string, EndpointExample>
   key?: string
   group_ratio?: Record<string, number>
   /** Groups the viewer may use; absent when the server does not send them. */

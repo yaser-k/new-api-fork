@@ -257,14 +257,13 @@ func TestPricingProviderChannelUsesRelayRoutes(t *testing.T) {
 		assert.Equal(t, []constant.EndpointType{constant.EndpointTypeOpenAI, constant.EndpointTypeOpenAIResponse}, byModel["gpt-4o"], "memory cache %v", memoryCache)
 		assert.Equal(t, []constant.EndpointType{constant.EndpointTypeOpenAIResponse}, byModel["other"], "memory cache %v", memoryCache)
 		assert.Equal(t, []constant.EndpointType{constant.EndpointTypeOpenAI}, byModel["served"], "memory cache %v", memoryCache)
-		assert.Equal(t, common.GetEndpointTypesByChannelType(constant.ChannelTypeTaskPlugin, "dual-video"), byModel["dual-video"],
-			"memory cache %v: a task model keeps the task plugin endpoints", memoryCache)
+		assert.Empty(t, byModel["dual-video"], "memory cache %v: a task model its plugin serves on no shared endpoint", memoryCache)
 	}
 
 	require.NoError(t, jsplugin.DefaultRegistry.Unregister("pricing-dual"))
 	InvalidatePricingCache()
 	byModel := pricingEndpointTypesByModel(t)
-	assert.Equal(t, common.GetEndpointTypesByChannelType(constant.ChannelTypeTaskPlugin, "gpt-4o"), byModel["gpt-4o"], "without its plugin the channel has no relay routes")
+	assert.Empty(t, byModel["gpt-4o"], "without its plugin the channel serves nothing")
 }
 
 func TestPricingConversionOfProviderChannelModels(t *testing.T) {

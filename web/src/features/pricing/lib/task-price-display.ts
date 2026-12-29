@@ -24,6 +24,7 @@ import {
 import type {
   BillingUsageFieldSchema,
   BillingUsageSchema,
+  GroupPriceTaskTier,
   PricingModel,
 } from '../types'
 import {
@@ -34,6 +35,8 @@ import {
 import { formatBillingCondition } from './billing-expression/condition-display'
 import { compileBillingExpression } from './billing-expression/parser'
 import { visitExpression } from './billing-expression/types'
+import { getSummaryGroupPrice, hasGroupPrices } from './group-prices'
+import { withBasePricing, withPluginPricing } from './plugin-pricing'
 import { getTaskPricingDisplayTiers } from './task-matrix-display'
 
 export function taskPriceLabel(
@@ -99,6 +102,32 @@ export function hasSimpleTaskPricing(model: PricingModel): boolean {
     model.billing_usage_schema
   )
   return tiers.length === 1 && !tiers[0].conditionText
+}
+
+/**
+ * The resolutions the model's price tiers name, in tier order: the tiers sent
+ * for the group that heads the model, or those of the expression behind them.
+ * A model priced differently by several plugins lists none.
+ */
+export function pricedResolutions(model: PricingModel): string[] {
+  let tiers: Pick<GroupPriceTaskTier, 'conditions'>[] = []
+  if (hasGroupPrices(model)) {
+    tiers = getSummaryGroupPrice(model)?.task_tiers ?? []
+  } else {
+    let priced = withBasePricing(model)
+    const variants = priced.billing_plugin_variants ?? []
+    if (variants.length > 1) return []
+    if (variants.length === 1) priced = withPluginPricing(priced, variants[0])
+    tiers = getTaskPricingDisplayTiers(
+      splitBillingExprAndRequestRules(priced.billing_expr ?? '').billingExpr,
+      priced.billing_usage_schema
+    )
+  }
+  const resolutions = tiers
+    .flatMap((tier) => tier.conditions ?? [])
+    .filter((condition) => condition.field === 'resolution')
+    .map((condition) => condition.value)
+  return [...new Set(resolutions)]
 }
 
 export function taskTierConditions(
