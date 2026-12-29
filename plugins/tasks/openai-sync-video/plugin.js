@@ -9,10 +9,16 @@
 // channel's Models setting (see MODELS_FIELD below). Neither needs a new
 // version of this file.
 //
-// The submission is the generation: a finished answer becomes a SUCCESS task
-// at once and is never polled. The upstream's video link is kept in private
-// plugin state, never in task data or a failure reason, and the video is
-// served only through the gateway's content route.
+// The submission is the generation: its answer is the finished task, which is
+// never polled. A client waits for it for submitDetach.afterSeconds and then
+// gets the unfinished task, while the gateway goes on waiting. The upstream's
+// video link and request id are kept in private plugin state, never in task
+// data or a failure reason, and the video is served only through the
+// gateway's content route.
+//
+// Some models answer with the file itself as base64, which the gateway never
+// stores. An upstream that keeps its files is asked for them again at each
+// download: see FILE_LOOKUP_PATH_FIELD below.
 
 const RESOLUTIONS = ["360P", "480P", "540P", "720P", "768P", "1080P", "1440P", "2160P", "2K", "4K"];
 const TIERS = ["STD", "PRO", "DRAFT"];
@@ -69,6 +75,47 @@ const MODELS_FIELD = {
   },
   examples: [{ "example-video-model": { keys: ["480P", "720P", "1080P"], duration_required: true } }],
 };
+
+// FILE_LOOKUP_PATH_FIELD and REQUEST_ID_HEADER_FIELD are the channel settings
+// for an upstream that keeps the files it generated and answers
+//
+//   GET <base URL><path>   with the channel's key
+//   {"files": [{"type": "video", "url": "<signed link>"}]}
+//
+// with a fresh link at each call. The request id is the request_id of the
+// submit answer's body, else the value of the named response header. Without
+// the path nothing is looked up: a finished video needs a link of its own,
+// and an answer that carries the file alone fails.
+const FILE_LOOKUP_PATH_FIELD = {
+  type: "string",
+  maxLength: 512,
+  pattern: "^(/([^/{}#\\s][^{}#\\s]*)?\\{request_id\\}[^{}#\\s]*)?$",
+  title: { en: "File lookup path", zh: "文件查询路径" },
+  description: {
+    en: "Path that lists the files of a finished request, with {request_id} once. Needed for models that answer with the file itself instead of a link",
+    zh: "列出已完成请求文件的路径，须包含一次 {request_id}。模型直接返回文件而非链接时需要填写",
+  },
+  examples: ["/v1/generations/{request_id}"],
+};
+const REQUEST_ID_HEADER_FIELD = {
+  type: "string",
+  maxLength: 128,
+  pattern: "^[A-Za-z0-9_-]*$",
+  title: { en: "Request ID header", zh: "请求 ID 响应头" },
+  description: {
+    en: "Response header that carries the request ID, read when the answer's body has no request_id",
+    zh: "携带请求 ID 的响应头，响应正文没有 request_id 时读取",
+  },
+  examples: ["x-request-id"],
+};
+const REQUEST_ID = "{request_id}";
+const MAX_REQUEST_ID = 256;
+// Words with which the upstream says that a request failed.
+const FAILURE_WORDS = ["failed", "error", "cancelled", "canceled", "expired", "rejected"];
+// Words with which it says that a video is finished.
+const SUCCESS_WORDS = ["completed", "succeeded"];
+// Members of a videos entry the plugin reads itself.
+const VIDEO_FIELDS = ["url", "b64_video", "b64_json", "duration_seconds"];
 
 function enumLabels(values, labels) {
   const result = {};
@@ -132,7 +179,7 @@ export const meta = {
     en: "Video generation from an OpenAI-compatible upstream that answers with the finished video",
     zh: "通过直接返回成片的 OpenAI 兼容上游生成视频",
   },
-  version: "2.0.0",
+  version: "2.1.0",
   author: { name: "QuantumNous" },
   // An example: administrators add the upstream's models with the
   // TaskPluginModels option.
@@ -143,8 +190,14 @@ export const meta = {
   // answers below, with which the upstream refuses before any work.
   submitIdempotent: false,
   submitRetryStatuses: [500, 503],
+  // A generation takes from seconds to many minutes, longer than a proxy in
+  // front of the gateway keeps a silent request open.
+  submitDetach: { afterSeconds: 10, timeoutSeconds: 900 },
+  // An inline file can exceed the host's reply limit; the response headers
+  // still say which stored file it is.
+  submitOversizedReply: true,
   usageSchema: USAGE_SCHEMA,
-  channelConfig: { type: "object", properties: { models: MODELS_FIELD } },
+  channelConfig: { type: "object", properties: { models: MODELS_FIELD, file_lookup_path: FILE_LOOKUP_PATH_FIELD, request_id_header: REQUEST_ID_HEADER_FIELD } },
   protocols: [{ name: "openai_responses", supports: ["stream", "sync", "background"] }, "openai_video"],
 };
 
@@ -436,7 +489,34 @@ function answerSeconds(video) {
   return Math.min(seconds, MAX_SECONDS);
 }
 
+// fileLookup reads the channel's lookup of stored files: null without one,
+// and an error for a stored value the settings check would refuse.
+function fileLookup(ctx) {
+  const config = isObject(ctx.config) ? ctx.config : {};
+  const path = trimmed(config.file_lookup_path);
+  const header = trimmed(config.request_id_header);
+  if (!/^[A-Za-z0-9_-]*$/.test(header)) throw new Error("the channel's file lookup request ID header is not a header name");
+  if (!path) return null;
+  const parts = path.split(REQUEST_ID);
+  if (parts.length !== 2 || !/^\/(?!\/)/.test(path) || /[{}#\s]/.test(parts.join(""))) throw new Error("the channel's file lookup path must begin with / and hold " + REQUEST_ID + " once");
+  return { path: path, header: header.toLowerCase() };
+}
+
+// requestID returns the id under which the upstream keeps the answer's files,
+// or "" when the answer names none that can stand in a path.
+function requestID(lookup, body, headers) {
+  let id = trimmed(body.request_id);
+  if (!id && lookup.header) {
+    for (const name of Object.keys(isObject(headers) ? headers : {})) {
+      if (name.toLowerCase() === lookup.header) id = trimmed(Array.isArray(headers[name]) ? headers[name][0] : headers[name]);
+    }
+  }
+  return id.length <= MAX_REQUEST_ID && !/[\u0000-\u001f\u007f]/.test(id) && !/^\.*$/.test(id) ? id : "";
+}
+
 export function buildSubmitRequest(ctx) {
+  // A lookup that cannot work is refused before the upstream bills a video.
+  fileLookup(ctx);
   return {
     url: ctx.baseUrl + "/v1/videos/generations",
     method: "POST",
@@ -447,22 +527,43 @@ export function buildSubmitRequest(ctx) {
 
 // parseSubmitResponse turns the synchronous answer into a terminal task. A 2xx
 // answer without a finished video is a FAILURE, never an error: a failed
-// parse would be retried on another channel and generate the video again. It
-// reads the request the decoder normalized, never the channel's settings.
+// parse would be retried on another channel and generate the video again. The
+// file proves the video, not the status word, which differs between models. A
+// file the client could not download later is a FAILURE too.
 export function parseSubmitResponse(ctx, resp) {
   const body = isObject(resp.body) ? resp.body : {};
-  const taskId = trimmed(body.id) || trimmed(body.request_id) || utils.uuid();
   const req = isObject(ctx.requestBody) ? ctx.requestBody : {};
+  let lookup = null;
+  try {
+    lookup = fileLookup(ctx);
+  } catch (error) {
+    // buildSubmitRequest refuses such a setting; the answer still counts.
+  }
+  const storedID = lookup ? requestID(lookup, body, resp.headers) : "";
+  const taskId = trimmed(body.id) || trimmed(body.request_id) || storedID || utils.uuid();
   const taskData = {};
   const resolution = trimmed(req.resolution);
-  const video = Array.isArray(body.videos) ? body.videos[0] : null;
-  const url = trimmed(video && video.url);
+  const video = Array.isArray(body.videos) && isObject(body.videos[0]) ? body.videos[0] : {};
+  const dataURL = /^data:/i.test(trimmed(video.url));
+  const url = dataURL ? "" : trimmed(video.url);
   const status = trimmed(body.status).toLowerCase();
-  if (status !== "completed" || !url) {
+  const inline = resp.bodyTooLarge === true || dataURL || !!trimmed(video.b64_video) || !!trimmed(video.b64_json);
+  // A file under a member this plugin does not know is worth the lookup when
+  // the upstream says the video is finished.
+  const elsewhere = SUCCESS_WORDS.includes(status) && Object.keys(video).some((name) => !VIDEO_FIELDS.includes(name) && (isObject(video[name]) || (typeof video[name] === "string" && !!trimmed(video[name]))));
+  const kept = !!url || (!!storedID && (inline || elsewhere));
+  if (FAILURE_WORDS.includes(status) || !kept) {
     const message = isObject(body.error) ? trimmed(body.error.message) : "";
     taskData.status = status || "failed";
     if (resolution) taskData.resolution = resolution;
-    return { taskId: taskId, taskData: taskData, immediate: { status: "FAILURE", reason: message ? withoutLinks(message, ctx.baseUrl) : "the upstream returned no finished video" } };
+    let reason = "the upstream returned no finished video";
+    if (message) {
+      reason = withoutLinks(message, ctx.baseUrl);
+      // An id of one to three characters says nothing and may be in any word.
+      for (const id of [trimmed(body.id), trimmed(body.request_id), storedID]) if (id.length > 3) reason = reason.split(id).join("[id removed]");
+    }
+    else if (inline && !FAILURE_WORDS.includes(status)) reason = "the generated video file could not be kept";
+    return { taskId: taskId, taskData: taskData, immediate: { status: "FAILURE", reason: reason } };
   }
   taskData.status = "completed";
   const requested = plainSeconds(req.duration);
@@ -470,10 +571,13 @@ export function parseSubmitResponse(ctx, resp) {
   // Without either, the task settles on the seconds it reserved.
   if (seconds) taskData.seconds = seconds;
   if (resolution) taskData.resolution = resolution;
+  const state = {};
+  if (storedID) state.request_id = storedID;
+  if (url) state.video_url = url;
   return {
     taskId: taskId,
     taskData: taskData,
-    state: { video_url: url },
+    state: state,
     immediate: { status: "SUCCESS", progress: "100%" },
   };
 }
@@ -489,7 +593,7 @@ export function extractUsageOnComplete(task, taskResult, data) {
   return facts;
 }
 
-// Tasks finish at submission and are never polled.
+// The submission's own answer finishes a task, so none is ever polled.
 export function buildQueryRequest() {
   throw new Error("this upstream answers synchronously; there is no task to poll");
 }
@@ -502,12 +606,38 @@ export function listArtifacts(task) {
   return task.status === "SUCCESS" ? [{ key: "video", type: "video" }] : [];
 }
 
-// The upstream's link needs no credential: it is either signed or served
-// without the key, so the channel key is never sent with it.
+// storedVideo asks the upstream for the link of a stored file: url, or how the
+// file is unavailable.
+function storedVideo(ctx, id) {
+  let response;
+  try {
+    const lookup = fileLookup(ctx);
+    if (!lookup) return { unavailable: "temporary" };
+    // The id is the plugin's, so it is not a replacement pattern.
+    const path = lookup.path.replace(REQUEST_ID, () => encodeURIComponent(id));
+    response = utils.fetch({ url: ctx.baseUrl + path, method: "GET", headers: { Authorization: "Bearer " + ctx.apiKey } });
+  } catch (error) {
+    return { unavailable: "temporary" };
+  }
+  if (response.status === 404 || response.status === 410) return { unavailable: "gone" };
+  const files = response.status === 200 && isObject(response.body) && Array.isArray(response.body.files) ? response.body.files : [];
+  const file = files.find((entry) => isObject(entry) && trimmed(entry.type).toLowerCase() === "video");
+  const url = trimmed(file && file.url);
+  return /^https?:\/\/[^/]/i.test(url) ? { url: url } : { unavailable: "temporary" };
+}
+
+// A link needs no credential: it is either signed or served without the key,
+// so the channel key goes to the lookup alone. A fresh link is signed for GET.
 export function buildContentRequest(ctx) {
   if (ctx.artifactKey !== "video") throw new Error("artifact_not_found");
   const url = trimmed(ctx.state && ctx.state.video_url);
-  if (!url) throw new Error("artifact_not_found");
+  const id = trimmed(ctx.state && ctx.state.request_id);
+  if (!url && !id) throw new Error("artifact_not_found");
+  if (id) {
+    const stored = storedVideo(ctx, id);
+    if (stored.url) return { url: stored.url, method: "GET", credentialless: true };
+    if (!url) return stored;
+  }
   return { url: url, method: ctx.clientRequest.method, credentialless: true };
 }
 

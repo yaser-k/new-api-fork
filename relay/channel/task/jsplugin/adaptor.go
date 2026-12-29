@@ -523,6 +523,13 @@ func (a *TaskAdaptor) ParseResponse(c *gin.Context, resp *http.Response, info *r
 		return nil, service.TaskErrorWrapperLocal(fmt.Errorf("unexpected SSE response for a JSON submission"), "plugin_submit_response_invalid", http.StatusBadGateway)
 	}
 	replyLimit := submitReplyLimit(c)
+	hookRequest := c
+	if after, _ := a.SubmitDetach(); after > 0 {
+		// The reply may arrive after the client's request ended: the hook gets
+		// the request as it was built, and the result has to fit the task row.
+		hookRequest, replyLimit = nil, maxTaskPluginPersistedJSONBytes
+	}
+	bodyTooLarge := false
 	if eventStream {
 		// Every failure after accepting this stream is non-retryable: the
 		// upstream may already have performed billable work.
@@ -542,12 +549,19 @@ func (a *TaskAdaptor) ParseResponse(c *gin.Context, resp *http.Response, info *r
 		var body []byte
 		body, err = io.ReadAll(io.LimitReader(resp.Body, replyLimit+1))
 		if err == nil && int64(len(body)) > replyLimit {
-			err = fmt.Errorf("task submit response exceeds size limit")
+			// A plugin that declares submitOversizedReply reads such a reply by
+			// its status and headers alone.
+			bodyTooLarge = a.plugin.Meta.SubmitOversizedReply
+			if !bodyTooLarge {
+				err = fmt.Errorf("task submit response exceeds size limit")
+			}
 		}
-		responseBody = string(body)
-		var decoded any
-		if err == nil && common.Unmarshal(body, &decoded) == nil {
-			responseBody = decoded
+		if !bodyTooLarge {
+			responseBody = string(body)
+			var decoded any
+			if err == nil && common.Unmarshal(body, &decoded) == nil {
+				responseBody = decoded
+			}
 		}
 	}
 	if err != nil {
@@ -557,7 +571,7 @@ func (a *TaskAdaptor) ParseResponse(c *gin.Context, resp *http.Response, info *r
 	}
 	headers := make(map[string][]string, len(resp.Header))
 	maps.Copy(headers, resp.Header)
-	parsed, err := a.plugin.CallParseSubmitResponse(c.Request.Context(), a.submitContext(c, info), pluginkit.SubmitResponse{StatusCode: resp.StatusCode, Headers: headers, Body: responseBody})
+	parsed, err := a.plugin.CallParseSubmitResponse(c.Request.Context(), a.submitContext(hookRequest, info), pluginkit.SubmitResponse{StatusCode: resp.StatusCode, Headers: headers, Body: responseBody, BodyTooLarge: bodyTooLarge})
 	if errors.Is(err, pluginkit.ErrSubmitClientResponse) {
 		return nil, service.TaskErrorWrapperLocal(err, "plugin_submit_response_invalid", http.StatusBadGateway)
 	}
@@ -665,6 +679,16 @@ func (a *TaskAdaptor) IdempotentSubmit() bool {
 
 func (a *TaskAdaptor) RetriesSubmitStatus(status int) bool {
 	return a.plugin.Meta.RetriesSubmitStatus(status)
+}
+
+// SubmitDetach reports the plugin's submitDetach declaration. An SSE
+// submission has none: its client may be reading the events.
+func (a *TaskAdaptor) SubmitDetach() (afterSeconds, timeoutSeconds int) {
+	detach := a.plugin.Meta.SubmitDetach
+	if detach == nil || a.submit == nil || a.submit.ResponseType == "sse" {
+		return 0, 0
+	}
+	return detach.AfterSeconds, detach.TimeoutSeconds
 }
 
 func (a *TaskAdaptor) FetchBatchTasks(baseURL, key string, tasks []*model.Task, proxy string) (*http.Response, error) {
@@ -1167,6 +1191,12 @@ func (a *TaskAdaptor) BuildContentRequest(ctx context.Context, task *model.Task,
 	descriptor, err := a.plugin.CallRequestDescriptor(fetchContext, "buildContentRequest", hookContext)
 	if err != nil {
 		return nil, err
+	}
+	if descriptor.Unavailable != "" {
+		if descriptor.URL != "" || (descriptor.Unavailable != pluginkit.UnavailableGone && descriptor.Unavailable != pluginkit.UnavailableTemporary) {
+			return nil, fmt.Errorf("plugin returned an invalid artifact unavailable value")
+		}
+		return &channel.TaskContentRequest{Unavailable: descriptor.Unavailable}, nil
 	}
 	method := strings.ToUpper(strings.TrimSpace(descriptor.Method))
 	if method == "" {
