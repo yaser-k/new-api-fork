@@ -134,6 +134,9 @@ const AUTH_SECTIONS = [
           TurnstileCheckEnabled: settings.TurnstileCheckEnabled,
           TurnstileSiteKey: settings.TurnstileSiteKey,
           TurnstileSecretKey: settings.TurnstileSecretKey,
+          AltchaCheckEnabled: settings.AltchaCheckEnabled,
+          AltchaLoginCheckEnabled: settings.AltchaLoginCheckEnabled,
+          AltchaLoginFailures: settings.AltchaLoginFailures,
         }}
       />
     ),

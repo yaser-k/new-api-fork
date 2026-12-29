@@ -27,12 +27,14 @@ import { createServerError } from '@/lib/server-error-message'
 
 import { sendEmailVerification } from '../api'
 import { EMAIL_VERIFICATION_COUNTDOWN } from '../constants'
+import type { SendWithAltcha } from './use-altcha'
 
 /**
  * Hook for managing email verification code sending
  */
 export function useEmailVerification(
-  consumeTurnstileToken: () => string | null
+  consumeTurnstileToken: () => string | null,
+  sendWithAltcha: SendWithAltcha
 ) {
   const [isSending, setIsSending] = useState(false)
   const {
@@ -55,7 +57,9 @@ export function useEmailVerification(
 
     setIsSending(true)
     try {
-      const res = await sendEmailVerification(email, turnstileToken)
+      const res = await sendWithAltcha((altcha) =>
+        sendEmailVerification(email, turnstileToken, altcha)
+      )
       if (res?.success) {
         startCountdown()
         toast.success(
