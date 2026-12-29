@@ -3491,6 +3491,74 @@ test('an upstream cost billing with a markup for each group is shown again and s
   })
 })
 
+test('an upstream cost billing that takes its cost from the table is saved as loaded and shown again after a reload', async () => {
+  const saved = {
+    table_share: 0.25,
+    markup_by_group: { basic: 1.2 },
+    cap: true,
+  }
+  editingChannel = {
+    ...editingChannel,
+    settings: JSON.stringify({ upstream_cost_billing: saved }),
+  }
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  const view = render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  const setting = screen.getByRole('textbox', {
+    name: 'Upstream cost billing',
+  })
+  expect(setting).toHaveAccessibleDescription(/table_share/)
+  expect(JSON.parse((setting as HTMLTextAreaElement).value)).toEqual(saved)
+
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalled())
+  const payload = put.mock.calls[0]?.[1] as { settings: string }
+  expect(JSON.parse(payload.settings).upstream_cost_billing).toEqual(saved)
+
+  view.unmount()
+  render(
+    <ConfigurationHarness
+      currentRow={{ ...editingChannel, settings: payload.settings }}
+    />
+  )
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  const reloaded = screen.getByRole('textbox', {
+    name: 'Upstream cost billing',
+  })
+  expect(JSON.parse((reloaded as HTMLTextAreaElement).value)).toEqual(saved)
+})
+
+test('an edited table share is saved as typed, without a member it was not given', async () => {
+  editingChannel = {
+    ...editingChannel,
+    settings:
+      '{"upstream_cost_billing":{"markup":1.1,"readers":[{"path":"cost.amount"}]}}',
+  }
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  fireEvent.change(
+    screen.getByRole('textbox', { name: 'Upstream cost billing' }),
+    { target: { value: '{"table_share": 0.3, "markup": 1.1}' } }
+  )
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalled())
+  const payload = put.mock.calls[0]?.[1] as { settings: string }
+  expect(JSON.parse(payload.settings).upstream_cost_billing).toEqual({
+    table_share: 0.3,
+    markup: 1.1,
+  })
+})
+
 test('clearing the upstream cost billing saves the settings without it', async () => {
   editingChannel = {
     ...editingChannel,
