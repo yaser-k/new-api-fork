@@ -53,6 +53,8 @@ export interface PaymentDisplayConfig {
   topupPrice: number
   /** Tax shown on every amount to pay, in percent; 0 shows none */
   taxPercent: number
+  /** Address of the page that explains purchases, linked from the purchase page; '' shows no link */
+  helpLink?: string
 }
 
 export interface SystemConfig {
@@ -76,6 +78,7 @@ export const DEFAULT_PAYMENT_DISPLAY_CONFIG: PaymentDisplayConfig = {
   planPriceByTopupPrice: false,
   topupPrice: 1,
   taxPercent: 0,
+  helpLink: '',
 }
 
 export const DEFAULT_CURRENCY_CONFIG: CurrencyConfig = {
