@@ -128,6 +128,9 @@ export function SubscriptionPurchaseDialog(props: Props) {
   const limitReached =
     (props.purchaseLimit || 0) > 0 &&
     (props.purchaseCount || 0) >= (props.purchaseLimit || 0)
+  // The server refuses a plan whose group the user's group already includes.
+  const groupIncluded = record.included_in_user_group === true
+  const notSold = limitReached || groupIncluded
 
   const handlePayStripe = async () => {
     setPaying(true)
@@ -352,6 +355,14 @@ export function SubscriptionPurchaseDialog(props: Props) {
           </Alert>
         )}
 
+        {groupIncluded && (
+          <Alert>
+            <AlertDescription>
+              {t("Your current group already includes this plan's group.")}
+            </AlertDescription>
+          </Alert>
+        )}
+
         {allowBalancePay && (
           <div className='flex flex-col gap-2 rounded-md border p-3'>
             <div className='flex items-center justify-between gap-2 text-xs'>
@@ -370,7 +381,7 @@ export function SubscriptionPurchaseDialog(props: Props) {
             <Button
               variant='outline'
               onClick={handlePayBalance}
-              disabled={paying || limitReached || insufficientBalance}
+              disabled={paying || notSold || insufficientBalance}
             >
               {t('Pay with Balance')}
             </Button>
@@ -397,7 +408,7 @@ export function SubscriptionPurchaseDialog(props: Props) {
                     variant='outline'
                     className='flex-1'
                     onClick={handlePayStripe}
-                    disabled={paying || limitReached}
+                    disabled={paying || notSold}
                   >
                     Stripe
                   </Button>
@@ -407,7 +418,7 @@ export function SubscriptionPurchaseDialog(props: Props) {
                     variant='outline'
                     className='flex-1'
                     onClick={handlePayCreem}
-                    disabled={paying || limitReached}
+                    disabled={paying || notSold}
                   >
                     Creem
                   </Button>
@@ -417,7 +428,7 @@ export function SubscriptionPurchaseDialog(props: Props) {
                     variant='outline'
                     className='flex-1'
                     onClick={handlePayWaffoPancake}
-                    disabled={paying || limitReached}
+                    disabled={paying || notSold}
                   >
                     Waffo Pancake
                   </Button>
@@ -433,12 +444,12 @@ export function SubscriptionPurchaseDialog(props: Props) {
                   }))}
                   value={selectedEpayMethod}
                   onValueChange={(v) => v !== null && setSelectedEpayMethod(v)}
-                  disabled={limitReached}
+                  disabled={notSold}
                   className='flex-1'
                 />
                 <Button
                   onClick={handlePayEpay}
-                  disabled={paying || !selectedEpayMethod || limitReached}
+                  disabled={paying || !selectedEpayMethod || notSold}
                 >
                   {t('Pay')}
                 </Button>
