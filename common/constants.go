@@ -78,6 +78,18 @@ var LinuxDOOAuthEnabled = false
 var WeChatAuthEnabled = false
 var TelegramOAuthEnabled = false
 var TurnstileCheckEnabled = false
+
+// AltchaCheckEnabled asks sign-up, code and password reset requests for a
+// proof of work this server signs and checks itself (service/altcha).
+// AltchaLoginCheckEnabled asks a sign-in for one once AltchaLoginFailures
+// tries have failed; 0 asks every sign-in. AltchaMaxCounter is the largest
+// answer of a puzzle, which is how long a browser computes. All four are read
+// under OptionMapRWMutex.
+var AltchaCheckEnabled = false
+var AltchaLoginCheckEnabled = false
+var AltchaLoginFailures = 3
+var AltchaMaxCounter = 60
+
 var RegisterEnabled = true
 var InvitationRegisterEnabled = false
 var InvitationValidHours = 72
