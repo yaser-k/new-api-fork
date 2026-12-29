@@ -428,6 +428,37 @@ func TestPricingModelRowTakesOffAnInferredEndpointType(t *testing.T) {
 	assert.Equal(t, common.EndpointInfo{Path: "/v1/chat/completions", Method: "POST"}, GetSupportedEndpointMap()["openai"])
 }
 
+func TestPricingModelRowPutsATypeWithAnExampleFirst(t *testing.T) {
+	resetPricingEndpointTestTables(t)
+	insertPricingEndpointChannel(t, 605, constant.ChannelTypeGemini, dto.ChannelOtherSettings{})
+	cases := []struct {
+		name, endpoints string
+		want            []constant.EndpointType
+	}{
+		{"without-example", `{"image-generation":{"path":"/v1/images/generations","method":"POST"},"openai":null}`,
+			[]constant.EndpointType{constant.EndpointTypeGemini, constant.EndpointTypeImageGeneration}},
+		{"with-nothing-to-show", `{"image-generation":{"path":"/v1/images/generations","example":{"options":{"a":1}}},"embeddings":{"path":"/v1/embeddings","example":{}}}`,
+			[]constant.EndpointType{constant.EndpointTypeGemini, constant.EndpointTypeOpenAI, constant.EndpointTypeImageGeneration, constant.EndpointTypeEmbeddings}},
+		{"with-example", `{"image-generation":{"path":"/v1/images/generations","method":"POST","example":{"size":"1K"}},"openai":null}`,
+			[]constant.EndpointType{constant.EndpointTypeImageGeneration, constant.EndpointTypeGemini}},
+		{"with-two-examples", `{"jina-rerank":"/v1/rerank","image-generation":{"path":"/v1/images/generations","example":{"n":1}},"embeddings":{"path":"/v1/embeddings","example":{"dimensions":256}}}`,
+			[]constant.EndpointType{constant.EndpointTypeImageGeneration, constant.EndpointTypeEmbeddings, constant.EndpointTypeGemini, constant.EndpointTypeOpenAI, constant.EndpointTypeJinaRerank}},
+		{"with-inferred-type", `{"openai":{"path":"/v1/chat/completions","example":{"temperature":0}}}`,
+			[]constant.EndpointType{constant.EndpointTypeOpenAI, constant.EndpointTypeGemini}},
+	}
+	for _, tc := range cases {
+		insertPricingEndpointAbility(t, 605, tc.name)
+		insertPricingModelRow(t, tc.name, NameRuleExact, tc.endpoints)
+	}
+
+	byModel := pricingEndpointTypesByModel(t)
+
+	for _, tc := range cases {
+		assert.Equal(t, tc.want, byModel[tc.name], tc.name)
+		assert.Equal(t, tc.want, GetModelSupportEndpointTypes(tc.name), tc.name)
+	}
+}
+
 func TestPricingModelRowCarriesAnEndpointExample(t *testing.T) {
 	resetPricingEndpointTestTables(t)
 	insertPricingEndpointChannel(t, 610, constant.ChannelTypeOpenAI, dto.ChannelOtherSettings{})

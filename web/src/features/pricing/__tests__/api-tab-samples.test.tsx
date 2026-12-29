@@ -591,6 +591,34 @@ describe('the example of another endpoint type', () => {
   })
 })
 
+describe('the endpoint types with a sample', () => {
+  function sampleTypes(types: string[]) {
+    renderApiTab(row({ supported_endpoint_types: types }))
+    return screen
+      .getAllByRole('tab')
+      .map((tab) => tab.textContent)
+      .filter((name) => name && name in endpointMap)
+  }
+
+  it('leave out the chat question a video model refuses', () => {
+    expect(sampleTypes(['openai-response', 'openai-video', 'openai'])).toEqual([
+      'openai-video',
+      'openai',
+    ])
+    expect(screen.getByRole('tab', { name: 'openai-video' })).toHaveAttribute(
+      'aria-selected',
+      'true'
+    )
+  })
+
+  it('hold it for any other model', () => {
+    expect(sampleTypes(['openai-response', 'image-generation'])).toEqual([
+      'openai-response',
+      'image-generation',
+    ])
+  })
+})
+
 describe('the supported parameters', () => {
   it.each(resolutionRows)(
     'are those of a video request, with the priced resolutions for %s',

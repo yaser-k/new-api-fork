@@ -60,7 +60,8 @@ import type { PricingModel } from '../types'
 // Each sample is keyed by language and endpoint type. The endpoint type comes
 // from the model's `supported_endpoint_types`; we render samples only for the
 // types the model actually supports. This keeps copy-pasted code accurate and
-// provider-shaped (OpenAI vs Anthropic vs Gemini, etc.).
+// provider-shaped (OpenAI vs Anthropic vs Gemini, etc.). A video model has no
+// `openai-response` sample: that one is a chat question, which it refuses.
 
 const LANG_LABELS: Record<Lang, string> = {
   curl: 'cURL',
@@ -629,7 +630,11 @@ function CodeSamplesSection(props: {
         }
         return { type, path, method: info.method || 'POST' }
       })
-      .filter((e) => Boolean(e.path))
+      .filter(
+        (e) =>
+          Boolean(e.path) &&
+          !(e.type === 'openai-response' && types.includes('openai-video'))
+      )
   }, [props.model, props.endpointMap])
 
   const [endpointType, setEndpointType] = useState<string>(

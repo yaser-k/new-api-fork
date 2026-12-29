@@ -358,8 +358,8 @@ func updatePricing() {
 		modelSupportEndpointsStr[ability.Model] = endpoints
 	}
 
-	// 再补充模型自定义端点：若配置有效则追加到已有推断；值为 null 的类型从该模型的推断中移除，
-	// 但不会使列表变空
+	// 再补充模型自定义端点：若配置有效则追加到已有推断；带示例的类型说明该模型用于哪种请求，
+	// 排在推断之前；值为 null 的类型从该模型的推断中移除，但不会使列表变空
 	modelEndpoints := make(map[string][]modelEndpoint)
 	for modelName, meta := range metaMap {
 		entries := meta.endpointEntries()
@@ -367,9 +367,17 @@ func updatePricing() {
 			continue
 		}
 		modelEndpoints[modelName] = entries
-		endpoints := slices.DeleteFunc(slices.Clone(modelSupportEndpointsStr[modelName]), func(endpoint string) bool {
-			return slices.ContainsFunc(entries, func(entry modelEndpoint) bool { return entry.Removed && entry.Type == endpoint })
-		})
+		var endpoints []string
+		for _, entry := range entries {
+			if entry.Example != nil {
+				endpoints = appendPricingEndpoint(endpoints, entry.Type)
+			}
+		}
+		for _, endpoint := range modelSupportEndpointsStr[modelName] {
+			if !slices.ContainsFunc(entries, func(entry modelEndpoint) bool { return entry.Removed && entry.Type == endpoint }) {
+				endpoints = appendPricingEndpoint(endpoints, endpoint)
+			}
+		}
 		for _, entry := range entries {
 			if !entry.Removed {
 				endpoints = appendPricingEndpoint(endpoints, entry.Type)
