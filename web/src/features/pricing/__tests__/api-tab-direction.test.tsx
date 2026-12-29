@@ -49,14 +49,14 @@ afterEach(() => {
   cleanup()
 })
 
-it('aligns the rate limit headers with their numbers at the inline end', () => {
+it('names only the limits a key can carry', () => {
   renderApiTab()
 
-  for (const name of ['RPM', 'TPM', 'RPD']) {
-    const header = screen.getByRole('columnheader', { name })
-    expect(header).toHaveClass('text-end')
-    expect(header).not.toHaveClass('text-right')
-  }
+  expect(
+    screen.getByText(
+      'Generate tokens from the Tokens page; you can scope them to specific models, groups, and IPs.'
+    )
+  ).toBeVisible()
 })
 
 it('pushes the code language tabs to the inline end', () => {
