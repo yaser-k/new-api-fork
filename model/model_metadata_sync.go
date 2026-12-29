@@ -106,8 +106,9 @@ func ValidateMetadataValues(values MetadataValues) error {
 	return ValidateModelEndpoints(values.Endpoints)
 }
 
-// ValidateModelEndpoints accepts the existing map form (custom paths) and
-// type-array form (declared protocols), but never arbitrary JSON scalars.
+// ValidateModelEndpoints accepts the existing map form (custom paths, or null
+// for an inferred type the model row takes off) and type-array form (declared
+// protocols), but never arbitrary JSON scalars.
 func ValidateModelEndpoints(raw string) error {
 	if strings.TrimSpace(raw) == "" {
 		return nil
@@ -129,6 +130,7 @@ func ValidateModelEndpoints(raw string) error {
 				return errors.New("endpoint type is required")
 			}
 			switch details := endpoint.(type) {
+			case nil:
 			case string:
 				if !strings.HasPrefix(details, "/") {
 					return errors.New("endpoint paths must start with /")
