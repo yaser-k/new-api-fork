@@ -21,9 +21,8 @@ import { persist } from 'zustand/middleware'
 
 import { DEFAULT_SYSTEM_NAME, DEFAULT_LOGO } from '@/lib/constants'
 import {
-  shownDisplayCurrency,
   useDisplayCurrencyStore,
-  type DisplayCurrency,
+  type PricingCurrencyView,
 } from '@/stores/display-currency-store'
 
 export type CurrencyDisplayType = 'USD' | 'CNY' | 'TOKENS' | 'CUSTOM'
@@ -85,6 +84,8 @@ export interface SystemConfig {
    */
   siteCurrency: CurrencyConfig
   payment: PaymentDisplayConfig
+  /** The views the operator set for the pricing pages, in the switch's order */
+  pricingCurrencyViews?: PricingCurrencyView[]
 }
 
 export const DEFAULT_PAYMENT_DISPLAY_CONFIG: PaymentDisplayConfig = {
@@ -111,16 +112,45 @@ export function offersDisplayCurrency(site: CurrencyConfig): boolean {
 }
 
 /**
+ * The views the pricing pages offer: the operator's, without the custom
+ * currency while it has no rate. None on a site that sets no view.
+ */
+export function offeredPricingViews(
+  config: Pick<SystemConfig, 'siteCurrency' | 'pricingCurrencyViews'>
+): PricingCurrencyView[] {
+  return (config.pricingCurrencyViews ?? []).filter(
+    (view) =>
+      view !== 'CUSTOM' || config.siteCurrency.customCurrencyExchangeRate > 0
+  )
+}
+
+/**
  * The currency settings a viewer reads figures in: the site's own, or US
  * dollars (rate 1, symbol $) when the viewer chose them on a site that shows
  * a currency of its own. Every formatter follows from the display type.
  */
 export function applyDisplayCurrency(
   site: CurrencyConfig,
-  displayCurrency: DisplayCurrency
+  displayCurrency: PricingCurrencyView
 ): CurrencyConfig {
   if (displayCurrency !== 'USD' || !offersDisplayCurrency(site)) return site
   return { ...site, quotaDisplayType: 'USD' }
+}
+
+/**
+ * The currency settings on screen: those of an open pricing page's view when
+ * the site offers it there, whatever its own display type, else those of the
+ * viewer's choice.
+ */
+function shownCurrency(
+  config: Pick<SystemConfig, 'siteCurrency' | 'pricingCurrencyViews'>
+): CurrencyConfig {
+  const { displayCurrency, viewDisplayCurrency: view } =
+    useDisplayCurrencyStore.getState()
+  if (view && view !== 'site' && offeredPricingViews(config).includes(view)) {
+    return { ...config.siteCurrency, quotaDisplayType: view }
+  }
+  return applyDisplayCurrency(config.siteCurrency, view ?? displayCurrency)
 }
 
 interface SystemConfigState {
@@ -166,17 +196,8 @@ export const useSystemConfigStore = create<SystemConfigState>()(
             ...edit,
             ...newConfig.siteCurrency,
           }
-          return {
-            config: {
-              ...state.config,
-              ...newConfig,
-              siteCurrency,
-              currency: applyDisplayCurrency(
-                siteCurrency,
-                shownDisplayCurrency(useDisplayCurrencyStore.getState())
-              ),
-            },
-          }
+          const config = { ...state.config, ...newConfig, siteCurrency }
+          return { config: { ...config, currency: shownCurrency(config) } }
         }),
       setLoadedLogoUrl: (url) => set({ loadedLogoUrl: url }),
       setLoading: (loading) => set({ loading }),
@@ -195,18 +216,11 @@ export const useSystemConfigStore = create<SystemConfigState>()(
           ...DEFAULT_CURRENCY_CONFIG,
           ...(saved.config?.siteCurrency ?? saved.config?.currency),
         }
+        const config = { ...current.config, ...saved.config, siteCurrency }
         return {
           ...current,
           ...saved,
-          config: {
-            ...current.config,
-            ...saved.config,
-            siteCurrency,
-            currency: applyDisplayCurrency(
-              siteCurrency,
-              shownDisplayCurrency(useDisplayCurrencyStore.getState())
-            ),
-          },
+          config: { ...config, currency: shownCurrency(config) },
         }
       },
     }
@@ -214,12 +228,16 @@ export const useSystemConfigStore = create<SystemConfigState>()(
 )
 
 useDisplayCurrencyStore.subscribe((state, previous) => {
-  const shown = shownDisplayCurrency(state)
-  if (shown === shownDisplayCurrency(previous)) return
+  if (
+    state.displayCurrency === previous.displayCurrency &&
+    state.viewDisplayCurrency === previous.viewDisplayCurrency
+  ) {
+    return
+  }
   useSystemConfigStore.setState((current) => ({
     config: {
       ...current.config,
-      currency: applyDisplayCurrency(current.config.siteCurrency, shown),
+      currency: shownCurrency(current.config),
     },
   }))
 })

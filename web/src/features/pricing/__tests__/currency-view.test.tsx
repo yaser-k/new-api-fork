@@ -33,6 +33,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { applyTextOverrides } from '@/i18n/text-overrides'
 import { api } from '@/lib/api'
 import { formatQuotaWithCurrency } from '@/lib/currency'
+import { mapStatusDataToConfig } from '@/lib/status-query'
 import { Route as ModelDetailsRoute } from '@/routes/pricing/$modelId/index'
 import { Route as PricingRoute } from '@/routes/pricing/index'
 import { useAuthStore } from '@/stores/auth-store'
@@ -646,4 +647,369 @@ describe("the tier table on a model's page", () => {
     const price = await screen.findByRole('cell', { name: '$0.6' })
     expect(price.closest('table')).not.toHaveClass(wrapsInCells)
   })
+})
+
+/** A site that counts balance in quota, with the operator's pricing views. */
+function offerViews(views: unknown, status: Record<string, unknown> = {}) {
+  useSystemConfigStore.getState().setConfig(
+    mapStatusDataToConfig({
+      quota_display_type: 'TOKENS',
+      quota_per_unit: 500000,
+      custom_currency_symbol: 'L',
+      custom_currency_exchange_rate: 250,
+      payment_currency_names: { en: 'Coin' },
+      pricing_currency_views: views,
+      ...status,
+    })
+  )
+}
+
+function pressedView(): string | null | undefined {
+  return currencySwitch().querySelector('[aria-pressed="true"]')?.textContent
+}
+
+/** Matches an element whose own text, its children's left out, opens with it. */
+function priceText(price: string) {
+  return (_content: string, node: Element | null) =>
+    [...(node?.childNodes ?? [])]
+      .filter((child) => child.nodeType === Node.TEXT_NODE)
+      .map((child) => child.textContent)
+      .join('')
+      .startsWith(price)
+}
+
+const tieredModel: PricingModel = {
+  ...model,
+  billing_mode: 'tiered_expr',
+  billing_expr:
+    'len <= 200000 ? tier("short", p * 2 + c * 8) : tier("long", p * 4 + c * 16)',
+}
+
+function pricedByGroup(
+  price: Record<string, unknown>,
+  overrides: Record<string, unknown> = {}
+): PricingModel {
+  return {
+    id: 1,
+    model_name: 'example-model',
+    quota_type: 0,
+    enable_groups: ['default'],
+    headline_group: 'default',
+    group_prices: { default: price },
+    ...overrides,
+  } as unknown as PricingModel
+}
+
+describe("the operator's pricing views on a site that counts balance in quota", () => {
+  afterEach(() => applyTextOverrides({ interface_text_overrides: {} }))
+
+  test('a visitor reads the first view and finds the others beside the token unit, in the order set', async () => {
+    applyTextOverrides({
+      interface_text_overrides: { en: { units: 'sample compute units' } },
+    })
+    offerViews(['CUSTOM', 'USD', 'site'])
+
+    const router = await renderAt('/pricing')
+
+    expect(await screen.findByText('L 500')).toBeVisible()
+    const group = currencySwitch()
+    expect(
+      within(group)
+        .getAllByRole('button')
+        .map((button) => button.textContent)
+    ).toEqual(['Coin', 'USD', 'sample compute units'])
+    expect(pressedView()).toBe('Coin')
+    expect(group.nextElementSibling).toHaveAccessibleName('Token unit')
+    expect(router.state.location.search).toEqual({})
+  })
+
+  test('the custom currency goes by its symbol where payments have no name', async () => {
+    offerViews(['site', 'CUSTOM'], { payment_currency_names: {} })
+
+    await renderAt('/pricing')
+
+    expect(await screen.findByText('1,000,000 units')).toBeVisible()
+    expect(
+      within(currencySwitch())
+        .getAllByRole('button')
+        .map((button) => button.textContent)
+    ).toEqual(['units', 'L'])
+  })
+
+  // Each kind of price, by ratio as an administrator receives it and by group
+  // prices as everyone else does.
+  describe.each([
+    {
+      kind: 'token',
+      rows: [model, pricedByGroup({ input: 2, output: 8 })],
+      prices: { CUSTOM: 'L 500', USD: '$2', site: '1,000,000 units' },
+    },
+    {
+      kind: 'per-call',
+      rows: [
+        { ...model, quota_type: 1, model_price: 0.04 } as PricingModel,
+        pricedByGroup({ per_request: 0.04 }, { quota_type: 1 }),
+      ],
+      prices: { CUSTOM: 'L 10', USD: '$0.04', site: '20,000 units' },
+    },
+    {
+      kind: 'tiered',
+      rows: [
+        tieredModel,
+        pricedByGroup(
+          {
+            input: 2,
+            output: 8,
+            tiers: [
+              {
+                input: 2,
+                output: 8,
+                condition: 'len <= 200000',
+                conditions: [{ var: 'len', op: '<=', value: 200000 }],
+              },
+              { input: 4, output: 16 },
+            ],
+          },
+          { billing_mode: 'tiered_expr' }
+        ),
+      ],
+      prices: { CUSTOM: 'L 500', USD: '$2', site: '1,000,000 units' },
+    },
+    {
+      kind: 'task-priced',
+      rows: [videoByRatio(0.1, 0.24, 0.6), videoByGroupPrices(0.1, 0.24, 0.6)],
+      prices: { CUSTOM: 'L 25', USD: '$0.1', site: '50,000 units' },
+    },
+  ])('a $kind model', ({ rows, prices }) => {
+    test.each([
+      { by: 'ratio', row: rows[0], view: 'CUSTOM' as const },
+      { by: 'ratio', row: rows[0], view: 'USD' as const },
+      { by: 'ratio', row: rows[0], view: 'site' as const },
+      { by: 'group prices', row: rows[1], view: 'CUSTOM' as const },
+      { by: 'group prices', row: rows[1], view: 'USD' as const },
+      { by: 'group prices', row: rows[1], view: 'site' as const },
+    ])(
+      'priced by $by reads in the $view view on its card and its page',
+      async ({ by, row, view }) => {
+        // The breakdown of a tiered price is part of an administrator's page.
+        if (by === 'ratio') {
+          useAuthStore
+            .getState()
+            .auth.setUser({ id: 1, username: 'admin', role: 100 })
+        }
+        offerViews(['CUSTOM', 'USD', 'site'])
+        const data = { ...pricingData, data: [row] }
+        const others = Object.values(prices).filter((p) => p !== prices[view])
+        const router = await renderAt(`/pricing?currency=${view}`, data)
+
+        expect(
+          (await screen.findAllByText(priceText(prices[view]))).length
+        ).toBeGreaterThan(0)
+        for (const other of others) {
+          expect(screen.queryByText(priceText(other))).not.toBeInTheDocument()
+        }
+
+        act(() =>
+          router.history.push(`/pricing/example-model?currency=${view}`)
+        )
+
+        expect(
+          await screen.findByRole('button', { name: 'Back' })
+        ).toBeVisible()
+        expect(
+          screen.getAllByText(priceText(prices[view])).length
+        ).toBeGreaterThan(0)
+        for (const other of others) {
+          expect(screen.queryByText(priceText(other))).not.toBeInTheDocument()
+        }
+      }
+    )
+  })
+
+  test.each([
+    { view: 'CUSTOM', caption: 'L / 1M tokens', price: '500' },
+    { view: 'USD', caption: 'USD / 1M tokens', price: '2' },
+    { view: 'site', caption: 'units / 1M tokens', price: '1,000,000' },
+  ])(
+    'the table names the $view view under each price',
+    async ({ view, caption, price }) => {
+      offerViews(['CUSTOM', 'USD', 'site'])
+
+      await renderAt(`/pricing?view=table&currency=${view}`)
+
+      expect(await screen.findByText(caption)).toBeVisible()
+      expect(screen.getByText(price)).toBeVisible()
+    }
+  )
+
+  test.each([
+    { link: 'site', kept: 'USD', pressed: 'units', price: '1,000,000 units' },
+    { link: 'USD', kept: 'site', pressed: 'USD', price: '$2' },
+    { link: 'EUR', kept: 'USD', pressed: 'USD', price: '$2' },
+    { link: undefined, kept: 'USD', pressed: 'USD', price: '$2' },
+    { link: undefined, kept: 'EUR', pressed: 'Coin', price: 'L 500' },
+    { link: undefined, kept: undefined, pressed: 'Coin', price: 'L 500' },
+  ])(
+    'with $link in the link and $kept kept by the browser the $pressed view shows',
+    async ({ link, kept, pressed, price }) => {
+      if (kept) localStorage.setItem('pricing-currency-view', kept)
+      offerViews(['CUSTOM', 'USD', 'site'])
+
+      await renderAt(link ? `/pricing?currency=${link}` : '/pricing')
+
+      expect(await screen.findByText(price)).toBeVisible()
+      expect(pressedView()).toBe(pressed)
+    }
+  )
+
+  test('a view the site does not offer is ignored, in the link and in the browser', async () => {
+    localStorage.setItem('pricing-currency-view', 'CUSTOM')
+    offerViews(['USD', 'site'])
+
+    await renderAt('/pricing?currency=CUSTOM')
+
+    expect(await screen.findByText('$2')).toBeVisible()
+    expect(pressedView()).toBe('USD')
+  })
+
+  test.each([0, -1])(
+    'the custom currency is not offered at a rate of %s',
+    async (rate) => {
+      offerViews(['CUSTOM', 'USD', 'site'], {
+        custom_currency_exchange_rate: rate,
+      })
+
+      await renderAt('/pricing?currency=CUSTOM')
+
+      expect(await screen.findByText('$2')).toBeVisible()
+      expect(
+        within(currencySwitch())
+          .getAllByRole('button')
+          .map((button) => button.textContent)
+      ).toEqual(['USD', 'units'])
+    }
+  )
+
+  test("a click keeps the view for the pricing pages and writes it in the link, not in the viewer's choice", async () => {
+    useAuthStore.getState().auth.setUser({
+      id: 1,
+      username: 'viewer',
+      role: 1,
+      setting: '{"display_currency":"site"}',
+    })
+    const put = vi.spyOn(api, 'put')
+    offerViews(['CUSTOM', 'USD', 'site'])
+    const router = await renderAt('/pricing')
+    const entries = router.history.length
+
+    await userEvent.click(await screen.findByRole('button', { name: 'USD' }))
+
+    expect(await screen.findByText('$2')).toBeVisible()
+    expect(router.state.location.search).toEqual({ currency: 'USD' })
+    expect(router.history.length).toBe(entries)
+    expect(localStorage.getItem('pricing-currency-view')).toBe('USD')
+
+    await userEvent.click(screen.getByRole('button', { name: 'Coin' }))
+
+    expect(await screen.findByText('L 500')).toBeVisible()
+    expect(router.state.location.search).toEqual({ currency: 'CUSTOM' })
+    expect(localStorage.getItem('pricing-currency-view')).toBe('CUSTOM')
+    expect(useDisplayCurrencyStore.getState().displayCurrency).toBe('site')
+    expect(put).not.toHaveBeenCalled()
+  })
+
+  test.each(['CUSTOM', 'USD'])(
+    'leaving the pricing pages from the %s view gives every other page the quota again',
+    async (view) => {
+      preferCurrency('USD')
+      offerViews(['CUSTOM', 'USD', 'site'])
+      const router = await renderAt(`/pricing?currency=${view}`)
+      await screen.findByRole('group', { name: 'Currency' })
+      expect(formatQuotaWithCurrency(750_000)).not.toBe('750,000')
+
+      act(() => router.history.push('/elsewhere'))
+
+      expect(await screen.findByText('Balance 750,000')).toBeVisible()
+      expect(formatQuotaWithCurrency(750_000)).toBe('750,000')
+    }
+  )
+
+  test("a model's page has the switch too, and the list opens in the view picked there", async () => {
+    offerViews(['CUSTOM', 'USD', 'site'])
+    const router = await renderAt('/pricing/example-model')
+    expect((await screen.findAllByText('L 500')).length).toBeGreaterThan(0)
+    expect(pressedView()).toBe('Coin')
+
+    await userEvent.click(screen.getByRole('button', { name: 'USD' }))
+
+    expect((await screen.findAllByText('$2')).length).toBeGreaterThan(0)
+    expect(screen.queryByText('L 500')).not.toBeInTheDocument()
+    expect(router.state.location.search).toEqual({ currency: 'USD' })
+
+    await userEvent.click(screen.getByRole('button', { name: 'Back' }))
+
+    expect(await screen.findByText('$2')).toBeVisible()
+    expect(pressedView()).toBe('USD')
+  })
+
+  test('no view has a top-up price: a link that asks for one changes no price', async () => {
+    offerViews(['CUSTOM', 'USD', 'site'], {})
+
+    await renderAt('/pricing?rechargePrice=true')
+
+    expect(await screen.findByText('L 500')).toBeVisible()
+    expect(
+      screen.queryByRole('group', { name: 'Price display mode' })
+    ).not.toBeInTheDocument()
+  })
+
+  test('the line about prices in the custom currency shows in that view only, where the site words it', async () => {
+    applyTextOverrides({
+      interface_text_overrides: {
+        en: { Pricing_currency_note: 'At the rate of this moment' },
+      },
+    })
+    offerViews(['CUSTOM', 'USD', 'site'])
+    await renderAt('/pricing')
+    expect(await screen.findByText('At the rate of this moment')).toBeVisible()
+
+    await userEvent.click(screen.getByRole('button', { name: 'USD' }))
+
+    expect(await screen.findByText('$2')).toBeVisible()
+    expect(
+      screen.queryByText('At the rate of this moment')
+    ).not.toBeInTheDocument()
+  })
+
+  test('the line about prices in the custom currency ships empty', async () => {
+    offerViews(['CUSTOM', 'USD', 'site'])
+
+    await renderAt('/pricing')
+
+    expect(await screen.findByText('L 500')).toBeVisible()
+    expect(document.body).not.toHaveTextContent('Pricing_currency_note')
+  })
+
+  test('with no view set the quota shows alone, whatever the link and the browser say', async () => {
+    localStorage.setItem('pricing-currency-view', 'USD')
+    offerViews([])
+
+    await renderAt('/pricing?currency=CUSTOM')
+
+    expect(await screen.findByText('1,000,000 units')).toBeVisible()
+    expect(
+      screen.queryByRole('group', { name: 'Currency' })
+    ).not.toBeInTheDocument()
+  })
+})
+
+test("on a site of a currency of its own the operator's views take the place of the viewer's choice", async () => {
+  preferCurrency('USD')
+  offerViews(['site', 'USD'], { quota_display_type: 'CUSTOM' })
+
+  await renderAt('/pricing')
+
+  expect(await screen.findByText('L 500')).toBeVisible()
+  expect(pressedView()).toBe('L')
+  expect(useDisplayCurrencyStore.getState().displayCurrency).toBe('USD')
 })
