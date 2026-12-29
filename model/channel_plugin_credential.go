@@ -232,16 +232,23 @@ func CacheUpdateChannelKey(id int, key string) {
 	channelsIDM[id] = &updated
 }
 
-// channelRelayConfig returns the relay routes of a task plugin channel's
-// plugin that are on for the channel, nil for any other channel. It reads the
-// settings without GetSetting or GetOtherSettings, which clear a stored
-// setting when it is invalid, so a pricing read never writes the channel.
-func channelRelayConfig(ch *Channel) *dto.AdvancedCustomConfig {
+// channelTaskPluginKey returns the key of a task plugin channel's plugin,
+// empty for any other channel. It reads the setting without GetSetting, which
+// clears a stored setting when it is invalid, so a pricing read never writes
+// the channel.
+func channelTaskPluginKey(ch *Channel) string {
 	var setting dto.ChannelSettings
 	if ch.Type != constant.ChannelTypeTaskPlugin || ch.Setting == nil || common.UnmarshalJsonStr(*ch.Setting, &setting) != nil {
-		return nil
+		return ""
 	}
-	plugin, ok := jsplugin.DefaultRegistry.Get(setting.TaskPluginKey)
+	return setting.TaskPluginKey
+}
+
+// channelRelayConfig returns the relay routes of a task plugin channel's
+// plugin that are on for the channel, nil for any other channel. Like
+// channelTaskPluginKey, it never writes the channel.
+func channelRelayConfig(ch *Channel) *dto.AdvancedCustomConfig {
+	plugin, ok := jsplugin.DefaultRegistry.Get(channelTaskPluginKey(ch))
 	if !ok {
 		return nil
 	}

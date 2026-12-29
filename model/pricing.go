@@ -143,7 +143,7 @@ func GetModelSupportEndpointTypes(model string) []constant.EndpointType {
 	return make([]constant.EndpointType, 0)
 }
 
-func getPricingEndpointTypesForAbility(ability AbilityWithChannel, advancedCustomConfigs map[int]*dto.AdvancedCustomConfig) []constant.EndpointType {
+func getPricingEndpointTypesForAbility(ability AbilityWithChannel, advancedCustomConfigs map[int]*dto.AdvancedCustomConfig, taskPluginKeys map[int]string) []constant.EndpointType {
 	if !pricingUsesRelayRoutes(ability.ChannelType) {
 		return common.GetEndpointTypesByChannelType(ability.ChannelType, ability.Model)
 	}
@@ -155,7 +155,44 @@ func getPricingEndpointTypesForAbility(ability AbilityWithChannel, advancedCusto
 			return endpoints
 		}
 	}
+	if ability.ChannelType == constant.ChannelTypeTaskPlugin {
+		return taskPluginEndpointTypes(jsplugin.DefaultRegistry.Generation(), taskPluginKeys[ability.ChannelId], ability.Model)
+	}
 	return common.GetEndpointTypesByChannelType(ability.ChannelType, ability.Model)
+}
+
+// taskPluginProtocolEndpoints are the endpoint types whose request is a host
+// protocol's create operation, the one a task model is mostly for first.
+var taskPluginProtocolEndpoints = []constant.EndpointType{
+	constant.EndpointTypeOpenAIVideo,
+	constant.EndpointTypeImageGeneration,
+	constant.EndpointTypeOpenAIResponse,
+}
+
+// taskPluginEndpointTypes returns the endpoint types whose request for
+// modelName the plugin of key accepts, looked up as the router pins one: by the
+// host protocols the plugin claims for the model the name stands for. Chat
+// Completions is no host protocol; it reaches a task plugin channel through a
+// relay route of its plugin alone, so "openai" is never among them.
+func taskPluginEndpointTypes(generation *jsplugin.RoutingGeneration, key, modelName string) []constant.EndpointType {
+	plugin, ok := generation.Get(key)
+	if !ok {
+		return nil
+	}
+	_, declared, ok := ResolveTaskPluginModel(generation, modelName, generation.Models(plugin))
+	if !ok {
+		return nil
+	}
+	endpoints := make([]constant.EndpointType, 0, len(taskPluginProtocolEndpoints))
+	for _, endpoint := range taskPluginProtocolEndpoints {
+		info, _ := common.GetDefaultEndpointInfo(endpoint)
+		if slices.ContainsFunc(generation.LookupEndpointCandidates(info.Method, info.Path, declared), func(binding jsplugin.ProtocolBinding) bool {
+			return binding.Plugin.Meta.Key == key
+		}) {
+			endpoints = append(endpoints, endpoint)
+		}
+	}
+	return endpoints
 }
 
 // pricingUsesRelayRoutes reports a channel type whose endpoints come from its
@@ -171,8 +208,9 @@ func pricingUsesRelayRoutes(channelType int) bool {
 // InitChannelCache / CacheUpdateChannel), otherwise it deadlocks.
 // The returned configs are pointers shared with the channel cache; they are
 // replaced wholesale on update and never mutated in place, so reading them after
-// RUnlock is safe.
-func loadPricingAdvancedCustomConfigs(enableAbilities []AbilityWithChannel) map[int]*dto.AdvancedCustomConfig {
+// RUnlock is safe. The second map holds the plugin key of each task plugin
+// channel.
+func loadPricingAdvancedCustomConfigs(enableAbilities []AbilityWithChannel) (map[int]*dto.AdvancedCustomConfig, map[int]string) {
 	channelIDs := make([]int, 0)
 	seen := make(map[int]struct{})
 	for _, ability := range enableAbilities {
@@ -186,10 +224,11 @@ func loadPricingAdvancedCustomConfigs(enableAbilities []AbilityWithChannel) map[
 		channelIDs = append(channelIDs, ability.ChannelId)
 	}
 	if len(channelIDs) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	configs := make(map[int]*dto.AdvancedCustomConfig, len(channelIDs))
+	taskPluginKeys := make(map[int]string)
 	if common.MemoryCacheEnabled {
 		channelSyncLock.RLock()
 		defer channelSyncLock.RUnlock()
@@ -197,12 +236,13 @@ func loadPricingAdvancedCustomConfigs(enableAbilities []AbilityWithChannel) map[
 			if config := channel2advancedCustomConfig[channelID]; config != nil {
 				configs[channelID] = config
 			} else if channel := channelsIDM[channelID]; channel != nil {
+				taskPluginKeys[channelID] = channelTaskPluginKey(channel)
 				if config := channelRelayConfig(channel); config != nil {
 					configs[channelID] = config
 				}
 			}
 		}
-		return configs
+		return configs, taskPluginKeys
 	}
 
 	for _, channelID := range channelIDs {
@@ -211,6 +251,7 @@ func loadPricingAdvancedCustomConfigs(enableAbilities []AbilityWithChannel) map[
 			common.SysLog(common.LogText("load advanced custom channel settings error: channel_id=%d, error=%v", channelID, err))
 			continue
 		}
+		taskPluginKeys[channelID] = channelTaskPluginKey(channel)
 		if config := channelRelayConfig(channel); config != nil {
 			configs[channelID] = config
 			continue
@@ -222,7 +263,7 @@ func loadPricingAdvancedCustomConfigs(enableAbilities []AbilityWithChannel) map[
 			configs[channelID] = config
 		}
 	}
-	return configs
+	return configs, taskPluginKeys
 }
 
 func appendPricingEndpoint(endpoints []string, endpoint string) []string {
@@ -296,16 +337,22 @@ func updatePricing() {
 
 	//这里使用切片而不是Set，因为一个模型可能支持多个端点类型，并且第一个端点是优先使用端点
 	modelSupportEndpointsStr := make(map[string][]string)
-	advancedCustomConfigs := loadPricingAdvancedCustomConfigs(enableAbilities)
+	advancedCustomConfigs, taskPluginKeys := loadPricingAdvancedCustomConfigs(enableAbilities)
 
 	// 先根据已有能力填充原生端点
 	for _, ability := range enableAbilities {
 		endpoints := modelSupportEndpointsStr[ability.Model]
-		channelTypes := getPricingEndpointTypesForAbility(ability, advancedCustomConfigs)
+		channelTypes := getPricingEndpointTypesForAbility(ability, advancedCustomConfigs, taskPluginKeys)
 		for _, channelType := range channelTypes {
 			if !common.StringsContains(endpoints, string(channelType)) {
 				endpoints = append(endpoints, string(channelType))
 			}
+		}
+		// The first type is the preferred one: a plugin's video model is asked
+		// for videos, whichever of its channels is read first.
+		if ability.ChannelType == constant.ChannelTypeTaskPlugin && slices.Contains(channelTypes, constant.EndpointTypeOpenAIVideo) {
+			video := string(constant.EndpointTypeOpenAIVideo)
+			endpoints = append([]string{video}, slices.DeleteFunc(endpoints, func(endpoint string) bool { return endpoint == video })...)
 		}
 		modelSupportEndpointsStr[ability.Model] = endpoints
 	}
