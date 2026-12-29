@@ -93,6 +93,8 @@ func GetStatus(c *gin.Context) {
 		"subscription_plan_tabs":        operation_setting.GetPaymentSetting().SubscriptionPlanTabs,
 		"purchase_help_link":            operation_setting.GetInterfaceSetting().PurchaseHelpLink,
 		"purchase_notice_link":          operation_setting.GetInterfaceSetting().PurchaseNoticeLink,
+		"pricing_currency_views":        operation_setting.GetInterfaceSetting().PricingCurrencyViews,
+		"quota_usd_view":                operation_setting.GetInterfaceSetting().QuotaUsdView,
 		"enable_batch_update":           common.BatchUpdateEnabled,
 		"enable_drawing":                common.DrawingEnabled,
 		"enable_task":                   common.TaskEnabled,

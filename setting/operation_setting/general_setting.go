@@ -1,6 +1,8 @@
 package operation_setting
 
 import (
+	"unicode/utf8"
+
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting/config"
 )
@@ -34,11 +36,23 @@ type GeneralSetting struct {
 	// interface language code, such as {"standard": {"en": "Standard"}}.
 	// Display only: a group keeps its name everywhere else.
 	PricingGroupLabels map[string]map[string]string `json:"pricing_group_labels"`
+	// Notes above the pricing page's model list, by group and then by interface
+	// language code: the list shows the note of the group whose prices it shows.
+	PricingGroupNotes map[string]map[string]string `json:"pricing_group_notes"`
 }
 
 // PricingGroupLabelsOptionKey is the option that stores the pricing page's
 // group display names.
 const PricingGroupLabelsOptionKey = "general_setting.pricing_group_labels"
+
+const (
+	// PricingGroupNotesOptionKey is the option that stores the notes above the
+	// pricing page's model list.
+	PricingGroupNotesOptionKey = "general_setting.pricing_group_notes"
+	// maxPricingGroupNoteLength bounds one note, in characters: every visitor's
+	// pricing page reads the notes.
+	maxPricingGroupNoteLength = 500
+)
 
 // 默认配置
 var generalSetting = GeneralSetting{
@@ -51,6 +65,7 @@ var generalSetting = GeneralSetting{
 	PricingShowAllGroups:       false,
 	PricingHiddenGroups:        []string{},
 	PricingGroupLabels:         map[string]map[string]string{},
+	PricingGroupNotes:          map[string]map[string]string{},
 }
 
 func init() {
@@ -90,6 +105,33 @@ func ValidatePricingGroupLabelsJSON(value string) error {
 	}
 	if !valid {
 		return common.NewMessage("Pricing group labels must be a JSON object of groups, each an object of labels by language code")
+	}
+	return nil
+}
+
+// GetPricingGroupNotes returns the notes above the pricing page's model list,
+// by group and then by interface language code.
+func GetPricingGroupNotes() map[string]map[string]string {
+	return generalSetting.PricingGroupNotes
+}
+
+// ValidatePricingGroupNotesJSON refuses notes that are not a JSON object of
+// groups, each an object of texts by language code, and a note over the limit.
+func ValidatePricingGroupNotesJSON(value string) error {
+	var notes map[string]map[string]string
+	valid := common.GetJsonType(common.RawMessage(value)) == "object" && common.UnmarshalJsonStr(value, &notes) == nil
+	for _, groupNotes := range notes {
+		valid = valid && groupNotes != nil
+	}
+	if !valid {
+		return common.NewMessage("Pricing group notes must be a JSON object of groups, each an object of texts by language code")
+	}
+	for _, groupNotes := range notes {
+		for _, text := range groupNotes {
+			if utf8.RuneCountInString(text) > maxPricingGroupNoteLength {
+				return common.NewMessage("Each pricing group note is limited to 500 characters")
+			}
+		}
 	}
 	return nil
 }
