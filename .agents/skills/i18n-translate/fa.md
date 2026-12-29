@@ -42,7 +42,7 @@ Use these terms consistently. If a new recurring term comes up, add it here firs
 | top-up, recharge | شارژ (verb: شارژ کردن) | What Persian users say for adding credit to an account or wallet. |
 | redemption code | کد شارژ | A code that adds credit, the same idea as a prepaid top-up code; «کد بازخرید» is a word-for-word calque. |
 | redeem | ثبت کد | Describes the action the user performs. |
-| wallet | کیف پول | Standard term in Persian payment apps. |
+| wallet, credit (the prepaid balance) | اعتبار | The English console calls the prepaid balance "credit", and keys that still say "Wallet" show "Credit"; Persian follows with «اعتبار», the word Persian prepaid services use for money held on an account. Do not use «کیف پول». Not to be confused with «اعتبارنامه» (credential) or a provider's reset credit below. |
 | subscription | اشتراک | Standard term. |
 | subscription plan | طرح اشتراک | «طرح» is common for plans; «پلن» is too informal. |
 | usage log | گزارش مصرف | «گزارش» reads naturally for end users; «لاگ» is developer jargon. |
