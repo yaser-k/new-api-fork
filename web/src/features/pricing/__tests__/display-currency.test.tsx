@@ -85,8 +85,8 @@ describe('prices on a custom-currency site', () => {
   test('a dynamic-pricing breakdown reads in the site currency by default', () => {
     render(<DynamicPricingBreakdown billingExpr={EXPRESSION} />)
 
-    expect(screen.getAllByText('L500.0000').length).toBeGreaterThan(0)
-    expect(screen.queryByText('$2.0000')).not.toBeInTheDocument()
+    expect(screen.getAllByText('L 500').length).toBeGreaterThan(0)
+    expect(screen.queryByText('$2')).not.toBeInTheDocument()
   })
 
   test('a dynamic-pricing breakdown reads in $ at rate 1 when the viewer chose US dollars', () => {
@@ -94,8 +94,8 @@ describe('prices on a custom-currency site', () => {
 
     render(<DynamicPricingBreakdown billingExpr={EXPRESSION} />)
 
-    expect(screen.getAllByText('$2.0000').length).toBeGreaterThan(0)
-    expect(screen.getAllByText('$8.0000').length).toBeGreaterThan(0)
-    expect(screen.queryByText('L500.0000')).not.toBeInTheDocument()
+    expect(screen.getAllByText('$2').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('$8').length).toBeGreaterThan(0)
+    expect(screen.queryByText('L 500')).not.toBeInTheDocument()
   })
 })
