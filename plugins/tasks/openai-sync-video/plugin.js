@@ -29,15 +29,29 @@ const DEFAULT_KEY = "DEFAULT";
 // text to video, so a model whose keys name that mode prices it so.
 const TEXT_TO_VIDEO = "TEXT_TO_VIDEO";
 const NONE = "NONE";
+// The sizes a request may name instead of a resolution, width first, and the
+// resolution each one is. The same sizes turned are the portrait shape. No
+// other size is read as the nearest one: it would be billed as something the
+// client did not ask for.
+const SIZES = {
+  "832x480": "480P",
+  "848x480": "480P",
+  "854x480": "480P",
+  "1280x720": "720P",
+  "1920x1080": "1080P",
+  "2560x1440": "1440P",
+  "3840x2160": "4K",
+};
+const PORTRAIT = "9:16";
 // The host caps second facts at 3600.
 const MAX_SECONDS = 3600;
 const MAX_KEYS = 256;
 // Request members the plugin reads itself; a model's price members are any
 // other member names.
-const BASE_FIELDS = ["model", "prompt", "resolution", "duration", "seconds"];
+const BASE_FIELDS = ["model", "prompt", "resolution", "size", "duration", "seconds"];
 // Responses envelope members the host owns or that change nothing upstream.
 const RESPONSES_ENVELOPE = ["model", "input", "stream", "background", "store", "metadata", "user"];
-const MODEL_ENTRY_FIELDS = ["keys", "members", "duration_required", "max_duration"];
+const MODEL_ENTRY_FIELDS = ["keys", "members", "duration_required", "max_duration", "aspect_ratios"];
 
 // MODELS_FIELD is the channel setting that holds each model's price keys:
 //
@@ -45,7 +59,8 @@ const MODEL_ENTRY_FIELDS = ["keys", "members", "duration_required", "max_duratio
 //     "keys": ["480P", "720P", "720P+AUDIO"],
 //     "members": {"AUDIO": "generate_audio=true"},
 //     "duration_required": true,
-//     "max_duration": 10
+//     "max_duration": 10,
+//     "aspect_ratios": ["9:16"]
 //   }}
 //
 // A key joins at most one part of each class with "+", in any order and
@@ -64,14 +79,20 @@ const MODEL_ENTRY_FIELDS = ["keys", "members", "duration_required", "max_duratio
 // duration and reserves max_duration seconds, else the host's 3600, until the
 // answer reports its length. max_duration also bounds a requested duration.
 //
+// A request may name a size instead of a resolution (SIZES). The upstream is
+// sent the resolution alone, so a size needs a key with its resolution.
+// aspect_ratios lists the shapes the upstream takes beside its own: with
+// "9:16" a portrait size is sent as its resolution and aspect_ratio "9:16",
+// and without it a portrait size is rejected.
+//
 // The prices themselves are the model's task expression over the facts below.
 const MODELS_FIELD = {
   type: "object",
   format: "json",
   title: { en: "Models", zh: "模型" },
   description: {
-    en: "Price keys of each model: {\"<model>\": {\"keys\": [\"480P\", \"720P+AUDIO\"], \"members\": {\"AUDIO\": \"generate_audio=true\"}, \"duration_required\": true, \"max_duration\": 10}}",
-    zh: "每个模型的价格键：{\"<模型>\": {\"keys\": [\"480P\", \"720P+AUDIO\"], \"members\": {\"AUDIO\": \"generate_audio=true\"}, \"duration_required\": true, \"max_duration\": 10}}",
+    en: "Price keys of each model: {\"<model>\": {\"keys\": [\"480P\", \"720P+AUDIO\"], \"members\": {\"AUDIO\": \"generate_audio=true\"}, \"duration_required\": true, \"max_duration\": 10, \"aspect_ratios\": [\"9:16\"]}}. aspect_ratios with 9:16 accepts portrait sizes",
+    zh: "每个模型的价格键：{\"<模型>\": {\"keys\": [\"480P\", \"720P+AUDIO\"], \"members\": {\"AUDIO\": \"generate_audio=true\"}, \"duration_required\": true, \"max_duration\": 10, \"aspect_ratios\": [\"9:16\"]}}。aspect_ratios 含 9:16 时接受竖屏尺寸",
   },
   examples: [{ "example-video-model": { keys: ["480P", "720P", "1080P"], duration_required: true } }],
 };
@@ -179,7 +200,7 @@ export const meta = {
     en: "Video generation from an OpenAI-compatible upstream that answers with the finished video",
     zh: "通过直接返回成片的 OpenAI 兼容上游生成视频",
   },
-  version: "2.1.1",
+  version: "2.2.0",
   author: { name: "QuantumNous" },
   // An example: administrators add the upstream's models with the
   // TaskPluginModels option.
@@ -238,6 +259,24 @@ function canonicalResolution(value) {
   return resolution;
 }
 
+// canonicalSize reads a size, one string of width and height, as SIZES
+// writes it.
+function canonicalSize(value) {
+  const match = /^(\d+)x(\d+)$/i.exec(typeof value === "string" ? value : "");
+  if (!match) throw new Error("size must be one string of the form <width>x<height>, such as 1280x720");
+  return match[1] + "x" + match[2];
+}
+
+function turned(size) {
+  return size.split("x").reverse().join("x");
+}
+
+// sizeResolution returns the resolution of a size of either shape, or "" for
+// a size that is not in SIZES.
+function sizeResolution(size) {
+  return SIZES[size] || SIZES[turned(size)] || "";
+}
+
 // withoutLinks keeps upstream addresses out of a failure reason, which the
 // client reads: every link, and the channel's host however it is written.
 function withoutLinks(text, baseUrl) {
@@ -254,7 +293,8 @@ function withoutLinks(text, baseUrl) {
 
 // normalizedRequest validates what decodeRequest can check without the
 // channel's settings and returns the body the driver hooks read: duration
-// for seconds, the resolution in capitals, and every other member as sent.
+// for seconds, the resolution in capitals, a size with the resolution it is,
+// and every other member as sent.
 function normalizedRequest(model, req) {
   const prompt = trimmed(req.prompt);
   if (!prompt) throw new Error("prompt is required");
@@ -267,6 +307,12 @@ function normalizedRequest(model, req) {
     if (BASE_FIELDS.includes(name) || !present(req[name])) continue;
     if (!isScalar(req[name])) throw new Error("field " + name + " is not supported by this upstream");
     body[name] = req[name];
+  }
+  if (present(req.size)) {
+    body.size = canonicalSize(req.size);
+    const resolution = sizeResolution(body.size);
+    if (resolution && body.resolution && body.resolution !== resolution) throw new Error("size " + body.size + " is " + resolution + ", but resolution is " + body.resolution + ": send one of them, or the same resolution in both");
+    if (resolution) body.resolution = resolution;
   }
   return body;
 }
@@ -367,7 +413,13 @@ function modelEntry(ctx) {
     maxDuration = plainSeconds(entry.max_duration);
     if (typeof entry.max_duration !== "number" || !(maxDuration > 0) || maxDuration > MAX_SECONDS) throw new Error("model " + name + " max_duration must be a number of seconds between 0 and " + MAX_SECONDS);
   }
-  return { name: name, keys: keys, names: names, members: members, durationRequired: entry.duration_required === true, maxDuration: maxDuration };
+  const ratios = present(entry.aspect_ratios) ? entry.aspect_ratios : [];
+  if (!Array.isArray(ratios)) throw new Error("model " + name + " aspect_ratios must be a list");
+  for (const ratio of ratios) {
+    if (ratio !== PORTRAIT) throw new Error("model " + name + " aspect_ratios: " + trimmed(ratio) + " is not a shape this plugin sends: use " + PORTRAIT);
+  }
+  if (ratios.length && Object.keys(members).some((part) => members[part].name === "aspect_ratio")) throw new Error("model " + name + " has aspect_ratios and a member named aspect_ratio");
+  return { name: name, keys: keys, names: names, members: members, durationRequired: entry.duration_required === true, maxDuration: maxDuration, portrait: ratios.length > 0 };
 }
 
 // selectedPart returns the part of a class whose request member matches, or
@@ -398,6 +450,17 @@ function rejectUnpricedValues(entry, req) {
   }
 }
 
+// rejectUnpricedSize rejects a size whose resolution is not one of the priced
+// resolutions, or whose shape the channel does not name for the model. It never
+// falls back to another rate: a model without a rate for any size takes none.
+function rejectUnpricedSize(entry, size, resolutions) {
+  const landscape = Object.keys(SIZES).filter((name) => resolutions.includes(SIZES[name]));
+  if (!landscape.length) throw new Error("field size is not supported by this upstream");
+  if (!SIZES[size] && SIZES[turned(size)] && !entry.portrait) throw new Error("size " + size + " is not supported: this model takes landscape sizes: " + landscape.join(", "));
+  const sizes = entry.portrait ? landscape.concat(landscape.map(turned)) : landscape;
+  if (!sizes.includes(size)) throw new Error("size " + size + " is not supported: this model takes " + sizes.join(", "));
+}
+
 // plan checks a normalized request against the channel's price keys of its
 // model and returns the upstream body, the facts and the duration rule.
 function plan(ctx) {
@@ -410,6 +473,7 @@ function plan(ctx) {
   rejectUnpricedValues(entry, req);
   const resolutions = [];
   for (const parts of entry.keys) if (parts.resolution && !resolutions.includes(parts.resolution)) resolutions.push(parts.resolution);
+  if (present(req.size)) rejectUnpricedSize(entry, req.size, resolutions);
   let resolution = present(req.resolution) ? canonicalResolution(req.resolution) : "";
   if (resolutions.length) {
     if (!resolution && resolutions.length > 1) throw new Error("resolution is required: one of " + resolutions.join(", "));
@@ -431,6 +495,7 @@ function plan(ctx) {
 
   const body = { model: trimmed(ctx.upstreamModel) || trimmed(ctx.model), prompt: trimmed(req.prompt) };
   if (resolution) body.resolution = resolution;
+  if (present(req.size) && !SIZES[req.size]) body.aspect_ratio = PORTRAIT;
   if (present(req.duration)) body.duration = requestSeconds(req.duration);
   for (const name of Object.keys(req)) if (memberNames.includes(name)) body[name] = req[name];
   return {

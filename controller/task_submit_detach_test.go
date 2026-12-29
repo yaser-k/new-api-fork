@@ -2,6 +2,7 @@ package controller
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -1198,6 +1199,138 @@ func TestTaskSubmitDetachReportsTheFinalStateOnce(t *testing.T) {
 			assert.Equal(t, []string{string(tc.status)}, reported)
 			mu.Unlock()
 			assert.Equal(t, measured+1, detachMeasured(t))
+		})
+	}
+}
+
+// A size on a request for a video is its resolution: it costs, reserves and
+// stores what the resolution does, and a size the model has no price for is
+// answered before anything is reserved, stored or sent.
+func TestTaskSubmitReadsASizeAsItsResolution(t *testing.T) {
+	db := setupDetachDatabase(t)
+	rates := map[string]float64{"480P": 0.02, "720P": 0.05, "1080P": 0.11}
+	price := fmt.Sprintf(`u("resolution") == "480P" ? tier("480P", u("seconds") * %v) : u("resolution") == "720P" ? tier("720P", u("seconds") * %v) : tier("1080P", u("seconds") * %v)`, rates["480P"], rates["720P"], rates["1080P"])
+	withTieredBillingConfig(t, map[string]string{detachVideoModel: "tiered_expr"}, map[string]string{detachVideoModel: price})
+	newGateway := func(t *testing.T, funding string, unit time.Duration) *detachGateway {
+		t.Helper()
+		gateway := newDetachGateway(t, db, funding, unit, false)
+		encoded, err := common.Marshal(map[string]any{"models": map[string]any{detachVideoModel: map[string]any{"keys": []any{"480P", "720P", "1080P"}, "duration_required": true}}})
+		require.NoError(t, err)
+		for i := range gateway.channels {
+			gateway.channels[i].SetOtherSettings(kitdto.ChannelOtherSettings{PluginConfig: encoded})
+			require.NoError(t, db.Model(&gateway.channels[i]).Update("settings", gateway.channels[i].OtherSettings).Error)
+		}
+		return gateway
+	}
+	// request is one submission as a client of the entry point writes it.
+	request := func(t *testing.T, entry string, members map[string]any) (string, string, []byte) {
+		t.Helper()
+		prompt := "prompt"
+		if entry == "responses" {
+			prompt = "input"
+		}
+		body := map[string]any{"model": detachVideoModel, prompt: "a red kite", "seconds": 5}
+		for name, value := range members {
+			body[name] = value
+		}
+		if entry == "form" {
+			var form bytes.Buffer
+			writer := multipart.NewWriter(&form)
+			for name, value := range body {
+				require.NoError(t, writer.WriteField(name, fmt.Sprint(value)))
+			}
+			require.NoError(t, writer.Close())
+			return "/v1/videos", writer.FormDataContentType(), form.Bytes()
+		}
+		encoded, err := common.Marshal(body)
+		require.NoError(t, err)
+		if entry == "responses" {
+			return "/v1/responses", "application/json", encoded
+		}
+		return "/v1/videos", "application/json", encoded
+	}
+
+	// The Responses entry point has a sentence of its own for a refusal that
+	// needs the channel's settings, for every member alike.
+	const responsesRefusal = "Invalid task protocol request"
+	for _, tc := range []struct {
+		name, want, wantResponses string
+		members                   map[string]any
+	}{
+		{"another form", "size must be one string of the form <width>x<height>, such as 1280x720", "", map[string]any{"size": "720p"}},
+		{"an empty size", "size must be one string of the form <width>x<height>, such as 1280x720", "", map[string]any{"size": ""}},
+		{"a size outside the list", "size 1024x1024 is not supported: this model takes 832x480, 848x480, 854x480, 1280x720, 1920x1080", responsesRefusal, map[string]any{"size": "1024x1024"}},
+		{"a size without a price", "size 3840x2160 is not supported: this model takes 832x480, 848x480, 854x480, 1280x720, 1920x1080", responsesRefusal, map[string]any{"size": "3840x2160"}},
+		{"a portrait size", "size 1080x1920 is not supported: this model takes landscape sizes: 832x480, 848x480, 854x480, 1280x720, 1920x1080", responsesRefusal, map[string]any{"size": "1080x1920"}},
+		{"a cheaper resolution beside the size", "size 1920x1080 is 1080P, but resolution is 480P: send one of them, or the same resolution in both", "", map[string]any{"size": "1920x1080", "resolution": "480P"}},
+	} {
+		t.Run("refuses "+tc.name, func(t *testing.T) {
+			gateway := newGateway(t, "wallet", detachWindow)
+			for _, entry := range []string{"json", "form", "responses"} {
+				path, contentType, body := request(t, entry, tc.members)
+				answer := awaitDetachAnswer(t, gateway.send(t.Context(), path, contentType, body))
+				assert.Equal(t, http.StatusBadRequest, answer.status, "%s: %s", entry, answer.body)
+				message := cmp.Or(gjson.Get(answer.body, "message").Str, gjson.Get(answer.body, "error.message").Str)
+				want := tc.want
+				if entry == "responses" {
+					want = cmp.Or(tc.wantResponses, tc.want)
+				}
+				assert.Equal(t, want, strings.TrimSuffix(message, " (request id: )"), "%s: %s", entry, answer.body)
+			}
+			assert.Zero(t, gateway.upstream.generations.Load(), "nothing was sent")
+			assert.Empty(t, gateway.tasks(t), "no task was stored")
+			assert.Equal(t, detachBalance{Wallet: gateway.initial, Token: gateway.initial}, gateway.balance(t), "nothing was reserved")
+		})
+	}
+
+	// outcome is what a submission sent, moved and stored.
+	type outcome struct {
+		sent, data, model string
+		reserved, balance detachBalance
+		quota             int
+	}
+	submit := func(t *testing.T, funding, entry string, unit time.Duration, members map[string]any) outcome {
+		t.Helper()
+		gateway := newGateway(t, funding, unit)
+		path, contentType, body := request(t, entry, members)
+		answers := gateway.send(t.Context(), path, contentType, body)
+		held := gateway.upstream.next(t)
+		var result outcome
+		if unit == detachAtOnce {
+			answer := awaitDetachAnswer(t, answers)
+			require.Equal(t, http.StatusOK, answer.status, answer.body)
+			result.reserved = gateway.balance(t)
+		}
+		held.reply <- detachVideo(2.5)
+		if unit != detachAtOnce {
+			answer := awaitDetachAnswer(t, answers)
+			require.Equal(t, http.StatusOK, answer.status, answer.body)
+		}
+		gateway.awaitStatus(t, model.TaskStatusSuccess)
+		quota := common.QuotaRound(2.5 * rates["1080P"] * common.QuotaPerUnit)
+		require.EventuallyWithT(t, func(collect *assert.CollectT) {
+			assert.Equal(collect, quota, gateway.balance(t).TokenUsed, "the seconds of the video at the rate of 1080P")
+		}, 3*time.Second, 10*time.Millisecond)
+		task := gateway.task(t)
+		result.sent, result.balance = held.read(), gateway.balance(t)
+		result.quota, result.data, result.model = task.Quota, string(task.Data), task.Properties.OriginModelName
+		return result
+	}
+	for _, tc := range []struct {
+		name, funding, entry string
+		unit                 time.Duration
+	}{
+		{"inside the window", "wallet", "json", detachWindow},
+		{"after the client was answered", "wallet", "json", detachAtOnce},
+		{"from a subscription", "subscription", "json", detachWindow},
+		{"in a form", "wallet", "form", detachWindow},
+		{"in a Responses request", "wallet", "responses", detachWindow},
+	} {
+		t.Run("1920x1080 "+tc.name, func(t *testing.T) {
+			want := submit(t, tc.funding, tc.entry, tc.unit, map[string]any{"resolution": "1080P"})
+			assert.JSONEq(t, `{"model":"`+detachUpstreamModel+`","prompt":"a red kite","resolution":"1080P","duration":5}`, want.sent)
+			assert.Equal(t, "1080P", gjson.Get(want.data, "resolution").Str)
+			assert.Equal(t, want, submit(t, tc.funding, tc.entry, tc.unit, map[string]any{"size": "1920x1080"}))
 		})
 	}
 }
