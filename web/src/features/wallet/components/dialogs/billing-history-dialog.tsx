@@ -96,7 +96,7 @@ export function BillingHistoryDialog({
     handlePageSizeChange,
     handleSearch,
     handleCompleteOrder,
-  } = useBillingHistory()
+  } = useBillingHistory({ enabled: open })
 
   const payment = useSystemConfigStore((state) => state.config.payment)
   const paymentCurrencyName = usePaymentCurrencyName()
