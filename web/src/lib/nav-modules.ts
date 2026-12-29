@@ -22,7 +22,8 @@ import { readCachedStatus, statusQueryOptions } from '@/lib/status-query'
 
 export type ModuleAccess = { enabled: boolean; requireAuth: boolean }
 
-export type ContactModule = { enabled: boolean; link: string }
+/** A module shown as a link to an address the administrator sets. */
+export type LinkModule = { enabled: boolean; link: string }
 
 export type HeaderNavModule = 'rankings' | 'pricing'
 
@@ -33,8 +34,9 @@ export type HeaderNavModules = {
   rankings: ModuleAccess
   docs: boolean
   about: boolean
-  contact: ContactModule
-  [key: string]: boolean | ModuleAccess | ContactModule
+  contact: LinkModule
+  subscriptions: LinkModule
+  [key: string]: boolean | ModuleAccess | LinkModule
 }
 
 const DEFAULT_HEADER_NAV_MODULES: HeaderNavModules = {
@@ -45,18 +47,20 @@ const DEFAULT_HEADER_NAV_MODULES: HeaderNavModules = {
   docs: true,
   about: true,
   contact: { enabled: false, link: '' },
+  subscriptions: { enabled: false, link: '' },
 }
 
 const SAME_SITE_BASE = 'https://same-site.invalid'
 
 /**
- * Classify a contact link: `path` for a path on this site, `url` for an
- * http(s) URL, `null` for anything else (no item is shown for it).
+ * Classify the link of a contact or subscriptions module: `path` for a path
+ * on this site, `url` for an http(s) URL, `null` for anything else (no item
+ * is shown for it).
  *
  * A path must begin with one `/`; the URL check rejects forms a browser reads
  * as another host, such as `//host`, `/\host` or a tab between the slashes.
  */
-export function getContactLinkKind(link: string): 'path' | 'url' | null {
+export function getNavLinkKind(link: string): 'path' | 'url' | null {
   const trimmed = link.trim()
   const isPath = trimmed.startsWith('/') && !trimmed.startsWith('//')
   if (!isPath && !/^https?:\/\//i.test(trimmed)) return null
@@ -82,6 +86,7 @@ function cloneHeaderNavDefaults(): HeaderNavModules {
     pricing: { ...DEFAULT_HEADER_NAV_MODULES.pricing },
     rankings: { ...DEFAULT_HEADER_NAV_MODULES.rankings },
     contact: { ...DEFAULT_HEADER_NAV_MODULES.contact },
+    subscriptions: { ...DEFAULT_HEADER_NAV_MODULES.subscriptions },
   }
 }
 
@@ -149,10 +154,10 @@ export function parseHeaderNavModules(raw: unknown): HeaderNavModules {
       result.rankings = parseAccess(value, result.rankings)
       return
     }
-    if (key === 'contact') {
+    if (key === 'contact' || key === 'subscriptions') {
       if (value && typeof value === 'object') {
         const r = value as Record<string, unknown>
-        result.contact = {
+        result[key] = {
           enabled: parseHeaderNavBoolean(r.enabled, false),
           link: typeof r.link === 'string' ? r.link : '',
         }
