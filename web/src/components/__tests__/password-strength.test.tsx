@@ -272,6 +272,62 @@ describe('password strength feedback', () => {
     expect(rendered.container).toBeEmptyDOMElement()
   })
 
+  test('with the length rule in the status line, an empty password states no rule and no requirement block', () => {
+    render(<PasswordStrength value='' lengthRuleInStatusLine />)
+
+    expect(screen.queryByText('8–128 characters')).not.toBeInTheDocument()
+    expect(screen.queryByText('Password requirement')).not.toBeInTheDocument()
+    // The strength label on the other side stays ("Empty" in English).
+    expect(screen.getByText('Password strength empty')).toBeInTheDocument()
+    expect(screen.getByText('For a stronger password')).toBeInTheDocument()
+  })
+
+  test('with the length rule in the status line, a short password shows the characters needed there', () => {
+    render(<PasswordStrength value='Ab1!' lengthRuleInStatusLine />)
+
+    const status = screen.getByText('Characters needed: 4')
+    expect(status).toHaveClass('text-destructive')
+    expect(
+      screen.queryByText('Password requirements not met')
+    ).not.toBeInTheDocument()
+    expect(screen.queryByText('Password requirement')).not.toBeInTheDocument()
+  })
+
+  test('with the length rule in the status line, a 129-character password shows the characters over the limit there', () => {
+    render(<PasswordStrength value={'a'.repeat(129)} lengthRuleInStatusLine />)
+
+    const status = screen.getByText('Characters over limit: 1')
+    expect(status).toHaveClass('text-destructive')
+    expect(
+      screen.queryByText('Password requirements not met')
+    ).not.toBeInTheDocument()
+    expect(screen.queryByText('Password requirement')).not.toBeInTheDocument()
+  })
+
+  test('with the length rule in the status line, a valid password shows the requirement met there and keeps the suggestions', () => {
+    render(<PasswordStrength value='alllowercase' lengthRuleInStatusLine />)
+
+    expect(screen.getByText('Password requirements met')).toHaveClass(
+      'text-emerald-700'
+    )
+    expect(screen.queryByText('Password requirement')).not.toBeInTheDocument()
+    expect(screen.getByText('For a stronger password')).toBeInTheDocument()
+    expect(screen.getByText('15 or more characters')).toBeInTheDocument()
+  })
+
+  test('with the length rule in the status line, the announcement still reports the requirement', () => {
+    vi.useFakeTimers()
+    render(<PasswordStrength value='Ab1!' lengthRuleInStatusLine />)
+
+    act(() => {
+      vi.advanceTimersByTime(700)
+    })
+
+    expect(screen.getByText(/^Password strength: /)).toHaveTextContent(
+      'Password requirements not met'
+    )
+  })
+
   test('keeps a stable confirmation status region before input', () => {
     render(
       <PasswordConfirmationStatus password='Forest7!Lake' confirmation='' />

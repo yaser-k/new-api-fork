@@ -216,6 +216,46 @@ func normalizeLang(lang string) string {
 	}
 }
 
+// SupportedLang returns the language of SupportedLanguages that a code, such
+// as the interface language a page sends, names, normalized as StatedLang
+// normalizes it, or "" when it names none. normalizeLang reads a code it does
+// not know, such as fr, as DefaultLang; such a code names no language here.
+func SupportedLang(code string) string {
+	code = strings.TrimSpace(code)
+	if code == "" {
+		return ""
+	}
+	lang := normalizeLang(code)
+	if lang == DefaultLang && !strings.HasPrefix(strings.ToLower(code), DefaultLang) {
+		return ""
+	}
+	return lang
+}
+
+// StatePageLang takes the interface language that a request's page sends as
+// the language the request states, when the server writes that language (see
+// SupportedLang). StatedLang then returns it before the Accept-Language header,
+// and after the saved language of a signed-in reader.
+func StatePageLang(c *gin.Context, page string) {
+	if lang := SupportedLang(page); lang != "" {
+		c.Set(string(constant.ContextKeyLanguage), lang)
+	}
+}
+
+// InterfaceLanguageCode returns the web console's code for a language of
+// SupportedLanguages, as the console's language preference saves it: zhCN and
+// zhTW for Chinese, the language itself otherwise.
+func InterfaceLanguageCode(lang string) string {
+	switch lang {
+	case LangZhCN:
+		return "zhCN"
+	case LangZhTW:
+		return "zhTW"
+	default:
+		return lang
+	}
+}
+
 // SupportedLanguages returns a list of supported language codes
 func SupportedLanguages() []string {
 	return []string{LangZhCN, LangZhTW, LangEn, LangFa}
