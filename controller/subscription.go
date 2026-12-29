@@ -183,6 +183,24 @@ type AdminUpsertSubscriptionPlanRequest struct {
 	Plan model.SubscriptionPlan `json:"plan"`
 }
 
+// refusePlanThatNeverEnds answers the saving of a plan with no end date whose
+// subscription would never end, and reports whether it did. Such a plan ends
+// when its units are spent, so it needs units and may not refill them.
+func refusePlanThatNeverEnds(c *gin.Context, plan *model.SubscriptionPlan) bool {
+	if plan.DurationUnit != model.SubscriptionDurationNone {
+		return false
+	}
+	if plan.TotalAmount <= 0 {
+		common.ApiErrorT(c, "A plan with no time limit needs a total quota above 0: it ends when that quota is used up")
+		return true
+	}
+	if plan.QuotaResetPeriod != model.SubscriptionResetNever {
+		common.ApiErrorT(c, "A plan with no time limit cannot reset its quota: it ends when that quota is used up")
+		return true
+	}
+	return false
+}
+
 func AdminCreateSubscriptionPlan(c *gin.Context) {
 	if !requirePaymentCompliance(c) {
 		return
@@ -247,6 +265,9 @@ func AdminCreateSubscriptionPlan(c *gin.Context) {
 	req.Plan.QuotaResetPeriod = model.NormalizeResetPeriod(req.Plan.QuotaResetPeriod)
 	if req.Plan.QuotaResetPeriod == model.SubscriptionResetCustom && req.Plan.QuotaResetCustomSeconds <= 0 {
 		common.ApiErrorT(c, "Custom reset cycle must be greater than 0 seconds")
+		return
+	}
+	if refusePlanThatNeverEnds(c, &req.Plan) {
 		return
 	}
 	err := model.DB.Create(&req.Plan).Error
@@ -321,6 +342,9 @@ func AdminUpdateSubscriptionPlan(c *gin.Context) {
 	req.Plan.QuotaResetPeriod = model.NormalizeResetPeriod(req.Plan.QuotaResetPeriod)
 	if req.Plan.QuotaResetPeriod == model.SubscriptionResetCustom && req.Plan.QuotaResetCustomSeconds <= 0 {
 		common.ApiErrorT(c, "Custom reset cycle must be greater than 0 seconds")
+		return
+	}
+	if refusePlanThatNeverEnds(c, &req.Plan) {
 		return
 	}
 
