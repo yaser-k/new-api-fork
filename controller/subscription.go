@@ -16,6 +16,9 @@ import (
 
 type SubscriptionPlanDTO struct {
 	Plan model.SubscriptionPlan `json:"plan"`
+	// UpgradeGroupLabels are the display names of the plan's upgrade group by
+	// interface language code, the ones the pricing page shows for that group.
+	UpgradeGroupLabels map[string]string `json:"upgrade_group_labels,omitempty"`
 }
 
 type BillingPreferenceRequest struct {
@@ -39,11 +42,13 @@ func GetSubscriptionPlans(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	groupLabels := operation_setting.GetPricingGroupLabels()
 	result := make([]SubscriptionPlanDTO, 0, len(plans))
 	for _, p := range plans {
 		p.NormalizeDefaults()
 		result = append(result, SubscriptionPlanDTO{
-			Plan: p,
+			Plan:               p,
+			UpgradeGroupLabels: groupLabels[p.UpgradeGroup],
 		})
 	}
 	common.ApiSuccess(c, result)
