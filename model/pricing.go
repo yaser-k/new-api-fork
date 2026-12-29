@@ -45,6 +45,7 @@ type Pricing struct {
 	AudioCompletionRatio   *float64                             `json:"audio_completion_ratio,omitempty"`
 	EnableGroup            []string                             `json:"enable_groups"`
 	SupportedEndpointTypes []constant.EndpointType              `json:"supported_endpoint_types"`
+	EndpointExamples       map[string]common.RawMessage         `json:"endpoint_examples,omitempty"`
 	BillingMode            string                               `json:"billing_mode,omitempty"`
 	BillingExpr            string                               `json:"billing_expr,omitempty"`
 	BillingUsageSchema     map[string]jsplugin.UsageFieldSchema `json:"billing_usage_schema,omitempty"`
@@ -357,23 +358,25 @@ func updatePricing() {
 		modelSupportEndpointsStr[ability.Model] = endpoints
 	}
 
-	// 再补充模型自定义端点：若配置有效则追加到已有推断，不再裁剪渠道真实能力
+	// 再补充模型自定义端点：若配置有效则追加到已有推断；值为 null 的类型从该模型的推断中移除，
+	// 但不会使列表变空
+	modelEndpoints := make(map[string][]modelEndpoint)
 	for modelName, meta := range metaMap {
-		if strings.TrimSpace(meta.Endpoints) == "" {
+		entries := meta.endpointEntries()
+		if len(entries) == 0 {
 			continue
 		}
-		var raw map[string]any
-		if err := common.Unmarshal([]byte(meta.Endpoints), &raw); err == nil {
-			endpoints := modelSupportEndpointsStr[modelName]
-			for k, v := range raw {
-				switch v.(type) {
-				case string, map[string]any:
-					endpoints = appendPricingEndpoint(endpoints, k)
-				}
+		modelEndpoints[modelName] = entries
+		endpoints := slices.DeleteFunc(slices.Clone(modelSupportEndpointsStr[modelName]), func(endpoint string) bool {
+			return slices.ContainsFunc(entries, func(entry modelEndpoint) bool { return entry.Removed && entry.Type == endpoint })
+		})
+		for _, entry := range entries {
+			if !entry.Removed {
+				endpoints = appendPricingEndpoint(endpoints, entry.Type)
 			}
-			if len(endpoints) > 0 {
-				modelSupportEndpointsStr[modelName] = endpoints
-			}
+		}
+		if len(endpoints) > 0 {
+			modelSupportEndpointsStr[modelName] = endpoints
 		}
 	}
 
@@ -400,28 +403,10 @@ func updatePricing() {
 		}
 	}
 	// 2. 自定义端点（models 表）覆盖默认
-	for _, meta := range metaMap {
-		if strings.TrimSpace(meta.Endpoints) == "" {
-			continue
-		}
-		var raw map[string]any
-		if err := common.Unmarshal([]byte(meta.Endpoints), &raw); err == nil {
-			for k, v := range raw {
-				switch val := v.(type) {
-				case string:
-					supportedEndpointMap[k] = common.EndpointInfo{Path: val, Method: "POST"}
-				case map[string]any:
-					ep := common.EndpointInfo{Method: "POST"}
-					if p, ok := val["path"].(string); ok {
-						ep.Path = p
-					}
-					if m, ok := val["method"].(string); ok {
-						ep.Method = strings.ToUpper(m)
-					}
-					supportedEndpointMap[k] = ep
-				default:
-					// ignore unsupported types
-				}
+	for _, entries := range modelEndpoints {
+		for _, entry := range entries {
+			if !entry.Removed {
+				supportedEndpointMap[entry.Type] = entry.Info
 			}
 		}
 	}
@@ -433,6 +418,15 @@ func updatePricing() {
 			ModelName:              model,
 			EnableGroup:            groups.Items(),
 			SupportedEndpointTypes: modelSupportEndpointTypes[model],
+		}
+		for _, entry := range modelEndpoints[model] {
+			if entry.Example == nil {
+				continue
+			}
+			if pricing.EndpointExamples == nil {
+				pricing.EndpointExamples = make(map[string]common.RawMessage)
+			}
+			pricing.EndpointExamples[entry.Type] = entry.Example
 		}
 
 		// 补充模型元数据（描述、标签、供应商、状态）
