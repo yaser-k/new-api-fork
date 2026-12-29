@@ -23,6 +23,7 @@ import { useState } from 'react'
 import { beforeEach, expect, test, vi } from 'vitest'
 
 import { api } from '@/lib/api'
+import { parseHeaderNavModules as parseTopNavModules } from '@/lib/nav-modules'
 
 import { SettingsPageProvider } from '../../components/settings-page-context'
 import { parseHeaderNavModules, serializeHeaderNavModules } from '../config'
@@ -65,13 +66,21 @@ function renderSettings(stored = JSON.stringify(STORED)) {
   )
 }
 
-async function saveWithContact(enable: boolean, link: string) {
+function saveWithContact(enable: boolean, link: string) {
+  return saveWithItem('Contact', enable, link)
+}
+
+async function saveWithItem(
+  item: 'Contact' | 'Subscriptions',
+  enable: boolean,
+  link: string
+) {
   const user = userEvent.setup()
   renderSettings()
   if (enable) {
-    await user.click(screen.getByRole('switch', { name: 'Contact' }))
+    await user.click(screen.getByRole('switch', { name: item }))
   }
-  const input = screen.getByRole('textbox', { name: 'Contact link' })
+  const input = screen.getByRole('textbox', { name: `${item} link` })
   await user.clear(input)
   if (link) await user.type(input, link)
   await user.click(
@@ -111,6 +120,7 @@ test('saving an enabled Contact item keeps every other module the stored value h
   expect(JSON.parse((body as { value: string }).value)).toEqual({
     ...STORED,
     contact: { enabled: true, link: '/contact' },
+    subscriptions: { enabled: false, link: '' },
   })
 })
 
@@ -134,4 +144,92 @@ test('a stored Contact item fills the switch and the link field', () => {
   expect(screen.getByRole('textbox', { name: 'Contact link' })).toHaveValue(
     '/contact'
   )
+})
+
+test.each(['javascript:alert(1)', '//example.com', 'plans', 'ftp://x.io'])(
+  'a subscriptions link %j that is neither a same-site path nor an http(s) URL is refused',
+  async (link) => {
+    const input = await saveWithItem('Subscriptions', false, link)
+
+    await waitFor(() => expect(input).toHaveAttribute('aria-invalid', 'true'))
+    expect(
+      screen.getByText(
+        'Enter a path starting with / or an http:// or https:// URL'
+      )
+    ).toBeVisible()
+    expect(api.put).not.toHaveBeenCalled()
+  }
+)
+
+test('enabling the Subscriptions item with an empty link is refused and the Contact link stays valid', async () => {
+  const input = await saveWithItem('Subscriptions', true, '')
+
+  await waitFor(() => expect(input).toHaveAttribute('aria-invalid', 'true'))
+  expect(
+    screen.getByText('Enter a link to show the Subscriptions item')
+  ).toBeVisible()
+  expect(
+    screen.getByRole('textbox', { name: 'Contact link' })
+  ).not.toHaveAttribute('aria-invalid', 'true')
+  expect(api.put).not.toHaveBeenCalled()
+})
+
+test('saving an enabled Subscriptions item keeps every other module, and the saved option reads back with the item on', async () => {
+  await saveWithItem('Subscriptions', true, ' /subscriptions ')
+
+  await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1))
+  const [url, body] = vi.mocked(api.put).mock.calls[0]
+  const saved = (body as { value: string }).value
+  expect(url).toBe('/api/option/')
+  expect(body).toMatchObject({ key: 'HeaderNavModules' })
+  expect(JSON.parse(saved)).toEqual({
+    ...STORED,
+    contact: { enabled: false, link: '' },
+    subscriptions: { enabled: true, link: '/subscriptions' },
+  })
+  expect(parseHeaderNavModules(saved).subscriptions).toEqual({
+    enabled: true,
+    link: '/subscriptions',
+  })
+  expect(parseTopNavModules(saved).subscriptions).toEqual({
+    enabled: true,
+    link: '/subscriptions',
+  })
+})
+
+test('an https URL is accepted as a subscriptions link', async () => {
+  await saveWithItem('Subscriptions', true, 'https://example.com/plans')
+
+  await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1))
+  const body = vi.mocked(api.put).mock.calls[0][1] as { value: string }
+  expect(JSON.parse(body.value).subscriptions).toEqual({
+    enabled: true,
+    link: 'https://example.com/plans',
+  })
+})
+
+test('a stored Subscriptions item fills its switch and link field and leaves the Contact item off', () => {
+  renderSettings(
+    JSON.stringify({
+      ...STORED,
+      subscriptions: { enabled: true, link: '/subscriptions' },
+    })
+  )
+
+  expect(screen.getByRole('switch', { name: 'Subscriptions' })).toBeChecked()
+  expect(
+    screen.getByRole('textbox', { name: 'Subscriptions link' })
+  ).toHaveValue('/subscriptions')
+  expect(screen.getByRole('switch', { name: 'Contact' })).not.toBeChecked()
+})
+
+test('a stored value without a subscriptions key shows the Subscriptions item off with an empty link', () => {
+  renderSettings()
+
+  expect(
+    screen.getByRole('switch', { name: 'Subscriptions' })
+  ).not.toBeChecked()
+  expect(
+    screen.getByRole('textbox', { name: 'Subscriptions link' })
+  ).toHaveValue('')
 })
