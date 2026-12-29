@@ -586,3 +586,64 @@ test.each([
     expect(row?.classList.contains('flex-wrap')).toBe(wraps)
   }
 )
+
+describe("the tier table on a model's page", () => {
+  const wrapsInCells = '[&_td_*]:whitespace-normal'
+  // A second usage of the same tiers gives the table a second price column.
+  const videoWithAudio: PricingModel = {
+    ...model,
+    billing_mode: 'tiered_expr',
+    billing_expr:
+      'u("resolution") == "4k" ? tier("4k", u("seconds") * 0.6 + u("audio_seconds") * 0.1) : tier("720p", u("seconds") * 0.1 + u("audio_seconds") * 0.1)',
+    billing_usage_schema: {
+      ...videoSchema,
+      audio_seconds: {
+        type: 'number',
+        unit: 'second',
+        description: { en: 'Audio unit price' },
+      },
+    },
+  }
+
+  test.each([
+    { by: 'ratio', video: videoByRatio },
+    { by: 'group prices', video: videoByGroupPrices },
+  ])(
+    'by $by, in quota with one price column, may break its lines inside a cell',
+    async ({ video }) => {
+      showSite('TOKENS')
+
+      await renderAt('/pricing/example-model', {
+        ...pricingData,
+        data: [video(0.1, 0.24, 0.6)],
+      })
+
+      const price = await screen.findByRole('cell', { name: '300,000 units' })
+      expect(price.closest('table')).toHaveClass(wrapsInCells)
+    }
+  )
+
+  test('in quota with two price columns, keeps each price on one line and scrolls sideways', async () => {
+    showSite('TOKENS')
+
+    await renderAt('/pricing/example-model', {
+      ...pricingData,
+      data: [videoWithAudio],
+    })
+
+    const price = await screen.findByRole('cell', { name: '300,000 units' })
+    expect(price.closest('table')).not.toHaveClass(wrapsInCells)
+  })
+
+  test('in US dollars stays as it was', async () => {
+    showSite('USD')
+
+    await renderAt('/pricing/example-model', {
+      ...pricingData,
+      data: [videoByRatio(0.1, 0.24, 0.6)],
+    })
+
+    const price = await screen.findByRole('cell', { name: '$0.6' })
+    expect(price.closest('table')).not.toHaveClass(wrapsInCells)
+  })
+})
