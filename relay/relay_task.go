@@ -338,7 +338,7 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	relaysModel := pinnedPlugin.Plugin != nil && pinnedPlugin.Plugin.Meta.RelaysModel(modelName)
 	if exists && !billing_setting.TaskPriceExpr(exprStr, overridden, relaysModel) {
 		err = errors.New(i18n.T(c, i18n.MsgRelayTaskPriceNotConfigured, map[string]any{"Model": modelName, "Plugin": pluginKey}))
-		return nil, service.TaskErrorWrapper(err, "model_price_error", http.StatusBadRequest, common.UpstreamAddresses(c)...)
+		return nil, missingTaskPriceError(c, modelName, err)
 	}
 	if useTiered {
 		provider, supported := adaptor.(channel.TaskUsageFactsProvider)
@@ -346,20 +346,20 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 			return nil, service.TaskErrorWrapper(fmt.Errorf("fixed pricing is not supported for task usage expressions"), "model_price_error", http.StatusBadRequest, common.UpstreamAddresses(c)...)
 		}
 		if !exists || !supported {
-			return nil, service.TaskErrorWrapper(fmt.Errorf("task model %s has no usage expression or meter", modelName), "model_price_error", http.StatusBadRequest, common.UpstreamAddresses(c)...)
+			return nil, missingTaskPriceError(c, modelName, fmt.Errorf("task model %s has no usage expression or meter for plugin %s", modelName, pluginKey))
 		}
 		sharedModel := pinnedPlugin.Generation.SharedModel(modelName) || pinnedPlugin.Generation.SharedModel(info.UpstreamModelName)
 		if sharedModel && pinnedPlugin.Plugin != nil {
 			schema, _ := pinnedPlugin.Plugin.Meta.UsageForModels(info.UpstreamModelName, modelName)
 			if !billing_setting.TaskExprCompatible(exprStr, schema) {
-				return nil, service.TaskErrorWrapper(fmt.Errorf("task model %s pricing is not configured for plugin %s", modelName, pluginKey), "model_price_error", http.StatusBadRequest, common.UpstreamAddresses(c)...)
+				return nil, missingTaskPriceError(c, modelName, fmt.Errorf("task model %s pricing is not configured for plugin %s", modelName, pluginKey))
 			}
 		}
 		var facts map[string]any
 		if validatedProvider, ok := adaptor.(channel.TaskValidatedUsageFactsProvider); ok {
 			facts, err = validatedProvider.ExtractUsageFactsValidated(c, info)
 			if err != nil {
-				return nil, service.TaskErrorWrapperLocal(err, "plugin_usage_invalid", http.StatusBadRequest)
+				return nil, service.TaskPluginRefusalError(err, "plugin_usage_invalid")
 			}
 		} else {
 			facts = provider.ExtractUsageFacts(c, info)
@@ -381,11 +381,15 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		info.TieredBillingSnapshot = &billingexpr.BillingSnapshot{BillingMode: billing_setting.BillingModeTieredExpr, ModelName: modelName, ExprString: exprStr, ExprHash: billingexpr.ExprHashString(exprStr), GroupRatio: groupRatioInfo.GroupRatio, EstimatedQuotaBeforeGroup: cost * common.QuotaPerUnit, EstimatedQuotaAfterGroup: quota, EstimatedTier: trace.MatchedTier, QuotaPerUnit: common.QuotaPerUnit, ExprVersion: billingexpr.ExprVersion(exprStr), TaskUsageBilling: true, UsageFacts: facts}
 	} else {
 		priceData, err = helper.ModelPriceHelperPerCall(c, info)
-		if err == nil && relaysModel && !priceData.UsePrice {
-			err = errors.New(i18n.T(c, i18n.MsgRelayTaskPriceNotConfigured, map[string]any{"Model": modelName, "Plugin": pluginKey}))
-		}
-		if err != nil {
+		var clamp *common.QuotaClamp
+		switch {
+		case errors.As(err, &clamp):
 			return nil, service.TaskErrorWrapper(err, "model_price_error", http.StatusBadRequest, common.UpstreamAddresses(c)...)
+		case err != nil:
+			return nil, missingTaskPriceError(c, modelName, fmt.Errorf("plugin %s: %w", pluginKey, err))
+		case relaysModel && !priceData.UsePrice:
+			err = errors.New(i18n.T(c, i18n.MsgRelayTaskPriceNotConfigured, map[string]any{"Model": modelName, "Plugin": pluginKey}))
+			return nil, missingTaskPriceError(c, modelName, err)
 		}
 	}
 	info.PriceData = priceData
@@ -398,7 +402,7 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		if validatedProvider, ok := adaptor.(channel.TaskValidatedBillingProvider); ok {
 			estimatedRatios, err = validatedProvider.EstimateBillingValidated(c, info)
 			if err != nil {
-				return nil, service.TaskErrorWrapperLocal(err, "plugin_usage_invalid", http.StatusBadRequest)
+				return nil, service.TaskPluginRefusalError(err, "plugin_usage_invalid")
 			}
 		} else {
 			estimatedRatios = adaptor.EstimateBilling(c, info)
@@ -538,7 +542,11 @@ func exchangeTaskSubmission(c *gin.Context, adaptor channel.TaskAdaptor, info *r
 			}
 		}
 		responseBody, _ := io.ReadAll(resp.Body)
-		taskErr := service.TaskErrorWrapper(errors.New(string(responseBody)), "fail_to_fetch_task", resp.StatusCode, common.UpstreamAddresses(c)...)
+		upstreamAddresses := common.UpstreamAddresses(c)
+		taskErr := service.TaskErrorWrapper(errors.New(string(responseBody)), "fail_to_fetch_task", resp.StatusCode, upstreamAddresses...)
+		// The whole body stays in Error, for the retry and channel decisions
+		// and the administrator's log.
+		taskErr.Message = taskRefusalMessage(responseBody, resp.StatusCode, upstreamAddresses)
 		taskErr.NoRetry = !idempotent && resp.StatusCode >= http.StatusInternalServerError && !retriesStatus(resp.StatusCode)
 		return nil, taskErr
 	}
@@ -554,6 +562,32 @@ func exchangeTaskSubmission(c *gin.Context, adaptor channel.TaskAdaptor, info *r
 		return nil, taskErr
 	}
 	return parsed, nil
+}
+
+// missingTaskPriceError refuses a submission no configured price can charge.
+// The client reads the name it asked for; err, for the logs, has the plugin.
+func missingTaskPriceError(c *gin.Context, modelName string, err error) *dto.TaskError {
+	taskErr := service.TaskErrorWrapper(err, "model_price_error", http.StatusBadRequest, common.UpstreamAddresses(c)...)
+	taskErr.Message = fmt.Sprintf("The price of model %s is not configured", modelName)
+	return taskErr
+}
+
+// taskRefusalMessage is the sentence a client reads when an upstream refuses a
+// submission: the message of the usual JSON error shapes with its addresses
+// masked, or the status alone. Nothing else of the body is shown.
+func taskRefusalMessage(body []byte, status int, upstreamAddresses []string) string {
+	var reply map[string]any
+	if common.Unmarshal(body, &reply) == nil {
+		detail, _ := reply["error"].(map[string]any)
+		for _, candidate := range []any{detail["message"], reply["message"], reply["error"]} {
+			message, _ := candidate.(string)
+			if strings.TrimSpace(message) == "" {
+				continue
+			}
+			return common.MaskSensitiveInfo(message, upstreamAddresses...)
+		}
+	}
+	return fmt.Sprintf("The upstream refused the request with HTTP status %d", status)
 }
 
 // recalcQuotaFromRatios 根据 adjustedRatios 重新计算 quota。
@@ -659,7 +693,7 @@ func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 	// 通用 TaskDto 格式
 	respBody, err = common.Marshal(dto.TaskResponse[any]{
 		Code: "success",
-		Data: TaskModel2Dto(originTask),
+		Data: TaskModel2CustomerDto(originTask),
 	})
 	if err != nil {
 		taskResp = service.TaskErrorWrapper(err, "marshal_response_failed", http.StatusInternalServerError)
@@ -830,4 +864,16 @@ func TaskModel2Dto(task *model.Task) *dto.TaskDto {
 		Username:   task.Username,
 		Data:       task.PublicData(),
 	}
+}
+
+// TaskModel2CustomerDto is the task as its customer reads it, whatever role
+// asks: not which provider served it on which channel, nor the name or the
+// answer the task has there.
+func TaskModel2CustomerDto(task *model.Task) *dto.TaskDto {
+	item := TaskModel2Dto(task)
+	item.Platform = string(task.PublicPlatform())
+	item.ChannelId = 0
+	item.Properties = model.Properties{Input: task.Properties.Input, OriginModelName: task.Properties.OriginModelName}
+	item.Data = nil
+	return item
 }

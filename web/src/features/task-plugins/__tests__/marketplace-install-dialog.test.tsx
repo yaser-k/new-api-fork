@@ -1015,6 +1015,21 @@ test('a third-party source shows what the plugin can reach but reports no instal
   expect(screen.queryByText(/newapi\.ai/)).not.toBeInTheDocument()
 })
 
+test('the hosts a channel without an address uses count as reach', async () => {
+  renderSourceDialog(
+    'https://mirror.example/index.json',
+    communityPluginSource.replace(
+      'allowedHosts: ["cdn.foo.example"]',
+      'defaultHosts: ["*-api.foo.example"]'
+    )
+  )
+  expect(
+    await screen.findByText(
+      'Other addresses: api.foo.example, *-api.foo.example'
+    )
+  ).toBeVisible()
+})
+
 test('an official plugin keeps the short credentials notice', async () => {
   renderSourceDialog(
     'https://www.newapi.ai/api/v1/plugins/index.json',

@@ -129,44 +129,44 @@ const USAGE_SCHEMA = {
   seconds: {
     type: "number",
     unit: "second",
-    description: { en: "Video generation unit price", zh: "视频生成单价" },
+    description: { en: "Video generation unit price", fa: "قیمت ساخت ویدئو", zh: "视频生成单价" },
   },
   // One video per request, for a price per request.
   videos: {
     type: "number",
     unit: "count",
-    unitLabel: { en: "video", zh: "条", "zh-TW": "條" },
-    description: { en: "Per-video generation unit price", zh: "按条视频生成单价" },
+    unitLabel: { en: "video", fa: "ویدئو", zh: "条", "zh-TW": "條" },
+    description: { en: "Per-video generation unit price", fa: "قیمت هر ویدئو", zh: "按条视频生成单价" },
   },
   // The parts of the model's price key the request selects; NONE for a
   // class the key does not name.
   resolution: {
     enum: [NONE].concat(RESOLUTIONS),
-    enumLabels: enumLabels([NONE].concat(RESOLUTIONS), { NONE: { en: "Any", zh: "不限" } }),
-    description: { en: "Output video resolution", zh: "输出视频分辨率" },
+    enumLabels: enumLabels([NONE].concat(RESOLUTIONS), { NONE: { en: "Any", fa: "همۀ وضوح‌ها", zh: "不限" } }),
+    description: { en: "Output video resolution", fa: "وضوح ویدئو", zh: "输出视频分辨率" },
   },
   tier: {
     enum: [NONE].concat(TIERS),
     enumLabels: enumLabels([NONE].concat(TIERS), {
-      NONE: { en: "Any", zh: "不限" },
-      STD: { en: "Standard", zh: "标准" },
-      PRO: { en: "Pro", zh: "专业" },
-      DRAFT: { en: "Draft", zh: "草稿" },
+      NONE: { en: "Any", fa: "همۀ حالت‌ها", zh: "不限" },
+      STD: { en: "Standard", fa: "استاندارد", zh: "标准" },
+      PRO: { en: "Pro", fa: "Pro", zh: "专业" },
+      DRAFT: { en: "Draft", fa: "پیش‌نویس", zh: "草稿" },
     }),
-    description: { en: "Generation mode", zh: "生成模式" },
+    description: { en: "Generation mode", fa: "حالت ساخت", zh: "生成模式" },
   },
   modifier: {
     enum: [NONE].concat(MODIFIERS),
     enumLabels: enumLabels([NONE].concat(MODIFIERS), {
-      NONE: { en: "None", zh: "无" },
-      AUDIO: { en: "With audio", zh: "带音频" },
-      VIDEO_INPUT: { en: "Video input", zh: "视频输入" },
-      IMAGE_TO_VIDEO: { en: "Image to video", zh: "图生视频" },
-      TEXT_TO_VIDEO: { en: "Text to video", zh: "文生视频" },
-      VOICE_CONTROL: { en: "Voice control", zh: "语音控制" },
-      JOB: { en: "Job", zh: "任务" },
+      NONE: { en: "None", fa: "بدون گزینه", zh: "无" },
+      AUDIO: { en: "With audio", fa: "با صدا", zh: "带音频" },
+      VIDEO_INPUT: { en: "Video input", fa: "ورودی ویدئو", zh: "视频输入" },
+      IMAGE_TO_VIDEO: { en: "Image to video", fa: "تصویر به ویدئو", zh: "图生视频" },
+      TEXT_TO_VIDEO: { en: "Text to video", fa: "متن به ویدئو", zh: "文生视频" },
+      VOICE_CONTROL: { en: "Voice control", fa: "کنترل صدا", zh: "语音控制" },
+      JOB: { en: "Job", fa: "کار", zh: "任务" },
     }),
-    description: { en: "Generation option", zh: "生成选项" },
+    description: { en: "Generation option", fa: "گزینۀ ساخت", zh: "生成选项" },
   },
 };
 
@@ -179,7 +179,7 @@ export const meta = {
     en: "Video generation from an OpenAI-compatible upstream that answers with the finished video",
     zh: "通过直接返回成片的 OpenAI 兼容上游生成视频",
   },
-  version: "2.1.0",
+  version: "2.1.1",
   author: { name: "QuantumNous" },
   // An example: administrators add the upstream's models with the
   // TaskPluginModels option.

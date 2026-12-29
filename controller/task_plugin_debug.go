@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
@@ -126,6 +127,19 @@ func (d taskPluginSubmitDiagnostics) attemptFailed(attempt int, channel *model.C
 		taskErr.LocalError,
 		willRetry,
 	)
+}
+
+// refused is a warning, unlike the other events: the client reads the plugin's
+// reason at most, so only the server log tells the plugin and the whole error.
+func (d taskPluginSubmitDiagnostics) refused(attempt int, channel *model.Channel, taskErr *dto.TaskError) {
+	pinned, _ := common.GetContextKeyType[pluginruntime.PinnedPlugin](d.context, pluginruntime.ContextKeyPinnedPlugin)
+	key, version := d.pluginKey, ""
+	if pinned.Plugin != nil {
+		key, version = pinned.Plugin.Meta.Key, pinned.Plugin.Meta.Version
+	}
+	logger.LogWarn(d.context, common.LogText("task_plugin subsystem=submit event=refused generation=%d plugin=%q version=%q attempt=%d channel_id=%d code=%q err=%q",
+		d.generation, key, version, attempt, channel.Id, taskErr.Code,
+		common.LocalLogPreview(common.MaskSensitiveInfo(taskSubmissionAPIError(taskErr).Error(), common.UpstreamAddresses(d.context)...))))
 }
 
 func (d taskPluginSubmitDiagnostics) failed(stage, reason string, taskErr *dto.TaskError, durable bool) {
