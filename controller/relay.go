@@ -764,6 +764,16 @@ func executeTaskSubmissionWith(
 		diagnostics.failed("submit", "missing_result", taskErr, false)
 		return nil, taskErr
 	}
+	var task *model.Task
+	if result.Detached != nil {
+		defer func() {
+			if durable {
+				result.Detached.Adopt(task)
+			} else {
+				result.Detached.Abandon()
+			}
+		}()
+	}
 	if requestErr := c.Request.Context().Err(); requestErr != nil {
 		diagnostics.cancelled("before_reserve", retryParam.GetRetry()+1)
 		return nil, service.TaskErrorWrapperLocal(requestErr, "request_cancelled", http.StatusRequestTimeout)
@@ -794,7 +804,7 @@ func executeTaskSubmissionWith(
 	}
 
 	stage = "insert"
-	task := model.InitTask(result.Platform, relayInfo)
+	task = model.InitTask(result.Platform, relayInfo)
 	task.PrivateData.Execution = service.TaskExecutionSnapshotFromContext(c)
 	task.PrivateData.UpstreamTaskID = result.UpstreamTaskID
 	task.PrivateData.BillingSource = relayInfo.BillingSource
@@ -819,6 +829,13 @@ func executeTaskSubmissionWith(
 	// its final state.
 	task.PrivateData.RequestPlugins = requestplugin.TaskReport(c, relayInfo)
 	task.Action = relayInfo.Action
+	if result.Detached != nil {
+		task.Status = model.TaskStatusQueued
+		task.PrivateData.SubmitDeadline = result.Detached.Deadline.Unix()
+		if request, ok := common.GetContextKeyType[pluginruntime.ProtocolRequestContext](c, pluginruntime.ContextKeyProtocolRequest); ok && format == types.RelayFormatOpenAIResponses {
+			task.PrivateData.ResponsesBackground = protocolRequestBackground(request)
+		}
+	}
 	if immediate := result.Immediate; immediate != nil {
 		task.Status = model.TaskStatus(immediate.Status)
 		task.Progress = immediate.Progress

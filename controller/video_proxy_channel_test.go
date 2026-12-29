@@ -262,3 +262,125 @@ func TestTaskMediaChannelOriginComparison(t *testing.T) {
 		})
 	}
 }
+
+// A video the upstream keeps in its own store is served through a link the
+// plugin asks for at each download. The channel's key goes to the lookup and
+// never to the link's host, and a failed lookup names no upstream address.
+func TestStoredVideoContentThroughTheLookup(t *testing.T) {
+	type reply struct {
+		status int
+		body   string
+	}
+	const found = `{"files":[{"index":0,"type":"image","url":"%[1]s/cover.png"},{"index":1,"type":"video","url":"%[1]s/fresh.mp4?Signature=fresh"}]}`
+	for _, tc := range []struct {
+		name   string
+		state  string // %s is the file host
+		lookup *reply // nil closes the connection without an answer
+		path   string // of the file served, empty when none is
+		status int
+		code   string
+	}{
+		{"unknown request", `{"request_id":"req-1"}`, &reply{404, `{"error":"no route"}`}, "", http.StatusGone, "artifact_gone"},
+		{"expired request", `{"request_id":"req-1"}`, &reply{410, `{"error":"expired"}`}, "", http.StatusGone, "artifact_gone"},
+		{"lookup error", `{"request_id":"req-1"}`, &reply{500, `oops`}, "", http.StatusBadGateway, "artifact_upstream_error"},
+		{"no files", `{"request_id":"req-1"}`, &reply{200, `{"files":[]}`}, "", http.StatusBadGateway, "artifact_upstream_error"},
+		{"no video among the files", `{"request_id":"req-1"}`, &reply{200, `{"files":[{"type":"image","url":"https://files.upstream.example/a.png"}]}`}, "", http.StatusBadGateway, "artifact_upstream_error"},
+		{"no answer", `{"request_id":"req-1"}`, nil, "", http.StatusBadGateway, "artifact_upstream_error"},
+		{"unknown request with a kept link", `{"request_id":"req-1","video_url":"%s/kept.mp4"}`, &reply{404, `{}`}, "/kept.mp4", 0, ""},
+		{"lookup error with a kept link", `{"request_id":"req-1","video_url":"%s/kept.mp4"}`, &reply{500, `oops`}, "/kept.mp4", 0, ""},
+		{"no files with a kept link", `{"request_id":"req-1","video_url":"%s/kept.mp4"}`, &reply{200, `{"files":[]}`}, "/kept.mp4", 0, ""},
+		{"no answer with a kept link", `{"request_id":"req-1","video_url":"%s/kept.mp4"}`, nil, "/kept.mp4", 0, ""},
+		{"a fresh link", `{"request_id":"req-1"}`, &reply{200, found}, "/fresh.mp4", 0, ""},
+		{"a fresh link before the kept one", `{"request_id":"req-1","video_url":"%s/kept.mp4"}`, &reply{200, found}, "/fresh.mp4", 0, ""},
+		{"a task stored with a link alone", `{"video_url":"%s/kept.mp4"}`, &reply{200, found}, "/kept.mp4", 0, ""},
+	} {
+		for _, endpoint := range []string{"video", "artifact"} {
+			for _, method := range []string{http.MethodGet, http.MethodHead} {
+				t.Run(tc.name+"/"+endpoint+"/"+method, func(t *testing.T) {
+					task := setupGenericTaskTest(t)
+					allowPrivateTaskMediaTest(t)
+					previousCache := common.MemoryCacheEnabled
+					common.MemoryCacheEnabled = false
+					t.Cleanup(func() { common.MemoryCacheEnabled = previousCache })
+					var served atomic.Int32
+					files := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						served.Add(1)
+						assert.Equal(t, tc.path, r.URL.Path)
+						assert.Empty(t, r.Header.Get("Authorization"), "the link's host gets no credential")
+						assert.Equal(t, "bytes=0-3", r.Header.Get("Range"))
+						w.Header().Set("Content-Type", "video/mp4")
+						w.Header().Set("Content-Length", "4")
+						w.Header().Set("Content-Range", "bytes 0-3/10")
+						w.WriteHeader(http.StatusPartialContent)
+						if r.Method != http.MethodHead {
+							_, _ = w.Write([]byte("data"))
+						}
+					}))
+					defer files.Close()
+					var lookups atomic.Int32
+					upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						lookups.Add(1)
+						assert.Equal(t, http.MethodGet, r.Method)
+						assert.Equal(t, "/v1/generations/req-1", r.URL.Path)
+						assert.Equal(t, "Bearer provider-key", r.Header.Get("Authorization"))
+						if tc.lookup == nil {
+							panic(http.ErrAbortHandler)
+						}
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(tc.lookup.status)
+						_, _ = w.Write([]byte(strings.ReplaceAll(tc.lookup.body, "%[1]s", files.URL)))
+					}))
+					defer upstream.Close()
+					ch := model.Channel{Id: 1}
+					ch.SetSetting(dto.ChannelSettings{TaskPluginKey: "openai-sync-video"})
+					ch.SetOtherSettings(dto.ChannelOtherSettings{PluginConfig: []byte(`{"file_lookup_path":"/v1/generations/{request_id}"}`)})
+					require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", task.ChannelId).Updates(map[string]any{
+						"type": constant.ChannelTypeTaskPlugin, "base_url": upstream.URL, "key": "provider-key", "setting": ch.Setting, "settings": ch.OtherSettings,
+					}).Error)
+					task.Platform = "openai-sync-video"
+					task.PrivateData.PluginState = []byte(strings.ReplaceAll(tc.state, "%s", files.URL))
+					task.PrivateData.ResultURL = "https://gateway.example/v1/videos/" + task.TaskID + "/content"
+					task.PrivateData.Execution = &model.TaskExecutionSnapshot{TaskPlugin: &model.TaskPluginSnapshot{Key: "openai-sync-video", Name: "Synchronous video", Version: "2.0.0", APIVersion: 1}}
+					require.NoError(t, model.DB.Save(task).Error)
+
+					recorder := httptest.NewRecorder()
+					c, _ := gin.CreateTestContext(recorder)
+					c.Set("id", task.UserId)
+					c.Set("token_id", 1)
+					path, handler := "/v1/videos/"+task.TaskID+"/content", VideoProxy
+					c.Params = gin.Params{{Key: "task_id", Value: task.TaskID}}
+					if endpoint == "artifact" {
+						path, handler = "/v1/tasks/"+task.TaskID+"/artifacts/video/content", TaskArtifactContent
+						c.Params = gin.Params{{Key: "key", Value: task.TaskID}, {Key: "artifact_key", Value: "video"}}
+					}
+					c.Request = httptest.NewRequest(method, path, nil)
+					c.Request.Header.Set("Range", "bytes=0-3")
+					handler(c)
+
+					if strings.Contains(tc.state, "request_id") {
+						assert.EqualValues(t, 1, lookups.Load())
+					} else {
+						assert.Zero(t, lookups.Load())
+					}
+					if tc.path == "" {
+						assert.Zero(t, served.Load())
+						assert.Equal(t, tc.status, recorder.Code, recorder.Body.String())
+						assert.Contains(t, recorder.Body.String(), tc.code)
+						assert.NotContains(t, recorder.Body.String(), "127.0.0.1")
+						assert.NotContains(t, recorder.Body.String(), "upstream.example")
+						return
+					}
+					assert.EqualValues(t, 1, served.Load())
+					assert.Equal(t, http.StatusPartialContent, recorder.Code, recorder.Body.String())
+					assert.Equal(t, "video/mp4", recorder.Header().Get("Content-Type"))
+					assert.Equal(t, "bytes 0-3/10", recorder.Header().Get("Content-Range"))
+					if method == http.MethodHead {
+						assert.Empty(t, recorder.Body.String())
+					} else {
+						assert.Equal(t, "data", recorder.Body.String())
+					}
+				})
+			}
+		}
+	}
+}

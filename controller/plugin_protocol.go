@@ -160,6 +160,18 @@ func resolveTaskPluginForProtocolRetrieve(platform constant.TaskPlatform) (*plug
 	return plugin, generation, ok
 }
 
+// protocolRequestBackground reports whether the JSON body asks for
+// background: true.
+func protocolRequestBackground(request pluginruntime.ProtocolRequestContext) bool {
+	body, _ := request.Body.(map[string]any)
+	if body["kind"] != string(pluginruntime.BodyJSON) {
+		return false
+	}
+	value, _ := body["value"].(map[string]any)
+	background, _ := value["background"].(bool)
+	return background
+}
+
 func serveTaskPluginProtocol(
 	c *gin.Context,
 	pinned pluginruntime.PinnedEndpoint,
@@ -195,12 +207,7 @@ func serveTaskPluginProtocol(
 		return
 	}
 	if definition, known := pluginruntime.HostProtocol(pinned.Protocol); known && len(definition.DefinedModes()) > 0 && pinned.Plugin != nil {
-		background := false
-		if body, ok := protocolRequest.Body.(map[string]any); ok && body["kind"] == string(pluginruntime.BodyJSON) {
-			if requestBody, ok := body["value"].(map[string]any); ok {
-				background, _ = requestBody["background"].(bool)
-			}
-		}
+		background := protocolRequestBackground(protocolRequest)
 		missing := false
 		if protocolRequest.Stream && !pinned.Plugin.Meta.ProtocolSupports(pinned.Protocol, "stream") {
 			missing = true
@@ -360,15 +367,10 @@ func serveTaskPluginProtocol(
 		createdAt,
 		deps.protocolLimits,
 	)
-	background := false
-	if body, ok := protocolRequest.Body.(map[string]any); ok && body["kind"] == string(pluginruntime.BodyJSON) {
-		if requestBody, ok := body["value"].(map[string]any); ok {
-			background, _ = requestBody["background"].(bool)
-		}
-	}
-	if background {
-		outcome.Task.PrivateData.ResponsesBackground = true
-		if outcome.Task.ID != 0 {
+	if protocolRequestBackground(protocolRequest) {
+		// A detached submission stored the flag with its row, which it owns.
+		if outcome.Task.ID != 0 && !outcome.Task.PrivateData.ResponsesBackground {
+			outcome.Task.PrivateData.ResponsesBackground = true
 			if err := model.DB.Model(outcome.Task).Update("private_data", outcome.Task.PrivateData).Error; err != nil {
 				logger.LogError(c, common.LogText("persist task background flag failed: %s", err.Error()))
 			}
