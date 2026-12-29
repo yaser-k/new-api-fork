@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 export {
   formatDuration,
   getPlanPrice,
+  getUpgradeGroupName,
   formatResetPeriod,
   formatTimestamp,
 } from './format'
