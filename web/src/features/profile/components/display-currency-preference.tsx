@@ -31,6 +31,7 @@ import {
 import {
   saveDisplayCurrency,
   useDisplayCurrencyOptions,
+  useQuotaViewOptions,
 } from '@/hooks/use-display-currency'
 import { handleServerError } from '@/lib/handle-server-error'
 import {
@@ -44,7 +45,9 @@ export function DisplayCurrencyPreference(props: {
 }) {
   const { t } = useTranslation()
   const id = useId()
-  const options = useDisplayCurrencyOptions()
+  const siteOptions = useDisplayCurrencyOptions()
+  const quotaOptions = useQuotaViewOptions()
+  const options = siteOptions ?? quotaOptions
   const [saving, setSaving] = useState(false)
   if (!options) return null
 
@@ -73,9 +76,13 @@ export function DisplayCurrencyPreference(props: {
           {t('Currency')}
         </label>
         <p className='text-muted-foreground line-clamp-2 text-xs sm:text-sm'>
-          {t(
-            'Show balances and prices in the site currency or in US dollars. Payments are still charged in the site currency.'
-          )}
+          {siteOptions
+            ? t(
+                'Show balances and prices in the site currency or in US dollars. Payments are still charged in the site currency.'
+              )
+            : t(
+                'Show your usage and remaining quota in units or in US dollars. What you buy is always shown in units.'
+              )}
         </p>
       </div>
       <div className='flex items-center gap-2 sm:min-w-48'>

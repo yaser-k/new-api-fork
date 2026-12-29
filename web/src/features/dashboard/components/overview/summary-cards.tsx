@@ -23,6 +23,7 @@ import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { StaggerContainer, StaggerItem } from '@/components/page-transition'
+import { QuotaEquivalent } from '@/components/quota-equivalent'
 import { Button } from '@/components/ui/button'
 import { getUserQuotaDates } from '@/features/dashboard/api'
 import { useSummaryCardsConfig } from '@/features/dashboard/hooks/use-dashboard-config'
@@ -243,6 +244,9 @@ export function SummaryCards() {
       key: config.key,
       title: config.title,
       value: config.value,
+      equivalent: config.key === 'usage' && (
+        <QuotaEquivalent quota={usedQuota} />
+      ),
       desc: config.description,
       icon: config.icon,
       tone: tones[index] ?? 'accent-3',
@@ -277,6 +281,7 @@ export function SummaryCards() {
                 <StatCard
                   title={it.title}
                   value={it.value}
+                  equivalent={it.equivalent}
                   description={it.desc}
                   icon={it.icon}
                   tone={it.tone}
@@ -310,6 +315,7 @@ export function SummaryCards() {
             <div className='font-mono text-xl font-semibold tracking-tight sm:text-2xl'>
               {formatQuota(remainQuota, locale)}
             </div>
+            <QuotaEquivalent quota={remainQuota} className='-mt-1 sm:-mt-2' />
 
             <div className='grid grid-cols-2 gap-2'>
               <div className='bg-background/60 rounded-lg px-2.5 py-2'>

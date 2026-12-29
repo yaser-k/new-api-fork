@@ -278,4 +278,42 @@ describe('the plan status page', () => {
     expect(screen.getByText('$2')).toBeVisible()
     expect(screen.queryByText('6,000,000')).not.toBeInTheDocument()
   })
+
+  test('has the switch among the page actions, and the other figure under the balance and the total usage', async () => {
+    await renderWallet('site')
+    const offered = offers()
+    expect(screen.getByText('Equal to $12')).toBeVisible()
+    expect(screen.getByText('Equal to $1.5')).toBeVisible()
+
+    await userEvent.click(screen.getByRole('button', { name: 'USD' }))
+
+    expect(screen.getByText('$12')).toBeVisible()
+    expect(screen.getByText('Equal to 6,000,000 units')).toBeVisible()
+    expect(screen.getByText('Equal to 750,000 units')).toBeVisible()
+    expect(offers()).toEqual(offered)
+  })
+
+  test('keeps its three figures on shared rows when only two have another figure under them', async () => {
+    await renderWallet('site')
+
+    for (const label of ['Current Balance', 'Total Usage', 'API Requests']) {
+      expect(screen.getByText(label).closest('.grid-rows-subgrid')).toHaveClass(
+        'row-span-2'
+      )
+    }
+  })
+
+  test('has neither where the operator does not offer US dollars', async () => {
+    useSystemConfigStore.getState().setConfig({ quotaUsdView: false })
+    await renderWallet('USD')
+
+    expect(screen.getByText('6,000,000')).toBeVisible()
+    expect(
+      screen.queryByRole('group', { name: 'Currency' })
+    ).not.toBeInTheDocument()
+    expect(screen.queryByText(/^Equal to/)).not.toBeInTheDocument()
+    expect(
+      screen.getByText('Current Balance').closest('.grid-rows-subgrid')
+    ).toBeNull()
+  })
 })

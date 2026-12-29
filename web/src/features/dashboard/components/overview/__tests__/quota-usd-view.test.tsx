@@ -24,6 +24,8 @@ import {
   RouterProvider,
 } from '@tanstack/react-router'
 import { act, render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 import {
@@ -38,6 +40,7 @@ import {
   useSystemConfigStore,
 } from '@/stores/system-config-store'
 
+import { OverviewDashboard } from '../overview-dashboard'
 import { SummaryCards } from '../summary-cards'
 
 // A site that counts balance in quota, 500,000 to a US dollar, whose viewers
@@ -77,9 +80,9 @@ beforeEach(() => {
   })
   // The server says so on a site that counts balance in quota.
   client.setQueryData(['status'], { display_in_currency: false })
-  vi.spyOn(api, 'get').mockResolvedValue({
-    data: { success: true, data: usage },
-  })
+  vi.spyOn(api, 'get').mockImplementation(async (url: string) => ({
+    data: { success: true, data: url === '/api/data/self' ? usage : [] },
+  }))
 })
 
 afterEach(() => {
@@ -92,18 +95,22 @@ function chooseUsd(): void {
   useDisplayCurrencyStore.getState().setDisplayCurrency('USD')
 }
 
+async function renderPage(page: ReactNode): Promise<void> {
+  const router = createRouter({
+    routeTree: createRootRoute({ component: () => page }),
+    history: createMemoryHistory({ initialEntries: ['/'] }),
+  })
+  await router.load()
+  render(
+    <QueryClientProvider client={client}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>
+  )
+}
+
 describe('usage and remaining quota of a viewer who reads them in US dollars', () => {
   test('on the overview, at once', async () => {
-    const router = createRouter({
-      routeTree: createRootRoute({ component: SummaryCards }),
-      history: createMemoryHistory({ initialEntries: ['/'] }),
-    })
-    await router.load()
-    render(
-      <QueryClientProvider client={client}>
-        <RouterProvider router={router} />
-      </QueryClientProvider>
-    )
+    await renderPage(<SummaryCards />)
     expect(await screen.findByText('6,000,000')).toBeVisible()
     expect(screen.getByText('750,000')).toBeVisible()
     expect(await screen.findAllByText('250,000')).toHaveLength(2)
@@ -115,7 +122,41 @@ describe('usage and remaining quota of a viewer who reads them in US dollars', (
     expect(screen.getByText('$1.5')).toBeVisible()
     expect(screen.getAllByText('$0.5')).toHaveLength(2)
     expect(screen.getByText('Total consumed (USD)')).toBeInTheDocument()
-    expect(screen.queryByText(/\d,\d{3}/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/^\d+,\d{3}/)).not.toBeInTheDocument()
+  })
+
+  test('on the overview, with the other figure under the balance and the total usage', async () => {
+    await renderPage(<SummaryCards />)
+    expect(await screen.findByText('Equal to $12')).toBeVisible()
+    expect(screen.getByText('Equal to $1.5')).toBeVisible()
+
+    act(chooseUsd)
+
+    expect(screen.getByText('Equal to 6,000,000 units')).toBeVisible()
+    expect(screen.getByText('Equal to 750,000 units')).toBeVisible()
+    expect(screen.getAllByText(/^Equal to/)).toHaveLength(2)
+  })
+
+  test('on the overview, by the switch among the page actions', async () => {
+    vi.spyOn(api, 'put').mockResolvedValue({ data: { success: true } })
+    await renderPage(<OverviewDashboard />)
+    expect(await screen.findByText('6,000,000')).toBeVisible()
+
+    await userEvent.click(screen.getByRole('button', { name: 'USD' }))
+
+    expect(screen.getByText('$12')).toBeVisible()
+  })
+
+  test('on the overview, with neither where the operator does not offer it', async () => {
+    useSystemConfigStore.getState().setConfig({ quotaUsdView: false })
+    chooseUsd()
+    await renderPage(<OverviewDashboard />)
+
+    expect(await screen.findByText('6,000,000')).toBeVisible()
+    expect(
+      screen.queryByRole('group', { name: 'Currency' })
+    ).not.toBeInTheDocument()
+    expect(screen.queryByText(/^Equal to/)).not.toBeInTheDocument()
   })
 
   test('in the charts', () => {
