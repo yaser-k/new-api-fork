@@ -239,10 +239,10 @@ it('isolates a negative token amount left to right so its minus sign stays in fr
   renderQuota({ ...key, remain_quota: -1_500, used_quota: 2_500 })
   const trigger = screen.getByRole('button')
 
-  expect(within(trigger).getByText('-1.5k')).toHaveAttribute('dir', 'ltr')
+  expect(within(trigger).getByText('-1,500')).toHaveAttribute('dir', 'ltr')
   await userEvent.click(trigger)
   const detail = await screen.findByRole('dialog')
-  expect(within(detail).getByText('-1.5k')).toHaveAttribute('dir', 'ltr')
+  expect(within(detail).getByText('-1,500')).toHaveAttribute('dir', 'ltr')
 })
 
 it('shows unlimited with cumulative usage and explains it on demand', async () => {
