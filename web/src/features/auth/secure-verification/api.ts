@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { currentInterfaceLanguage } from '@/i18n/languages'
 import { api, isAuthBundle } from '@/lib/api'
 import { buildOAuthAuthorizationUrl } from '@/lib/oauth'
 import { isPasskeySupported } from '@/lib/passkey'
@@ -29,6 +30,7 @@ import type { AuthBundle } from '@/stores/auth-store'
 import { createOAuthAuthorization } from '../api'
 import { openOAuthPopup } from '../lib/oauth-popup'
 import { encryptPassword } from '../lib/password-encryption'
+import { readPhoneCodeDigits } from '../lib/phone-code'
 import {
   beginPasskeyVerification,
   finishPasskeyVerification,
@@ -93,6 +95,13 @@ function withDeviceAvailability(
 export function isLoginChallenge(value: unknown): value is LoginChallenge {
   if (!value || typeof value !== 'object') return false
   const challenge = value as Partial<LoginChallenge>
+  const phoneStage =
+    challenge.phone !== undefined &&
+    typeof challenge.phone === 'object' &&
+    challenge.phone !== null &&
+    typeof challenge.phone.last_digits === 'string' &&
+    typeof challenge.phone.code_length === 'number' &&
+    typeof challenge.phone.resend_after === 'number'
   return (
     challenge.require_verification === true &&
     typeof challenge.flow_token === 'string' &&
@@ -104,10 +113,33 @@ export function isLoginChallenge(value: unknown): value is LoginChallenge {
     challenge.methods.every(
       (option) =>
         option &&
-        (option.method === '2fa' || option.method === 'passkey') &&
+        (option.method === '2fa' ||
+          option.method === 'passkey' ||
+          (option.method === 'phone' && phoneStage)) &&
         typeof option.available === 'boolean'
     )
   )
+}
+
+/**
+ * Sends another code for the phone stage of a sign-in. It resolves to the
+ * seconds before the next one can be sent.
+ */
+export async function resendLoginPhoneCode(
+  challenge: LoginChallenge,
+  signal: AbortSignal
+): Promise<number> {
+  const result = await authResult<{ resend_after?: number }>(
+    api.post(
+      '/api/user/login/phone/resend',
+      {
+        flow_token: challenge.flow_token,
+        language: currentInterfaceLanguage(),
+      },
+      { ...authRequestOptions, skipAuthRefresh: true, signal }
+    )
+  )
+  return result?.resend_after ?? challenge.phone?.resend_after ?? 60
 }
 
 export async function getLoginVerificationRequirements(
@@ -133,12 +165,16 @@ export async function getLoginVerificationRequirements(
   )
 }
 
+/**
+ * Completes one step of a sign-in. It resolves to the session, or to the next
+ * stage when the account's phone number must still be proved.
+ */
 export async function verifyLogin(
   input: VerificationInput,
   challenge: LoginChallenge,
   signal: AbortSignal,
   onDomains?: (domains: PasskeyDomains) => void
-): Promise<AuthBundle> {
+): Promise<AuthBundle | LoginChallenge> {
   if (challenge.expires_at * 1000 <= Date.now()) {
     throw new AuthOperationError(
       'Login flow expired. Please sign in again.',
@@ -146,6 +182,9 @@ export async function verifyLogin(
     )
   }
   const options = { ...authRequestOptions, skipAuthRefresh: true, signal }
+  // The phone stage that may follow, and mail the sign-in may cause, are
+  // written in this language.
+  const language = currentInterfaceLanguage()
   let result: unknown
   if (input.method === '2fa') {
     result = await authResult(
@@ -155,6 +194,20 @@ export async function verifyLogin(
           flow_token: challenge.flow_token,
           method: '2fa',
           code: input.code.trim(),
+          language,
+        },
+        options
+      )
+    )
+  } else if (input.method === 'phone') {
+    result = await authResult(
+      api.post(
+        '/api/user/login/verify',
+        {
+          flow_token: challenge.flow_token,
+          method: 'phone',
+          code: readPhoneCodeDigits(input.code),
+          language,
         },
         options
       )
@@ -182,12 +235,15 @@ export async function verifyLogin(
           flow_token: challenge.flow_token,
           passkey_flow_token: passkey.flowToken,
           credential: passkey.assertion,
+          language,
         },
         options
       )
     )
     signal.throwIfAborted()
-    if (!isAuthBundle(result)) throw new AuthOperationError('Login failed')
+    if (!isAuthBundle(result) && !isLoginChallenge(result)) {
+      throw new AuthOperationError('Login failed')
+    }
     rememberPasskeyRPID(passkey.rpID)
   } else {
     throw new AuthOperationError(
@@ -195,8 +251,9 @@ export async function verifyLogin(
     )
   }
   signal.throwIfAborted()
-  if (!isAuthBundle(result)) throw new AuthOperationError('Login failed')
-  return result
+  if (isAuthBundle(result)) return result
+  if (input.method !== 'phone' && isLoginChallenge(result)) return result
+  throw new AuthOperationError('Login failed')
 }
 
 export async function verify(
@@ -258,6 +315,11 @@ export async function verify(
       case 'oauth':
         proof = await verifyOAuth(input.provider, operation, signal)
         break
+      case 'phone':
+        // The phone code proves a number at sign-in only.
+        throw new AuthOperationError(
+          'This verification method is not allowed for this action.'
+        )
     }
     signal.throwIfAborted()
     // The server alone judges a proof's expiry when the proof is used; the

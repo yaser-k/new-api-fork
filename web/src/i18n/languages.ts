@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import i18next from 'i18next'
+
 export const INTERFACE_LANGUAGE_OPTIONS = [
   { code: 'zhCN', label: '简体中文' },
   { code: 'en', label: 'English' },
@@ -82,6 +84,17 @@ export function normalizeInterfaceLanguage(value?: string | null): string {
   return INTERFACE_LANGUAGE_OPTIONS.some((lang) => lang.code === normalized)
     ? normalized
     : 'en'
+}
+
+/**
+ * The interface language the console shows, as an interface language code.
+ * Requests send it as `language` so that the server writes the email or phone
+ * message they cause in it when it can.
+ */
+export function currentInterfaceLanguage(): string {
+  return normalizeInterfaceLanguage(
+    i18next.resolvedLanguage || i18next.language
+  )
 }
 
 /**
