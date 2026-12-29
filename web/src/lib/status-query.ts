@@ -30,6 +30,7 @@ import {
   type CurrencyConfig,
   type CurrencyDisplayType,
   type PaymentDisplayConfig,
+  type PlanTabConfig,
   type SystemConfig,
   DEFAULT_CURRENCY_CONFIG,
   DEFAULT_PAYMENT_DISPLAY_CONFIG,
@@ -82,6 +83,31 @@ function readSiteLink(value: unknown): string {
 }
 
 /**
+ * The operator's plan tabs for the purchase page. A value that is not a list
+ * of tabs, each for another group and with texts per language, is no tabs.
+ */
+function readPlanTabs(value: unknown): PlanTabConfig[] {
+  if (!Array.isArray(value)) return []
+  const tabs: PlanTabConfig[] = []
+  for (const item of value as Partial<PlanTabConfig>[]) {
+    if (typeof item?.group !== 'string') return []
+    const group = item.group.trim()
+    if (tabs.some((tab) => tab.group === group)) return []
+    for (const texts of [item.label, item.tagline]) {
+      if (texts === undefined) continue
+      const perLanguage =
+        texts !== null &&
+        typeof texts === 'object' &&
+        !Array.isArray(texts) &&
+        Object.values(texts).every((text) => typeof text === 'string')
+      if (!perLanguage) return []
+    }
+    tabs.push({ group, label: item.label, tagline: item.tagline })
+  }
+  return tabs
+}
+
+/**
  * The operator's payment display setting (`interface_setting` on the backend)
  * and the top-up price. Unset or malformed, amounts to pay show as without it.
  */
@@ -104,6 +130,7 @@ function readPaymentDisplay(data: StatusData): PaymentDisplayConfig {
     taxPercent: Number.isFinite(taxPercent) && taxPercent > 0 ? taxPercent : 0,
     helpLink: readSiteLink(data.purchase_help_link),
     noticeLink: readSiteLink(data.purchase_notice_link),
+    planTabs: readPlanTabs(data.subscription_plan_tabs),
   }
 }
 
