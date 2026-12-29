@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/relay/channel/claude"
 	"github.com/QuantumNous/new-api/relay/channel/openai"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -155,6 +156,13 @@ type upstreamCostRequest struct {
 	// mayFail: the attempt may end in an error, which the outcome then names
 	// in place of a consume row.
 	mayFail bool
+	// price, when set, changes the prices the table gives the request.
+	price func(*hosttypes.PriceData)
+	// expression, when set, is the billing expression that prices the
+	// request in place of the table's ratios.
+	expression string
+	// exempt, when set, is why the gateway bills the request nothing.
+	exempt string
 }
 
 type upstreamCostOutcome struct {
@@ -266,6 +274,9 @@ func relayUpstreamCostRequest(t *testing.T, db *gorm.DB, request upstreamCostReq
 		PriceData: hosttypes.PriceData{ModelRatio: 1, CompletionRatio: 1, CacheRatio: 0.1,
 			GroupRatioInfo: hosttypes.GroupRatioInfo{GroupRatio: request.groupRatio, GroupSpecialRatio: -1}},
 	}
+	if request.price != nil {
+		request.price(&info.PriceData)
+	}
 	info.SetEstimatePromptTokens(1000)
 	require.Nil(t, service.PreConsumeBilling(c, upstreamCostReservation, info))
 
@@ -285,6 +296,15 @@ func relayUpstreamCostRequest(t *testing.T, db *gorm.DB, request upstreamCostReq
 			info.PriceData.GroupRatioInfo = helper.HandleGroupRatio(c, info)
 		}
 		info.InitChannelMeta(c)
+		if request.expression != "" {
+			info.TieredBillingSnapshot = &billingexpr.BillingSnapshot{
+				BillingMode: "tiered_expr", ExprString: request.expression, ExprHash: billingexpr.ExprHashString(request.expression),
+				GroupRatio: info.PriceData.GroupRatioInfo.GroupRatio, QuotaPerUnit: common.QuotaPerUnit,
+			}
+		}
+		if request.exempt != "" {
+			common.SetContextKey(c, constant.ContextKeyBillingExemptReason, request.exempt)
+		}
 		resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(request.answer))}
 		if request.stream {
 			resp.Header.Set("Content-Type", "text/event-stream")
@@ -1721,4 +1741,350 @@ func TestUpstreamCostWithheldLinesAreCountedForTheAdministrator(t *testing.T) {
 		assert.Equal(t, upstreamCostCharged, outcome.log.Quota)
 		assert.NotContains(t, outcome.log.Other, "withheld")
 	})
+}
+
+// A channel's upstream_cost_billing with table_share is for an upstream that
+// reports no cost and sells at a stated share of the table's prices. The
+// setting carries readers or table_share, never both and never neither, and
+// a share is a finite number above 0.
+func TestUpstreamCostTableShareSettingShape(t *testing.T) {
+	db := upstreamCostDB(t)
+	const (
+		reader  = `{"path":"billing.billed_cost_usd"}`
+		both    = "upstream_cost_billing takes readers or table_share, not both"
+		neither = "upstream_cost_billing needs readers or table_share"
+		stream  = "upstream_cost_billing.forward_event_types needs readers: table_share reads no stream"
+		number  = "upstream_cost_billing.table_share must be a finite number above 0"
+	)
+	refused := map[string]struct{ setting, message string }{
+		"a share beside readers":              {`{"markup":1.1,"table_share":0.25,"readers":[` + reader + `]}`, both},
+		"a share beside an empty reader list": {`{"markup":1.1,"table_share":0.25,"readers":[]}`, both},
+		"neither a share nor readers":         {`{"markup":1.1}`, neither},
+		"group markups and neither":           {`{"markup_by_group":{"basic":1.2},"cap":true}`, neither},
+		"a share beside event types":          {`{"markup":1.1,"table_share":0.25,"forward_event_types":["response.vendor.request"]}`, stream},
+		"a share beside no event types":       {`{"markup":1.1,"table_share":0.25,"forward_event_types":[]}`, stream},
+		"a share of zero":                     {`{"markup":1.1,"table_share":0}`, number},
+		"a share below zero":                  {`{"markup":1.1,"table_share":-0.25}`, number},
+		"a share beyond a finite number":      {`{"markup":1.1,"table_share":1e400}`, number},
+		"a share that is a string":            {`{"markup":1.1,"table_share":"0.25"}`, number},
+		"a share that is a boolean":           {`{"markup":1.1,"table_share":true}`, number},
+		"a share that is null":                {`{"markup":1.1,"table_share":null}`, number},
+		"a share that is a list":              {`{"markup":1.1,"table_share":[0.25]}`, number},
+		"a share that is an object":           {`{"markup":1.1,"table_share":{"share":0.25}}`, number},
+		"a share without a markup":            {`{"table_share":0.25}`, "upstream_cost_billing.markup must be a finite number above 0"},
+	}
+	for name, malformed := range refused {
+		t.Run(name, func(t *testing.T) {
+			settings := `{"upstream_cost_billing":` + malformed.setting + `,"response_drop_fields":["billing"]}`
+			channel := &model.Channel{Type: constant.ChannelTypeOpenAI, OtherSettings: settings}
+			err := channel.ValidateSettings()
+			require.Error(t, err, "the channel must not be saved")
+			assert.Contains(t, err.Error(), malformed.message)
+			assert.Equal(t, []string{"billing"}, channel.GetOtherSettings().ResponseDropFields, "the channel's other settings still load")
+
+			// Where a request is charged the setting is off: the table
+			// charge, and no record that claims a cost.
+			outcome := relayUpstreamCostRequest(t, db, upstreamCostRequest{
+				upstream: chatUpstream, client: types.RelayFormatOpenAI, settings: settings,
+				answer: upstreamCostUsable(chatUpstream, false),
+			})
+			assert.Equal(t, upstreamCostTableQuota, outcome.log.Quota)
+			assert.Nil(t, outcome.record, "a setting that is off records nothing")
+		})
+	}
+
+	for name, setting := range map[string]string{
+		"a share and a markup":             `{"table_share":0.25,"markup":1.1}`,
+		"a share, group markups and a cap": `{"table_share":0.25,"markup_by_group":{"basic":1.2},"cap":true}`,
+		"a share above one":                `{"table_share":1.5,"markup":1,"markup_by_group":{"basic":1.2}}`,
+	} {
+		t.Run("accepted: "+name, func(t *testing.T) {
+			channel := &model.Channel{Type: constant.ChannelTypeOpenAI, OtherSettings: `{"upstream_cost_billing":` + setting + `}`}
+			require.NoError(t, channel.ValidateSettings())
+			// The settings a channel writes back are the ones it read, and
+			// they gain no member that would make them carry both.
+			read := channel.GetOtherSettings()
+			require.NotNil(t, read.ChargesUpstreamCost(), "the setting is in force")
+			channel.SetOtherSettings(read)
+			assert.NotContains(t, channel.OtherSettings, "readers")
+			require.NoError(t, channel.ValidateSettings(), channel.OtherSettings)
+			assert.Equal(t, read, channel.GetOtherSettings())
+		})
+	}
+}
+
+// With table_share the request's cost is the table charge it would have at a
+// group ratio of 1, times the share; the charge is that cost times the
+// markup of the request's group, in place of the table charge.
+func TestUpstreamCostTableShareCharges(t *testing.T) {
+	db := upstreamCostDB(t)
+	oldRatios := ratio_setting.GroupRatio2JSONString()
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"basic":2,"plus":3,"free":0}`))
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(oldRatios)) })
+
+	const (
+		// The upstream sells at a quarter of the table's prices. The group
+		// "basic" pays that cost plus a fifth; no other group is named.
+		setting = `{"upstream_cost_billing":{"table_share":0.25,"markup_by_group":{"basic":1.2},"cap":true}}`
+		// 1000 input and 500 output tokens at these prices are 500,000 quota
+		// at a group ratio of 1: one US dollar.
+		tableAtOne   = 500_000
+		basicTable   = 2 * tableAtOne
+		plusTable    = 3 * tableAtOne
+		basicCharged = 150_000
+	)
+	dear := func(price *hosttypes.PriceData) { price.ModelRatio, price.CompletionRatio = 250, 2 }
+	derived := func(cost string, share, markup float64, capped bool) map[string]any {
+		return map[string]any{"cost_usd": cost, "markup": markup, "capped": capped, "cost_from": "table", "table_share": share}
+	}
+
+	t.Run("a named group is charged the share of the table charge at a ratio of 1, times its markup", func(t *testing.T) {
+		for _, route := range upstreamCostRoutes {
+			request := upstreamCostRequest{
+				upstream: route.upstream, client: route.client, stream: route.stream, price: dear,
+				group: "basic", answer: upstreamCostAnswer(route.upstream, route.stream, ""),
+			}
+			request.settings = `{}`
+			table := relayUpstreamCostRequest(t, db, request)
+			require.Equal(t, basicTable, table.log.Quota, route.name)
+
+			request.settings = setting
+			outcome := relayUpstreamCostRequest(t, db, request)
+			assert.Equal(t, "basic", outcome.log.Group, route.name)
+			assert.Equal(t, basicCharged, outcome.log.Quota, route.name)
+			assert.Equal(t, basicCharged, outcome.spent, route.name)
+			assert.Equal(t, basicCharged, outcome.keySpent, route.name)
+			assert.Equal(t, derived("0.25", 0.25, 1.2, false), outcome.record, route.name)
+			// The row is recorded at a group ratio of 1, as a reported cost is.
+			assert.Equal(t, 1.0, outcome.other["group_ratio"], route.name)
+			assert.Equal(t, 1000, outcome.log.PromptTokens, route.name)
+			assert.Equal(t, 500, outcome.log.CompletionTokens, route.name)
+			// The client is sent what a channel without the setting sends.
+			assert.Equal(t, table.sent(), outcome.sent(), route.name)
+		}
+	})
+
+	t.Run("a caller who is no administrator reads no part of the record", func(t *testing.T) {
+		outcome := relayUpstreamCostRequest(t, db, upstreamCostRequest{
+			upstream: chatUpstream, client: types.RelayFormatOpenAI, settings: setting, price: dear,
+			group: "basic", answer: upstreamCostAnswer(chatUpstream, false, ""),
+		})
+		require.Equal(t, derived("0.25", 0.25, 1.2, false), outcome.record)
+		logs, _, err := model.GetUserLogs(outcome.userID, model.LogFilter{}, 0, 10)
+		require.NoError(t, err)
+		require.Len(t, logs, 1)
+		for _, withheld := range []string{"admin_info", "upstream_cost", "cost_usd", "cost_from", "table_share", "markup", "capped"} {
+			assert.NotContains(t, logs[0].Other, withheld)
+			assert.NotContains(t, outcome.client, withheld)
+		}
+	})
+
+	t.Run("a group the setting does not name is charged the table charge", func(t *testing.T) {
+		outcome := relayUpstreamCostRequest(t, db, upstreamCostRequest{
+			upstream: chatUpstream, client: types.RelayFormatOpenAI, settings: setting, price: dear,
+			group: "plus", answer: upstreamCostAnswer(chatUpstream, false, ""),
+		})
+		assert.Equal(t, "plus", outcome.log.Group)
+		assert.Equal(t, plusTable, outcome.log.Quota)
+		assert.Equal(t, plusTable, outcome.spent)
+		assert.Equal(t, map[string]any{"reason": "group_not_named"}, outcome.record)
+		assert.Equal(t, 3.0, outcome.other["group_ratio"], "the row keeps the table's breakdown, which is what was charged")
+	})
+
+	t.Run("a share times a markup above the group's ratio is capped, or charged without the cap", func(t *testing.T) {
+		// 0.9 of one dollar at a markup of 2.5 is 1,125,000, above the
+		// table charge of 1,000,000.
+		request := upstreamCostRequest{
+			upstream: chatUpstream, client: types.RelayFormatOpenAI, price: dear,
+			group: "basic", answer: upstreamCostAnswer(chatUpstream, false, ""),
+		}
+		request.settings = `{"upstream_cost_billing":{"table_share":0.9,"markup_by_group":{"basic":2.5},"cap":true}}`
+		capped := relayUpstreamCostRequest(t, db, request)
+		assert.Equal(t, basicTable, capped.log.Quota)
+		assert.Equal(t, basicTable, capped.spent)
+		assert.Equal(t, derived("0.9", 0.9, 2.5, true), capped.record)
+		assert.Equal(t, 2.0, capped.other["group_ratio"])
+
+		request.settings = `{"upstream_cost_billing":{"table_share":0.9,"markup_by_group":{"basic":2.5}}}`
+		uncapped := relayUpstreamCostRequest(t, db, request)
+		assert.Equal(t, 1_125_000, uncapped.log.Quota)
+		assert.Equal(t, 1_125_000, uncapped.spent)
+		assert.Equal(t, derived("0.9", 0.9, 2.5, false), uncapped.record)
+	})
+
+	t.Run("the share is taken of the whole table charge, however the table charges", func(t *testing.T) {
+		cached := `"usage":{"input_tokens":1000,"output_tokens":500,"cache_read_input_tokens":200,"cache_creation_input_tokens":100}`
+		long := strings.Replace(upstreamCostAnswer(chatUpstream, false, ""), `"prompt_tokens":1000`, `"prompt_tokens":3000`, 1)
+		require.Contains(t, long, `"prompt_tokens":3000`)
+		tiers := `len <= 2000 ? tier("short", p * 2 + c * 8) : tier("long", p * 4 + c * 16)`
+		ways := []struct {
+			name    string
+			request upstreamCostRequest
+			// atOne is the table charge at a group ratio of 1.
+			atOne int
+		}{
+			{name: "ratios with cached and cache creation tokens", atOne: 1645, request: upstreamCostRequest{
+				upstream: messagesUpstream, client: types.RelayFormatClaude,
+				answer: strings.Replace(upstreamCostAnswer(messagesUpstream, false, ""), `"usage":{"input_tokens":1000,"output_tokens":500}`, cached, 1),
+				price:  func(price *hosttypes.PriceData) { price.CacheCreationRatio = 1.25 },
+			}},
+			{name: "a fixed price for the call", atOne: 10_000, request: upstreamCostRequest{
+				upstream: chatUpstream, client: types.RelayFormatOpenAI, answer: upstreamCostAnswer(chatUpstream, false, ""),
+				price: func(price *hosttypes.PriceData) { price.UsePrice, price.ModelPrice = true, 0.02 },
+			}},
+			{name: "a billing expression, in its first tier", atOne: 3000, request: upstreamCostRequest{
+				upstream: chatUpstream, client: types.RelayFormatOpenAI, answer: upstreamCostAnswer(chatUpstream, false, ""), expression: tiers,
+			}},
+			{name: "a billing expression, in its second tier", atOne: 10_000, request: upstreamCostRequest{
+				upstream: chatUpstream, client: types.RelayFormatOpenAI, answer: long, expression: tiers,
+			}},
+			{name: "a billing expression with a fixed price", atOne: 5000, request: upstreamCostRequest{
+				upstream: chatUpstream, client: types.RelayFormatOpenAI, answer: upstreamCostAnswer(chatUpstream, false, ""),
+				expression: `tier("request", fixed(0.01))`,
+			}},
+		}
+		for _, way := range ways {
+			request := way.request
+			require.Contains(t, request.answer, "hello there", way.name)
+			// What the table charges this request at a group ratio of 1,
+			// and in the group.
+			request.settings, request.group = `{}`, "default"
+			atOne := relayUpstreamCostRequest(t, db, request)
+			require.Equal(t, way.atOne, atOne.log.Quota, way.name)
+			request.group = "basic"
+			table := relayUpstreamCostRequest(t, db, request)
+			require.Equal(t, 2*way.atOne, table.log.Quota, way.name)
+
+			request.settings = setting
+			outcome := relayUpstreamCostRequest(t, db, request)
+			// A quarter of the table charge at a ratio of 1, plus a fifth.
+			assert.InDelta(t, float64(way.atOne)*0.3, outcome.log.Quota, 1, way.name)
+			assert.Equal(t, outcome.log.Quota, outcome.spent, way.name)
+			require.NotNil(t, outcome.record, way.name)
+			assert.Equal(t, "table", outcome.record["cost_from"], way.name)
+			assert.Equal(t, 0.25, outcome.record["table_share"], way.name)
+			assert.Equal(t, false, outcome.record["capped"], way.name)
+			cost, ok := outcome.record["cost_usd"].(string)
+			require.True(t, ok, way.name)
+			assert.Equal(t, fmt.Sprint(float64(way.atOne)*0.25/common.QuotaPerUnit), cost, way.name)
+		}
+	})
+
+	t.Run("a request the table charges nothing stays at nothing", func(t *testing.T) {
+		free := map[string]upstreamCostRequest{
+			"a free model":                  {group: "basic", price: func(price *hosttypes.PriceData) { price.ModelRatio = 0 }},
+			"a free group":                  {group: "free", price: dear},
+			"a request the gateway exempts": {group: "basic", price: dear, exempt: "not billed"},
+		}
+		for name, request := range free {
+			request.upstream, request.client = chatUpstream, types.RelayFormatOpenAI
+			request.answer = upstreamCostAnswer(chatUpstream, false, "")
+			request.settings = `{"upstream_cost_billing":{"table_share":0.25,"markup":1.1,"markup_by_group":{"basic":1.2,"free":1.2}}}`
+			outcome := relayUpstreamCostRequest(t, db, request)
+			assert.Zero(t, outcome.log.Quota, name)
+			assert.Zero(t, outcome.spent, name)
+			assert.Equal(t, map[string]any{"reason": "table_charge_zero"}, outcome.record, name)
+		}
+	})
+
+	t.Run("a tiny request is charged one quota unit", func(t *testing.T) {
+		// The table charge is 1 at a group ratio of 1 and 2 in the group;
+		// a quarter of 1 at a markup of 1.2 rounds to nothing.
+		outcome := relayUpstreamCostRequest(t, db, upstreamCostRequest{
+			upstream: chatUpstream, client: types.RelayFormatOpenAI, settings: setting, group: "basic",
+			answer: upstreamCostAnswer(chatUpstream, false, ""),
+			price:  func(price *hosttypes.PriceData) { price.ModelRatio = 0.0005 },
+		})
+		assert.Equal(t, 1, outcome.log.Quota)
+		assert.Equal(t, 1, outcome.spent)
+		assert.Equal(t, derived("0.0000005", 0.25, 1.2, false), outcome.record)
+	})
+
+	t.Run("a table charge that cannot be told at a ratio of 1 stays", func(t *testing.T) {
+		// The expression fails where the request is settled, and the
+		// reservation is what the table charges.
+		request := upstreamCostRequest{
+			upstream: chatUpstream, client: types.RelayFormatOpenAI, group: "basic",
+			answer: upstreamCostAnswer(chatUpstream, false, ""), expression: `tier("base", p * param("rate"))`,
+		}
+		request.settings = `{}`
+		table := relayUpstreamCostRequest(t, db, request)
+		require.Equal(t, upstreamCostReservation, table.log.Quota)
+
+		request.settings = setting
+		outcome := relayUpstreamCostRequest(t, db, request)
+		assert.Equal(t, upstreamCostReservation, outcome.log.Quota)
+		assert.Equal(t, upstreamCostReservation, outcome.spent)
+		assert.Equal(t, map[string]any{"reason": "table_charge_unknown"}, outcome.record)
+	})
+}
+
+// A setting with table_share reads no line of an answer and keeps none from
+// the client: the channel's stream is forwarded as on a channel without the
+// setting, whatever lines the upstream puts in it.
+func TestUpstreamCostTableShareLeavesTheStreamAlone(t *testing.T) {
+	db := upstreamCostDB(t)
+	const setting = `{"upstream_cost_billing":{"table_share":0.25,"markup":1.2}}`
+	// 1500 at a group ratio of 1, a quarter of it, plus a fifth.
+	const charged = 450
+	receipt := upstreamCostReceipt("final", "settled", "USD", upstreamCostReported)
+	chat := upstreamCostChatStreamLines
+	messages := upstreamCostLines(messagesUpstream, upstreamCostBillingMember("settled", "USD", upstreamCostReported))
+	responses := upstreamCostLines(responsesUpstream, upstreamCostBillingMember("settled", "USD", upstreamCostReported))
+	streams := []struct {
+		name     string
+		upstream upstreamCostUpstream
+		lines    []string
+	}{
+		{name: "a Chat Completions stream", upstream: chatUpstream,
+			lines: append(upstreamCostWith(upstreamCostWith(chat, upstreamCostForeignLine, 0), `{"note":"keepalive"}`, 1), receipt)},
+		{name: "a Messages stream", upstream: messagesUpstream, lines: upstreamCostWith(messages, upstreamCostForeignLine, 0, 3)},
+		{name: "a Responses stream", upstream: responsesUpstream, lines: []string{responses[0], upstreamCostForeignLine, responses[1], receipt, responses[2]}},
+	}
+	for _, stream := range streams {
+		for _, client := range upstreamCostClients {
+			name := stream.name + " for " + client.name
+			request := upstreamCostRequest{upstream: stream.upstream, client: client.format, stream: true,
+				answer: upstreamCostStream(stream.upstream != messagesUpstream, stream.lines...)}
+			request.settings = `{}`
+			off := relayUpstreamCostRequest(t, db, request)
+			require.Equal(t, upstreamCostTableQuota, off.log.Quota, name)
+			request.settings = setting
+			on := relayUpstreamCostRequest(t, db, request)
+
+			assert.Equal(t, off.sent(), on.sent(), name)
+			if client.format == stream.upstream.format() {
+				// A client of the stream's own format is sent the
+				// upstream's own lines, as without the setting.
+				assert.Contains(t, on.client, "22222222-2222-4222-8222-222222222222", name)
+			}
+			// No line is read for a cost, and none is counted as withheld.
+			assert.Equal(t, charged, on.log.Quota, name)
+			assert.Equal(t, map[string]any{"cost_usd": "0.00075", "markup": 1.2, "capped": false, "cost_from": "table", "table_share": 0.25}, on.record, name)
+			assert.Nil(t, on.withheld, name)
+		}
+	}
+
+	// A Responses stream gathered into one answer.
+	request := upstreamCostRequest{upstream: responsesUpstream, client: types.RelayFormatOpenAI, stream: true, gathered: true,
+		answer: upstreamCostStream(true, streams[2].lines...)}
+	request.settings = `{}`
+	off := relayUpstreamCostRequest(t, db, request)
+	request.settings = setting
+	on := relayUpstreamCostRequest(t, db, request)
+	assert.Equal(t, off.sent(), on.sent())
+	assert.Equal(t, charged, on.log.Quota)
+	assert.Nil(t, on.withheld)
+}
+
+// format is the client format that takes the upstream's stream as it comes.
+func (upstream upstreamCostUpstream) format() types.RelayFormat {
+	switch upstream {
+	case messagesUpstream:
+		return types.RelayFormatClaude
+	case responsesUpstream:
+		return types.RelayFormatOpenAIResponses
+	default:
+		return types.RelayFormatOpenAI
+	}
 }

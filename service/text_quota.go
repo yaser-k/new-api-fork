@@ -232,16 +232,20 @@ func composeTieredTextQuota(relayInfo *relaycommon.RelayInfo, summary textQuotaS
 }
 
 // settleUpstreamCost applies the upstream_cost_billing setting of the channel
-// that answered, after the table charge is known. A usable cost the upstream
-// reported is charged as cost x markup x the quota of one US dollar, rounded
-// as a computed text quota and never below 1: no ratio, price, expression or
-// surcharge of the table enters it, so the summary's are cleared and the log
-// row shows none. The markup is that of the group the request was answered
-// in, the one its log row records. With the cap on, a marked-up cost above
-// the table charge leaves the table charge. Without a markup for the group,
-// or without a usable cost, the table charge stays. The returned record is
-// what the administrator's log row says; nil means that the setting is off.
-func settleUpstreamCost(relayInfo *relaycommon.RelayInfo, summary *textQuotaSummary) map[string]any {
+// that answered, after the table charge is known. The request's cost is the
+// usable cost the upstream reported or, on a channel with a table share, that
+// share of the table charge at a group ratio of 1. It is charged as cost x
+// markup x the quota of one US dollar, rounded as a computed text quota and
+// never below 1: no ratio, price, expression or surcharge of the table enters
+// the charge itself, so the summary's are cleared and the log row shows none.
+// The markup is that of the group the request was answered in, the one its
+// log row records. With the cap on, a marked-up cost above the table charge
+// leaves the table charge. Without a markup for the group, or without a cost,
+// the table charge stays; a request the table charges nothing is charged
+// nothing. usage, tieredApplied and tieredResult are what the table charge
+// was computed from. The returned record is what the administrator's log row
+// says; nil means that the setting is off.
+func settleUpstreamCost(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, summary *textQuotaSummary, usage *dto.Usage, tieredApplied bool, tieredResult *billingexpr.TieredResult) map[string]any {
 	if !relayInfo.HasChannelMeta() {
 		return nil
 	}
@@ -253,18 +257,37 @@ func settleUpstreamCost(relayInfo *relaycommon.RelayInfo, summary *textQuotaSumm
 	if !ok {
 		return map[string]any{"reason": relaycommon.UpstreamCostGroupNotNamed}
 	}
-	reading := relayInfo.UpstreamCost
-	if reading == nil {
-		return map[string]any{"reason": relaycommon.UpstreamCostNoReaderMatched}
+	record := map[string]any{"markup": markup, "capped": false}
+	var cost, charge decimal.Decimal
+	if billing.TableShare > 0 {
+		if summary.Quota <= 0 {
+			return map[string]any{"reason": relaycommon.UpstreamCostTableChargeZero}
+		}
+		tableQuota, told := tableChargeAtGroupRatioOne(ctx, relayInfo, usage, tieredApplied, tieredResult)
+		if !told {
+			return map[string]any{"reason": relaycommon.UpstreamCostTableChargeUnknown}
+		}
+		// The cost stays in quota until the charge is rounded; its dollars
+		// are for the record.
+		costQuota := decimal.NewFromInt(int64(tableQuota)).Mul(decimal.NewFromFloat(billing.TableShare))
+		cost = costQuota.Div(decimal.NewFromFloat(common.QuotaPerUnit))
+		charge = costQuota.Mul(decimal.NewFromFloat(markup))
+		record["cost_from"] = "table"
+		record["table_share"] = billing.TableShare
+	} else {
+		reading := relayInfo.UpstreamCost
+		if reading == nil {
+			return map[string]any{"reason": relaycommon.UpstreamCostNoReaderMatched}
+		}
+		if reading.Reason != "" {
+			return map[string]any{"reason": reading.Reason}
+		}
+		cost = reading.Cost
+		charge = cost.Mul(decimal.NewFromFloat(markup)).Mul(decimal.NewFromFloat(common.QuotaPerUnit))
 	}
-	if reading.Reason != "" {
-		return map[string]any{"reason": reading.Reason}
-	}
-	quota, clamp := common.QuotaFromDecimalChecked(reading.Cost.
-		Mul(decimal.NewFromFloat(markup)).
-		Mul(decimal.NewFromFloat(common.QuotaPerUnit)))
+	quota, clamp := common.QuotaFromDecimalChecked(charge)
 	quota = max(quota, 1)
-	record := map[string]any{"cost_usd": reading.Cost.String(), "markup": markup, "capped": false}
+	record["cost_usd"] = cost.String()
 	if billing.Cap && quota > summary.Quota {
 		record["capped"] = true
 		return record
@@ -293,10 +316,42 @@ func settleUpstreamCost(relayInfo *relaycommon.RelayInfo, summary *textQuotaSumm
 	return record
 }
 
+// tableChargeAtGroupRatioOne tells what the table would charge the request
+// at a group ratio of 1, whichever way the table charges: by ratios or by a
+// fixed price it is the table charge computed again at that ratio, and by a
+// billing expression it is the expression's result before the group ratio,
+// with the tool surcharge at a ratio of 1. False means that it cannot be
+// told: the expression gave no result, or the amount is beyond what one
+// request can be charged.
+func tableChargeAtGroupRatioOne(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.Usage, tieredApplied bool, tieredResult *billingexpr.TieredResult) (int, bool) {
+	// A saturation here is none of the charge, so the note the log row
+	// carries of the charge's own is kept apart from it.
+	noted := relayInfo.QuotaClamp
+	relayInfo.QuotaClamp = nil
+	defer func() { relayInfo.QuotaClamp = noted }()
+
+	atOne := calculateTextQuotaSummaryAtGroupRatio(ctx, relayInfo, usage, 1)
+	if !tieredApplied {
+		return atOne.Quota, relayInfo.QuotaClamp == nil
+	}
+	if tieredResult == nil || math.IsNaN(tieredResult.ActualQuotaBeforeGroup) || math.IsInf(tieredResult.ActualQuotaBeforeGroup, 0) {
+		return 0, false
+	}
+	quota, clamp := common.QuotaFromDecimalChecked(decimal.NewFromFloat(tieredResult.ActualQuotaBeforeGroup).Add(atOne.ToolCallSurchargeQuota))
+	return quota, clamp == nil
+}
+
 // calculateTextQuotaSummary expects a usage already remapped by
 // effectiveBillingUsage; PostTextConsumeQuota performs that remap once and shares
 // the result with tiered billing, affinity observation and logging.
 func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.Usage) textQuotaSummary {
+	return calculateTextQuotaSummaryAtGroupRatio(ctx, relayInfo, usage, relayInfo.PriceData.GroupRatioInfo.GroupRatio)
+}
+
+// calculateTextQuotaSummaryAtGroupRatio is the table charge of the request by
+// ratios or by a fixed price, at the given group ratio: the request's own
+// for its charge, and 1 where a channel takes its cost from the table.
+func calculateTextQuotaSummaryAtGroupRatio(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.Usage, groupRatio float64) textQuotaSummary {
 	summary := textQuotaSummary{
 		ModelName:             relayInfo.GetBillingModelName(),
 		TokenName:             ctx.GetString("token_name"),
@@ -305,7 +360,7 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 		CacheRatio:            relayInfo.PriceData.CacheRatio,
 		ImageRatio:            relayInfo.PriceData.ImageRatio,
 		ModelRatio:            relayInfo.PriceData.ModelRatio,
-		GroupRatio:            relayInfo.PriceData.GroupRatioInfo.GroupRatio,
+		GroupRatio:            groupRatio,
 		ModelPrice:            relayInfo.PriceData.ModelPrice,
 		CacheCreationRatio:    relayInfo.PriceData.CacheCreationRatio,
 		CacheCreationRatio5m:  relayInfo.PriceData.CacheCreation5mRatio,
@@ -484,6 +539,9 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 
 	adminRejectReason := common.GetContextKeyString(ctx, constant.ContextKeyAdminRejectReason)
 	summary := calculateTextQuotaSummary(ctx, relayInfo, billingUsage)
+	// The usage the table charge was computed from, before an estimate
+	// stands in for a missing one below.
+	tableUsage := billingUsage
 
 	var tieredResult *billingexpr.TieredResult
 	var tieredTokens billingexpr.TokenParams
@@ -512,7 +570,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 			}
 		}
 	}
-	upstreamCost := settleUpstreamCost(relayInfo, &summary)
+	upstreamCost := settleUpstreamCost(ctx, relayInfo, &summary, tableUsage, tieredBillingApplied, tieredResult)
 
 	for _, item := range summary.ToolSurchargeItems {
 		q := decimal.NewFromFloat(item.Price).
