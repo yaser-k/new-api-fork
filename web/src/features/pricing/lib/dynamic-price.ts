@@ -94,6 +94,8 @@ export type DynamicPriceEntry = {
   value: number
   formatted: string
   formattedRange?: string
+  /** The two prices of `formattedRange`, for a line that breaks between them. */
+  formattedBounds?: [lowest: string, highest: string]
   minValue?: number
   maxValue?: number
   unit: 'token' | BillingUsageUnit | 'request' | 'image'
@@ -308,6 +310,20 @@ export function formatTaskUsageUnitPrice(
   })
 }
 
+function formatPriceRange(
+  min: number,
+  max: number,
+  options: DynamicPriceOptions
+): Pick<DynamicPriceEntry, 'formattedRange' | 'formattedBounds'> {
+  if (min === max) return {}
+  const lowest = formatTaskUsageUnitPrice(min, options)
+  const highest = formatTaskUsageUnitPrice(max, options)
+  return {
+    formattedRange: `${lowest} – ${highest}`,
+    formattedBounds: [lowest, highest],
+  }
+}
+
 export function getDynamicPricingTiers(
   model: PricingModel,
   group?: string
@@ -515,10 +531,7 @@ export function getDynamicPricingSummary(
       minValue: min,
       maxValue: max,
       formatted: formatTaskUsageUnitPrice(min, options),
-      formattedRange:
-        min === max
-          ? undefined
-          : `${formatTaskUsageUnitPrice(min, options)} – ${formatTaskUsageUnitPrice(max, options)}`,
+      ...formatPriceRange(min, max, options),
     }))
     const primaryKeys = new Set(
       summaries.flatMap((summary) =>
@@ -647,10 +660,7 @@ export function getDynamicPricingSummary(
         ...entry,
         minValue: range.min,
         maxValue: range.max,
-        formattedRange:
-          range.min === range.max
-            ? undefined
-            : `${formatTaskUsageUnitPrice(range.min, options)} – ${formatTaskUsageUnitPrice(range.max, options)}`,
+        ...formatPriceRange(range.min, range.max, options),
       }
     })
   }
