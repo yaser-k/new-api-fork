@@ -51,6 +51,7 @@ func InitOptionMap() {
 	common.OptionMap["AltchaCheckEnabled"] = strconv.FormatBool(common.AltchaCheckEnabled)
 	common.OptionMap["AltchaLoginCheckEnabled"] = strconv.FormatBool(common.AltchaLoginCheckEnabled)
 	common.OptionMap["AltchaLoginFailures"] = strconv.Itoa(common.AltchaLoginFailures)
+	common.OptionMap["AltchaLoginAddressFailures"] = strconv.Itoa(common.AltchaLoginAddressFailures)
 	common.OptionMap["AltchaMaxCounter"] = strconv.Itoa(common.AltchaMaxCounter)
 	common.OptionMap["RegisterEnabled"] = strconv.FormatBool(common.RegisterEnabled)
 	common.OptionMap["InvitationRegisterEnabled"] = strconv.FormatBool(common.InvitationRegisterEnabled)
@@ -337,6 +338,8 @@ func validateAltchaOption(key string, value string) error {
 	switch key {
 	case "AltchaLoginFailures":
 		lowest, highest = 0, 100
+	case "AltchaLoginAddressFailures":
+		lowest, highest = 1, 100
 	case "AltchaMaxCounter":
 		lowest, highest = 10, 1000
 	default:
@@ -741,15 +744,18 @@ func updateOptionMap(key string, value string) (err error) {
 		common.TelegramBotToken = value
 	case "TelegramBotName":
 		common.TelegramBotName = value
-	case "AltchaLoginFailures", "AltchaMaxCounter":
+	case "AltchaLoginFailures", "AltchaLoginAddressFailures", "AltchaMaxCounter":
 		// A stored value out of range leaves the one in use.
 		if validateAltchaOption(key, value) != nil {
 			break
 		}
 		number, _ := strconv.Atoi(value)
-		if key == "AltchaLoginFailures" {
+		switch key {
+		case "AltchaLoginFailures":
 			common.AltchaLoginFailures = number
-		} else {
+		case "AltchaLoginAddressFailures":
+			common.AltchaLoginAddressFailures = number
+		case "AltchaMaxCounter":
 			common.AltchaMaxCounter = number
 		}
 	case "TurnstileSiteKey":

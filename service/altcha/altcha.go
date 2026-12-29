@@ -43,8 +43,9 @@ const (
 
 // settings is one consistent copy of the saved options.
 type settings struct {
-	check, loginCheck         bool
-	loginFailures, maxCounter int
+	check, loginCheck                   bool
+	loginFailures, loginAddressFailures int
+	maxCounter                          int
 }
 
 func currentSettings() settings {
@@ -52,7 +53,8 @@ func currentSettings() settings {
 	defer common.OptionMapRWMutex.RUnlock()
 	return settings{
 		check: common.AltchaCheckEnabled, loginCheck: common.AltchaLoginCheckEnabled,
-		loginFailures: common.AltchaLoginFailures, maxCounter: common.AltchaMaxCounter,
+		loginFailures: common.AltchaLoginFailures, loginAddressFailures: common.AltchaLoginAddressFailures,
+		maxCounter: common.AltchaMaxCounter,
 	}
 }
 

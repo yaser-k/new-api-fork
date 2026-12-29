@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -48,7 +49,7 @@ const (
 var altchaStores = []string{"memory", "redis"}
 
 var altchaDefaults = map[string]string{
-	"AltchaCheckEnabled": "false", "AltchaLoginCheckEnabled": "false", "AltchaLoginFailures": "3", "AltchaMaxCounter": "60",
+	"AltchaCheckEnabled": "false", "AltchaLoginCheckEnabled": "false", "AltchaLoginFailures": "3", "AltchaLoginAddressFailures": "10", "AltchaMaxCounter": "60",
 }
 
 type altchaLog struct {
@@ -695,10 +696,11 @@ func TestAltchaSignInIsAskedAfterFailedTries(t *testing.T) {
 				refused(t, name, address)
 				refused(t, name, newAltchaAddress())
 				assert.Equal(t, []string{altchaLine("/api/user/login", "missing"), altchaLine("/api/user/login", "missing")}, site.log.take())
-				fail(t, name, address, altchaWrongNext, site.answer(t))
 				answer := site.answer(t)
-				signIn(t, name, address, answer)
+				fail(t, name, address, altchaWrongNext, answer)
 				refused(t, name, address, answer)
+				signIn(t, name, address, site.answer(t))
+				signIn(t, name, address)
 			}},
 			{"by name from three addresses", func(t *testing.T) {
 				name := account(t, common.UserStatusEnabled)
@@ -709,13 +711,37 @@ func TestAltchaSignInIsAskedAfterFailedTries(t *testing.T) {
 				refused(t, name, address)
 				signIn(t, account(t, common.UserStatusEnabled), address)
 			}},
-			{"by address with three names", func(t *testing.T) {
+			{"three names from one address bring no check", func(t *testing.T) {
+				address := newAltchaAddress()
+				for range 3 {
+					fail(t, account(t, common.UserStatusEnabled), address, altchaWrong)
+				}
+				signIn(t, account(t, common.UserStatusEnabled), address)
+			}},
+			{"by address with ten names", func(t *testing.T) {
 				address, holder := newAltchaAddress(), account(t, common.UserStatusEnabled)
-				fail(t, account(t, common.UserStatusEnabled), address, altchaWrong)
-				fail(t, account(t, common.UserStatusEnabled), address, altchaWrong)
+				for range 9 {
+					fail(t, account(t, common.UserStatusEnabled), address, altchaWrong)
+				}
 				fail(t, account(t, common.UserStatusEnabled), address, altchaWrongNext)
 				refused(t, holder, address)
+				signIn(t, holder, address, site.answer(t))
 				signIn(t, holder, newAltchaAddress())
+				later(15 * time.Minute)
+				signIn(t, holder, address)
+			}},
+			{"the number of an address acts at the next request", func(t *testing.T) {
+				address, holder := newAltchaAddress(), account(t, common.UserStatusEnabled)
+				site.save(t, map[string]string{"AltchaLoginAddressFailures": "1"})
+				fail(t, account(t, common.UserStatusEnabled), address, altchaWrongNext)
+				refused(t, holder, address)
+				site.save(t, map[string]string{"AltchaLoginAddressFailures": "100"})
+				signIn(t, holder, address)
+				for i := range 98 {
+					fail(t, fmt.Sprintf("%s-nobody%d", holder, i), address, altchaWrong)
+				}
+				fail(t, holder+"-nobody", address, altchaWrongNext)
+				refused(t, holder, address)
 			}},
 			{"an unknown name behaves the same", func(t *testing.T) {
 				name := account(t, common.UserStatusEnabled) + "-nobody"
@@ -771,6 +797,9 @@ func TestAltchaSignInIsAskedAfterFailedTries(t *testing.T) {
 				fail(t, name, address, altchaWrong)
 				fail(t, name, address, altchaWrong)
 				signIn(t, name, address)
+				for range 7 {
+					fail(t, account(t, common.UserStatusEnabled), address, altchaWrong)
+				}
 				fail(t, account(t, common.UserStatusEnabled), address, altchaWrongNext)
 				refused(t, name, address)
 				signIn(t, name, newAltchaAddress())
@@ -803,7 +832,7 @@ func TestAltchaSignInIsAskedAfterFailedTries(t *testing.T) {
 				signIn(t, name, address)
 			}},
 			{"zero failures ask on every sign-in", func(t *testing.T) {
-				site.save(t, map[string]string{"AltchaLoginFailures": "0"})
+				site.save(t, map[string]string{"AltchaLoginFailures": "0", "AltchaLoginAddressFailures": "100"})
 				name, address := account(t, common.UserStatusEnabled), newAltchaAddress()
 				refused(t, name, address)
 				fail(t, name, address, altchaWrongNext, site.answer(t))
@@ -826,7 +855,9 @@ func TestAltchaSignInIsAskedAfterFailedTries(t *testing.T) {
 			}},
 		} {
 			t.Run(store+"/"+tc.name, func(t *testing.T) {
-				site.save(t, map[string]string{"AltchaLoginCheckEnabled": "true", "AltchaLoginFailures": "3", "AltchaMaxCounter": "10"})
+				site.save(t, map[string]string{
+					"AltchaLoginCheckEnabled": "true", "AltchaLoginFailures": "3", "AltchaLoginAddressFailures": "10", "AltchaMaxCounter": "10",
+				})
 				site.withClock(t, tc.run)
 			})
 		}
@@ -841,16 +872,19 @@ func TestAltchaOptions(t *testing.T) {
 			status := func() map[string]any {
 				var reply struct{ Data map[string]any }
 				require.NoError(t, common.UnmarshalJsonStr(site.send(http.MethodGet, "/api/status", newAltchaAddress(), nil).Body, &reply))
-				return map[string]any{"check": reply.Data["altcha_check"], "login": reply.Data["altcha_login_check"]}
+				maps.DeleteFunc(reply.Data, func(name string, _ any) bool { return !strings.Contains(strings.ToLower(name), "altcha") })
+				return reply.Data
 			}
 			for key, value := range altchaDefaults {
 				assert.Equal(t, value, common.OptionMap[key], key)
 			}
-			assert.Equal(t, map[string]any{"check": false, "login": false}, status())
+			assert.Equal(t, map[string]any{"altcha_check": false, "altcha_login_check": false}, status())
 			assert.Equal(t, http.StatusNotFound, site.send(http.MethodGet, path, newAltchaAddress(), nil).Status)
 
-			for key, bounds := range map[string][2]int{"AltchaLoginFailures": {0, 100}, "AltchaMaxCounter": {10, 1000}} {
-				for _, value := range []string{fmt.Sprint(bounds[0] - 1), fmt.Sprint(bounds[1] + 1), "", "many", "12.5"} {
+			for key, bounds := range map[string][2]int{
+				"AltchaLoginFailures": {0, 100}, "AltchaLoginAddressFailures": {1, 100}, "AltchaMaxCounter": {10, 1000},
+			} {
+				for _, value := range []string{fmt.Sprint(bounds[0] - 1), fmt.Sprint(bounds[1] + 1), "-1", "", "x", "12.5"} {
 					assert.EqualError(t, model.UpdateOption(key, value), fmt.Sprintf("%s must be a whole number from %d to %d", key, bounds[0], bounds[1]), value)
 					assert.Error(t, model.UpdateOptionsBulk(map[string]string{key: value}), value)
 				}
@@ -860,19 +894,23 @@ func TestAltchaOptions(t *testing.T) {
 				}
 			}
 
+			site.save(t, map[string]string{"AltchaLoginCheckEnabled": "true", "AltchaLoginAddressFailures": "1"})
+			for _, value := range []string{"0", "101", "x"} {
+				require.NoError(t, model.DB.Save(&model.Option{Key: "AltchaLoginAddressFailures", Value: value}).Error)
+				model.InitOptionMap()
+				assert.JSONEq(t, altchaWrongNext, site.login("nobody"+value, "anything", newAltchaAddress()).Body, "a stored value out of range leaves the one in use")
+			}
+
 			site.save(t, map[string]string{"AltchaMaxCounter": "11", "AltchaLoginCheckEnabled": "true"})
-			assert.Equal(t, map[string]any{"check": false, "login": true}, status())
+			assert.Equal(t, map[string]any{"altcha_check": false, "altcha_login_check": true}, status())
 			assert.Equal(t, http.StatusOK, site.send(http.MethodGet, path, newAltchaAddress(), nil).Status)
 			site.save(t, map[string]string{"AltchaCheckEnabled": "true", "AltchaLoginCheckEnabled": "false"})
-			assert.Equal(t, map[string]any{"check": true, "login": false}, status())
+			assert.Equal(t, map[string]any{"altcha_check": true, "altcha_login_check": false}, status())
 
 			address, counters := newAltchaAddress(), map[int]bool{}
-			for i := range 60 {
+			for range 20 {
 				reply := site.send(http.MethodGet, path, address, nil)
 				require.Equal(t, http.StatusOK, reply.Status, reply.Body)
-				if i >= 20 {
-					continue
-				}
 				assert.Contains(t, reply.Header.Get("Cache-Control"), "no-store")
 				var challenge altchalib.Challenge
 				require.NoError(t, common.UnmarshalJsonStr(reply.Body, &challenge))
@@ -889,12 +927,29 @@ func TestAltchaOptions(t *testing.T) {
 				assert.True(t, counter >= 6 && counter <= 11, counter)
 			}
 			assert.Greater(t, len(counters), 1, "the answer is drawn anew")
-			limited := site.send(http.MethodGet, path, address, nil)
-			assert.Equal(t, http.StatusTooManyRequests, limited.Status)
-			assert.NotEmpty(t, limited.Header.Get("Retry-After"))
 
 			site.save(t, map[string]string{"AltchaCheckEnabled": "false"})
 			assert.Equal(t, http.StatusNotFound, site.send(http.MethodGet, path, newAltchaAddress(), nil).Status)
+		})
+	}
+}
+
+func TestAltchaPuzzleBudgetOfAnAddress(t *testing.T) {
+	for _, store := range altchaStores {
+		t.Run(store, func(t *testing.T) {
+			site := newAltchaSite(t, store)
+			site.save(t, map[string]string{"AltchaCheckEnabled": "true"})
+			ask := func(address string) altchaReply {
+				return site.send(http.MethodGet, "/api/altcha/challenge", address, nil)
+			}
+			address := newAltchaAddress()
+			for i := range 300 {
+				require.Equal(t, http.StatusOK, ask(address).Status, "request %d", i+1)
+			}
+			limited := ask(address)
+			assert.Equal(t, http.StatusTooManyRequests, limited.Status)
+			assert.NotEmpty(t, limited.Header.Get("Retry-After"))
+			assert.Equal(t, http.StatusOK, ask(newAltchaAddress()).Status)
 		})
 	}
 }

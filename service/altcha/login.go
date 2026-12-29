@@ -14,8 +14,9 @@ import (
 
 const (
 	loginFailureWindow = 15 * time.Minute
-	// loginFailuresKept is the largest AltchaLoginFailures: older failures of
-	// a key never decide anything.
+	// loginFailuresKept is the largest AltchaLoginFailures and the largest
+	// AltchaLoginAddressFailures: older failures of a key never decide
+	// anything.
 	loginFailuresKept = 100
 
 	loginNameKeyPrefix    = "altcha:login:name:"
@@ -35,10 +36,16 @@ func loginAddressKey(address string) string {
 	return loginAddressKeyPrefix + common.GenerateHMAC("altcha login address:"+address)
 }
 
-// LoginNeedsAnswer reports whether a sign-in has to carry an answer: enough
-// tries failed for the name typed or from the address in the last 15 minutes.
-// It says the same for a name no account has. When the failures cannot be
-// read no answer is asked for.
+// loginLimit is how many failed tries of a key ask the next one for an answer.
+type loginLimit struct {
+	key      string
+	failures int
+}
+
+// LoginNeedsAnswer reports whether a sign-in has to carry an answer: in the
+// last 15 minutes AltchaLoginFailures tries failed for the name typed, or
+// AltchaLoginAddressFailures from the address. It says the same for a name no
+// account has. When the failures cannot be read no answer is asked for.
 func LoginNeedsAnswer(ctx context.Context, name, address string) bool {
 	return loginNeedsAnswer(ctx, name, address, false)
 }
@@ -58,32 +65,32 @@ func loginNeedsAnswer(ctx context.Context, name, address string, failed bool) bo
 		return true
 	}
 	now := time.Now()
-	keys := []string{loginNameKey(name), loginAddressKey(address)}
-	deciding, err := decidingFailures(ctx, keys, int64(current.loginFailures-1), now, failed)
+	limits := []loginLimit{{loginNameKey(name), current.loginFailures}, {loginAddressKey(address), current.loginAddressFailures}}
+	deciding, err := decidingFailures(ctx, limits, now, failed)
 	if err != nil {
 		common.SysError(common.LogText("ALTCHA sign-in failures could not be read, no answer is asked for: %v", err))
 		return false
 	}
-	// The try that reaches the number of failures is still inside the window.
+	// The try that reaches a number of failures is still inside the window.
 	oldest := now.Add(-loginFailureWindow).Unix()
 	return slices.ContainsFunc(deciding, func(at int64) bool { return at > oldest })
 }
 
-// decidingFailures returns, for each key that has one, the time of the
-// failure at index from the newest. With failed, a failure is added first.
-func decidingFailures(ctx context.Context, keys []string, index int64, now time.Time, failed bool) ([]int64, error) {
+// decidingFailures returns, for each key with as many failures as its limit,
+// the time of the oldest of those. With failed, a failure is added first.
+func decidingFailures(ctx context.Context, limits []loginLimit, now time.Time, failed bool) ([]int64, error) {
 	var times []int64
 	if !common.RedisEnabled {
 		loginFailures.Lock()
 		defer loginFailures.Unlock()
-		for _, key := range keys {
-			failures, _ := loginFailures.get(key)
+		for _, limit := range limits {
+			failures, _ := loginFailures.get(limit.key)
 			if failed {
 				failures = append([]int64{now.Unix()}, failures[:min(len(failures), loginFailuresKept-1)]...)
-				loginFailures.put(key, failures, now.Add(loginFailureWindow))
+				loginFailures.put(limit.key, failures, now.Add(loginFailureWindow))
 			}
-			if index < int64(len(failures)) {
-				times = append(times, failures[index])
+			if limit.failures <= len(failures) {
+				times = append(times, failures[limit.failures-1])
 			}
 		}
 		return times, nil
@@ -94,14 +101,14 @@ func decidingFailures(ctx context.Context, keys []string, index int64, now time.
 	ctx, cancel := redisContext(ctx)
 	defer cancel()
 	pipeline := common.RDB.TxPipeline()
-	deciding := make([]*redis.StringCmd, len(keys))
-	for i, key := range keys {
+	deciding := make([]*redis.StringCmd, len(limits))
+	for i, limit := range limits {
 		if failed {
-			pipeline.LPush(ctx, key, now.Unix())
-			pipeline.LTrim(ctx, key, 0, loginFailuresKept-1)
-			pipeline.Expire(ctx, key, loginFailureWindow)
+			pipeline.LPush(ctx, limit.key, now.Unix())
+			pipeline.LTrim(ctx, limit.key, 0, loginFailuresKept-1)
+			pipeline.Expire(ctx, limit.key, loginFailureWindow)
 		}
-		deciding[i] = pipeline.LIndex(ctx, key, index)
+		deciding[i] = pipeline.LIndex(ctx, limit.key, int64(limit.failures-1))
 	}
 	if _, err := pipeline.Exec(ctx); err != nil && !errors.Is(err, redis.Nil) {
 		return nil, err

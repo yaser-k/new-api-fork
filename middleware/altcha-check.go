@@ -13,9 +13,11 @@ const (
 	altchaAnswerHeader = "X-Altcha-Payload"
 
 	// A puzzle costs the server a key derivation, so each client address gets
-	// a number of them in a budget of their own.
+	// a number of them in a budget of their own. It is far above the critical
+	// limit that register, sign-in and reset share for an address, so that it
+	// never stops a sign-up those routes would still take.
 	altchaPuzzleRateLimitMark = "AC"
-	altchaPuzzleMaxRequests   = 60
+	altchaPuzzleMaxRequests   = 300
 	altchaPuzzleDuration      = 10 * 60
 )
 
