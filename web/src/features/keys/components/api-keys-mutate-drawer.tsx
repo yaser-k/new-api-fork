@@ -74,6 +74,7 @@ import {
   translateServerText,
 } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
+import { useAuthStore } from '@/stores/auth-store'
 
 import {
   createApiKey,
@@ -83,6 +84,7 @@ import {
 } from '../api'
 import {
   API_KEY_VALIDATION,
+  DEFAULT_GROUP,
   ERROR_MESSAGES,
   SUCCESS_MESSAGES,
 } from '../constants'
@@ -123,6 +125,7 @@ export function ApiKeysMutateDrawer({
     null
   )
   const defaultUseAutoGroup = status?.default_use_auto_group === true
+  const userGroup = useAuthStore((s) => s.auth.user?.group) ?? ''
 
   // Fetch models
   const { data: modelsData } = useQuery({
@@ -184,6 +187,22 @@ export function ApiKeysMutateDrawer({
         ratio: info.ratio,
       })),
     [groupsData, i18n.language, t]
+  )
+  // A key with the empty group follows its user's group. The form offers that
+  // as its first choice, beside the ratio of the group the account is in.
+  const groupOptions = useMemo<ApiKeyGroupOption[]>(
+    () => [
+      {
+        value: DEFAULT_GROUP,
+        label: t('Follow user group'),
+        desc: t(
+          "The key uses your account's group, and moves with it when that group changes."
+        ),
+        ratio: groups.find((g) => g.value === userGroup)?.ratio,
+      },
+      ...groups,
+    ],
+    [groups, t, userGroup]
   )
   const backendHasAuto = groups.some((g) => g.value === 'auto')
   const availableAutoGroupNames = useMemo(
@@ -456,7 +475,7 @@ export function ApiKeysMutateDrawer({
                     <FormLabel>{t('Group')}</FormLabel>
                     <FormControl>
                       <ApiKeyGroupCombobox
-                        options={groups}
+                        options={groupOptions}
                         value={field.value}
                         onValueChange={(group) => {
                           field.onChange(group)
