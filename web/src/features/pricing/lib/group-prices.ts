@@ -52,19 +52,26 @@ export function hasGroupPrices(model: PricingModel): boolean {
 
 /**
  * The prices a summary of the model shows: those of the chosen group when the
- * model lists it, otherwise those of the group the server heads it with.
+ * model lists it, then those of the viewer's own user group when the model
+ * lists it, otherwise those of the group the server heads it with.
  */
 export function getSummaryGroupPrice(
   model: PricingModel,
   selectedGroup?: string
 ): GroupPrice | undefined {
-  const group =
+  const enableGroups = Array.isArray(model.enable_groups)
+    ? model.enable_groups
+    : []
+  let group = model.headline_group
+  if (
     selectedGroup &&
     selectedGroup !== FILTER_ALL &&
-    Array.isArray(model.enable_groups) &&
-    model.enable_groups.includes(selectedGroup)
-      ? selectedGroup
-      : model.headline_group
+    enableGroups.includes(selectedGroup)
+  ) {
+    group = selectedGroup
+  } else if (model.viewer_group && enableGroups.includes(model.viewer_group)) {
+    group = model.viewer_group
+  }
   return group ? model.group_prices?.[group] : undefined
 }
 
