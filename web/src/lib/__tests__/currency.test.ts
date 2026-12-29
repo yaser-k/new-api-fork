@@ -124,7 +124,28 @@ describe('left-to-right currency symbols', () => {
       formatBillingCurrencyFromUSD(0.003, { ...price, showSymbol: false })
     ).toBe('1,500')
     expect(formatBillingCurrencyFromUSD(0.000075, price)).toBe('37.5 units')
-    expect(getCurrencyLabel()).toBe('Tokens')
+  })
+
+  test('TOKENS mode labels an amount with the interface text for units', () => {
+    useCurrency({ quotaDisplayType: 'TOKENS', quotaPerUnit: 500000 })
+
+    expect(getCurrencyLabel()).toBe('units')
+
+    i18next.addResourceBundle('en', 'translation', { units: 'credits' })
+    try {
+      expect(getCurrencyLabel()).toBe('credits')
+      i18next.addResourceBundle(
+        'en',
+        'translation',
+        { units: 'واحد' },
+        true,
+        true
+      )
+      expect(getCurrencyLabel()).toBe(`${FSI}واحد${PDI}`)
+    } finally {
+      i18next.removeResourceBundle('en', 'translation')
+      i18next.addResourceBundle('en', 'translation', {})
+    }
   })
 
   test('TOKENS mode writes a balance as the whole quota count, grouped, in the digits of the locale', () => {
