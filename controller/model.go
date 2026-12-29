@@ -125,8 +125,9 @@ func init() {
 // built-in channel type, each once, in plugin key order.
 func channelTypePluginModels(channelType int) []string {
 	var models []string
-	for _, plugin := range jsplugin.DefaultRegistry.PluginsByChannelType(channelType) {
-		for _, name := range plugin.Meta.Models {
+	generation := jsplugin.DefaultRegistry.Generation()
+	for _, plugin := range generation.PluginsByChannelType(channelType) {
+		for _, name := range generation.Models(plugin) {
 			if !slices.Contains(models, name) {
 				models = append(models, name)
 			}

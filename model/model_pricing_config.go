@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
@@ -302,7 +303,7 @@ func GetModelPricingSnapshot(names []string) (*ModelPricingSnapshot, error) {
 				configuredValue, overridden := configuredVariants[key]
 				configuredExpr, _ := configuredValue.(string)
 				plugin, exists := generation.Get(key)
-				if !exists || !slices.Contains(plugin.Meta.Models, name) {
+				if !exists || !slices.Contains(generation.Models(plugin), name) {
 					variant := ModelPricingPluginVariant{
 						PluginKey: key, PluginName: key, Configured: configuredExpr,
 						UsageSchema: map[string]jsplugin.UsageFieldSchema{}, Stale: true,
@@ -393,7 +394,7 @@ func GetModelPricingIssues(pluginKey string) ([]ModelPricingIssue, error) {
 	names := make(map[string]bool)
 	for _, plugin := range generation.Plugins() {
 		if pluginKey == "" || plugin.Meta.Key == pluginKey {
-			for _, name := range plugin.Meta.Models {
+			for _, name := range generation.Models(plugin) {
 				if served[name] {
 					names[name] = true
 				}
@@ -460,11 +461,20 @@ func GetModelPricingIssues(pluginKey string) ([]ModelPricingIssue, error) {
 	return issues, nil
 }
 
-// installedTaskPluginModels returns the models declared by the installed version
-// of a plugin: its active override row, or else its built-in. A plugin that is
-// not installed declares none, and neither does a stored source that no longer
+// installedTaskPluginModels returns the models of the installed version of a
+// plugin, declared or added by an administrator: the declared ones are those
+// of its active override row, or else of its built-in. A plugin that is not
+// installed declares none, and neither does a stored source that no longer
 // compiles.
 func installedTaskPluginModels(key string) ([]string, error) {
+	models, err := declaredTaskPluginModels(key)
+	if err != nil {
+		return nil, err
+	}
+	return append(models, setting.GetTaskPluginModels()[key]...), nil
+}
+
+func declaredTaskPluginModels(key string) ([]string, error) {
 	row, err := GetTaskPluginVersion(key, "")
 	if err == nil {
 		loaded, compileErr := jsplugin.CompilePlugin(string(row.Source), jsplugin.Options{Key: row.Key, Version: row.Version})
@@ -519,7 +529,7 @@ func validateModelPricing(name string, values, previous PricingValues) error {
 				return fmt.Errorf("model %s: plugin %s: billing expression is required", name, key)
 			}
 			plugin, exists := generation.Get(key)
-			declared := exists && slices.Contains(plugin.Meta.Models, name)
+			declared := exists && slices.Contains(generation.Models(plugin), name)
 			// An unchanged override stays saveable after its plugin disappears or
 			// stops declaring the model. A sole provider also keeps it after
 			// narrowing its usage profile; relay checks shared models against
