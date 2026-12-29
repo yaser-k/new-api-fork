@@ -23,7 +23,7 @@ import { useTranslation } from 'react-i18next'
 import { CopyButton } from '@/components/copy-button'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardFooter, CardHeader } from '@/components/ui/card'
-import { stripCurrencyIsolates } from '@/lib/currency'
+import { isCurrencyDisplayEnabled, stripCurrencyIsolates } from '@/lib/currency'
 import { getLobeIcon } from '@/lib/lobe-icon'
 import { resolveLocalizedTextString } from '@/lib/localized-text-string'
 import { cn } from '@/lib/utils'
@@ -168,18 +168,27 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
         ),
       }))
     : []
+  const amounts = dynamicSummary
+    ? dynamicSummary.primaryEntries.map(
+        (entry) => entry.formattedRange ?? entry.formatted
+      )
+    : tokenPrices.map((price) => price.amount)
   // Prices share a row only while each fits the narrowest column (88px, about
   // ten monospace characters). Longer ones get a line each, label beside price.
-  const stackPrices = (
-    dynamicSummary
-      ? dynamicSummary.primaryEntries.map(
-          (entry) => entry.formattedRange ?? entry.formatted
-        )
-      : tokenPrices.map((price) => price.amount)
-  ).some((amount) => stripCurrencyIsolates(amount).length > 10)
+  const stackPrices = amounts.some(
+    (amount) => stripCurrencyIsolates(amount).length > 10
+  )
+  // Quota prices carry the unit's words, too wide for a row at times: there the
+  // label may take a line of its own above the price, and a range may break
+  // between its two prices. A currency needs that only past 23 characters
+  // (format marks aside), what the narrowest card holds beside a label.
+  const wrapPrices =
+    !isCurrencyDisplayEnabled() ||
+    amounts.some((amount) => amount.replaceAll(/\p{Cf}/gu, '').length > 23)
   const priceItemClassName = cn(
     'flex min-w-0 gap-1',
-    stackPrices ? 'items-baseline justify-between gap-x-3' : 'flex-col'
+    stackPrices ? 'items-baseline justify-between gap-x-3' : 'flex-col',
+    stackPrices && wrapPrices && 'flex-wrap'
   )
   let priceSummary: ReactNode
   if (dynamicSummary) {
@@ -244,9 +253,20 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
                     </span>
                   )}
                   <span className='flex flex-wrap items-baseline gap-x-1 font-mono text-sm font-semibold tabular-nums'>
-                    <span className='whitespace-nowrap'>
-                      {entry.formattedRange ?? entry.formatted}
-                    </span>
+                    {wrapPrices && entry.formattedBounds ? (
+                      <>
+                        <span className='pe-1 whitespace-nowrap'>
+                          {entry.formattedBounds[0]} –{' '}
+                        </span>
+                        <span className='whitespace-nowrap'>
+                          {entry.formattedBounds[1]}
+                        </span>
+                      </>
+                    ) : (
+                      <span className='whitespace-nowrap'>
+                        {entry.formattedRange ?? entry.formatted}
+                      </span>
+                    )}
                     <span className='text-muted-foreground text-xs font-normal whitespace-nowrap'>
                       {' '}
                       / {unitLabel}
