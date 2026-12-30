@@ -55,6 +55,12 @@ export interface PlanRecord {
    * absent when the group has none or the server is older.
    */
   upgrade_group_labels?: Record<string, string>
+  /**
+   * True when the server does not sell the plan to the user who reads the
+   * list, because the group the user is in already includes the plan's
+   * upgrade group.
+   */
+  included_in_user_group?: boolean
 }
 
 // ============================================================================
