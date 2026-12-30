@@ -701,6 +701,7 @@
   "rate limit check failed (mark=%s): %v": "限流检查失败 (mark=%s): %v",
   "read pricing issues of task plugin %s: %v": "读取任务插件 %s 待处理的价格失败: %v",
   "read response failed from %s: %s": "读取 %s 的响应失败: %s",
+  "reading the contacts of user %d failed: %s": "读取用户 %d 的联系方式失败: %s",
   "ready in %d ms": "启动完成，耗时 %d ms",
   "realtime error: %s": "Realtime 出错: %s",
   "realtime streaming consume quota success, quota: %d": "Realtime 扣费成功，额度: %d",

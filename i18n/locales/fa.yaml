@@ -83,6 +83,7 @@ email.security_event.email_confirmed: "نشانی ایمیل تأیید شد"
 email.security_event.login_linked: "حساب ورود متصل شد: {{.Provider}}"
 email.security_event.login_unlinked: "اتصال حساب ورود قطع شد"
 email.security_event.wechat_linked: "حساب WeChat متصل شد"
+email.security_event.phone_added: "یک شمارۀ همراه به حساب شما اضافه شد"
 
 # Low-quota notices
 notify.quota_low_title: "سهمیۀ شما رو به اتمام است"
