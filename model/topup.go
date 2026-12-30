@@ -23,6 +23,11 @@ type TopUp struct {
 	CreateTime      int64   `json:"create_time"`
 	CompleteTime    int64   `json:"complete_time"`
 	Status          string  `json:"status"`
+	// TopupPrice is, on a plan order's row, the top-up price (payment
+	// currency per US dollar) in effect when the order was placed; Money is
+	// then in US dollars. 0 on a top-up's row and on rows written before it
+	// was kept.
+	TopupPrice float64 `json:"topup_price" gorm:"default:0"`
 }
 
 const (

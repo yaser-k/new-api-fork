@@ -265,6 +265,11 @@ export interface TopupRecord {
   amount: number
   /** Payment amount (actual money paid) */
   money: number
+  /**
+   * On a plan order's row, the top-up price (payment currency per US dollar)
+   * in effect when the order was placed; absent or 0 on older rows
+   */
+  topup_price?: number
   /** Trade/order number */
   trade_no: string
   /** Payment method type */
