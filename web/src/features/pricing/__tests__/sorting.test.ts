@@ -22,7 +22,11 @@ import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import { SORT_OPTIONS } from '../constants'
 import { useFilters } from '../hooks/use-filters'
-import { compareModelUsage, sortModels } from '../lib/filters'
+import {
+  compareModelUsage,
+  filterAndSortModels,
+  sortModels,
+} from '../lib/filters'
 import type { ModelOrder, PricingModel } from '../types'
 
 vi.mock('@tanstack/react-router', async (importOriginal) => ({
@@ -133,6 +137,85 @@ describe('price sorting', () => {
       expect(sortModels(models, sortBy).map((m) => m.model_name)).toEqual(
         expected
       )
+    }
+  )
+})
+
+describe('price sorting with a group chosen', () => {
+  // A row as a customer receives it: prices per group and no ratio.
+  function groupPriced(
+    modelName: string,
+    overrides: Partial<PricingModel>
+  ): PricingModel {
+    return { id: 1, model_name: modelName, quota_type: 0, ...overrides }
+  }
+
+  // Sold in two groups, the dearer one being the headline, beside models sold
+  // in the cheaper group only.
+  const groupModels = [
+    groupPriced('both-groups', {
+      enable_groups: ['default', 'vip'],
+      headline_group: 'default',
+      group_prices: {
+        default: { input: 1, output: 2 },
+        vip: { input: 0.5, output: 1 },
+      },
+    }),
+    groupPriced('vip-only', {
+      enable_groups: ['vip'],
+      headline_group: 'vip',
+      group_prices: { vip: { input: 0.9, output: 1.8 } },
+    }),
+    groupPriced('both-groups-per-call', {
+      quota_type: 1,
+      enable_groups: ['default', 'vip'],
+      headline_group: 'default',
+      group_prices: {
+        default: { per_request: 0.04 },
+        vip: { per_request: 0.01 },
+      },
+    }),
+    groupPriced('vip-only-per-call', {
+      quota_type: 1,
+      enable_groups: ['vip'],
+      headline_group: 'vip',
+      group_prices: { vip: { per_request: 0.03 } },
+    }),
+  ]
+
+  function sortedNames(group: string, sortBy: string): string[] {
+    return filterAndSortModels(groupModels, {
+      search: '',
+      vendor: 'all',
+      group,
+      quotaType: 'all',
+      endpointType: 'all',
+      tag: 'all',
+      sortBy,
+    }).map((m) => m.model_name)
+  }
+
+  test.each([
+    [SORT_OPTIONS.INPUT_PRICE_LOW, ['both-groups', 'vip-only']],
+    [SORT_OPTIONS.OUTPUT_PRICE_HIGH, ['vip-only', 'both-groups']],
+    [
+      SORT_OPTIONS.REQUEST_PRICE_LOW,
+      ['both-groups-per-call', 'vip-only-per-call'],
+    ],
+  ])('%s follows the prices of the chosen group', (sortBy, expected) => {
+    expect(sortedNames('vip', sortBy).slice(0, 2)).toEqual(expected)
+  })
+
+  test.each([
+    [SORT_OPTIONS.INPUT_PRICE_LOW, ['vip-only', 'both-groups']],
+    [
+      SORT_OPTIONS.REQUEST_PRICE_LOW,
+      ['vip-only-per-call', 'both-groups-per-call'],
+    ],
+  ])(
+    '%s keeps the headline prices with no group chosen',
+    (sortBy, expected) => {
+      expect(sortedNames('all', sortBy).slice(0, 2)).toEqual(expected)
     }
   )
 })
