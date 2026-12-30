@@ -147,6 +147,16 @@ func NewStream(c *gin.Context, info *relaycommon.RelayInfo) *Stream {
 }
 
 func (s *Stream) HandleData(c *gin.Context, info *relaycommon.RelayInfo, data string) *types.NewAPIError {
+	// A line that one of the channel's cost readers matched and that is no
+	// Messages stream event is the upstream's own receipt: it is read and
+	// never forwarded.
+	if info.ObserveUpstreamCost(data) {
+		switch gjson.Get(data, "type").Str {
+		case "message_start", "content_block_start", "content_block_delta", "content_block_stop", "message_delta", "message_stop", "ping", "error":
+		default:
+			return nil
+		}
+	}
 	var claudeResponse dto.ClaudeResponse
 	err := common.UnmarshalJsonStr(data, &claudeResponse)
 	if err != nil {
@@ -482,6 +492,7 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 	if claudeError := claudeResponse.GetClaudeError(); claudeError != nil && claudeError.Type != "" {
 		return types.WithClaudeError(*claudeError, http.StatusInternalServerError)
 	}
+	info.ObserveUpstreamCost(string(data))
 	info.ObserveResponseModel(claudeResponse.Model)
 	maybeMarkClaudeRefusal(c, info, claudeResponse.StopReason, claudeResponse.StopDetails, claudeResponse.Usage, len(claudeResponse.Content) > 0)
 	if claudeInfo.Usage == nil {
