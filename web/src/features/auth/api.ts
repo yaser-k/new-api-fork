@@ -54,8 +54,16 @@ import type {
 // Login & Logout
 // ----------------------------------------------------------------------------
 
+// The answer to the proof-of-work check travels in a header of its own.
+function altchaHeader(answer?: string): { headers?: Record<string, string> } {
+  return answer ? { headers: { 'X-Altcha-Payload': answer } } : {}
+}
+
 // User login with username and password
-export async function login(payload: LoginPayload): Promise<LoginResponse> {
+export async function login(
+  payload: LoginPayload,
+  altcha?: string
+): Promise<LoginResponse> {
   const turnstile = payload.turnstile ?? ''
   try {
     let passwordFields:
@@ -77,7 +85,7 @@ export async function login(payload: LoginPayload): Promise<LoginResponse> {
         ...passwordFields,
         ...(payload.language ? { language: payload.language } : {}),
       },
-      { skipAuthRefresh: true }
+      { skipAuthRefresh: true, ...altchaHeader(altcha) }
     )
     if (payload.passwordEncryptionEnabled && !res.data?.success) {
       clearPasswordEncryptionCache()
@@ -166,10 +174,12 @@ function accountMailLanguage(): { language?: string } {
 // Send password reset email
 export async function sendPasswordResetEmail(
   email: string,
-  turnstile?: string
+  turnstile?: string,
+  altcha?: string
 ): Promise<ApiResponse> {
   const res = await api.get('/api/reset_password', {
     params: { email, turnstile, ...accountMailLanguage() },
+    ...altchaHeader(altcha),
   })
   return res.data
 }
@@ -262,11 +272,14 @@ export async function telegramLogin(
 // ----------------------------------------------------------------------------
 
 // User registration. The new account keeps the interface language.
-export async function register(payload: RegisterPayload): Promise<ApiResponse> {
+export async function register(
+  payload: RegisterPayload,
+  altcha?: string
+): Promise<ApiResponse> {
   const res = await api.post(
     `/api/user/register`,
     { ...payload, language: currentInterfaceLanguage() },
-    { params: { turnstile: payload.turnstile ?? '' } }
+    { params: { turnstile: payload.turnstile ?? '' }, ...altchaHeader(altcha) }
   )
   return res.data
 }
@@ -274,10 +287,12 @@ export async function register(payload: RegisterPayload): Promise<ApiResponse> {
 // Send email verification code
 export async function sendEmailVerification(
   email: string,
-  turnstile?: string
+  turnstile?: string,
+  altcha?: string
 ): Promise<ApiResponse> {
   const res = await api.get('/api/verification', {
     params: { email, turnstile, ...accountMailLanguage() },
+    ...altchaHeader(altcha),
   })
   return res.data
 }
@@ -285,10 +300,12 @@ export async function sendEmailVerification(
 // Send the sign-up code to a phone number
 export async function sendPhoneVerification(
   payload: { phone: string; invite_token?: string; language?: string },
-  turnstile?: string
+  turnstile?: string,
+  altcha?: string
 ): Promise<ApiResponse<{ resend_after?: number; code_length?: number }>> {
   const res = await api.post('/api/verification/phone', payload, {
     params: { turnstile: turnstile ?? '' },
+    ...altchaHeader(altcha),
   })
   return res.data
 }

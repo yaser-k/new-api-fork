@@ -73,6 +73,7 @@ export interface BindEmailPayload {
 export interface LoginResponse {
   success: boolean
   message: string
+  code?: string
   data?: LoginResult
 }
 
@@ -85,6 +86,7 @@ export interface Login2FAResponse {
 export interface ApiResponse<T = unknown> {
   success: boolean
   message: string
+  code?: string
   data?: T
 }
 
@@ -122,6 +124,7 @@ export interface SystemStatus {
     WeChatAccountQRCodeImageURL?: string
     turnstile_check?: boolean
     turnstile_site_key?: string
+    altcha_check?: boolean
     email_verification?: boolean
     register_phone_required?: boolean
     register_phone_hint?: string
@@ -172,6 +175,8 @@ export interface SystemStatus {
   WeChatAccountQRCodeImageURL?: string
   turnstile_check?: boolean
   turnstile_site_key?: string
+  /** Sign-up, code and reset requests need a proof-of-work answer */
+  altcha_check?: boolean
   email_verification?: boolean
   /** Sign-up asks for a phone number no other account holds */
   register_phone_required?: boolean

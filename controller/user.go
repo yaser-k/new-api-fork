@@ -17,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/service/altcha"
 	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -78,6 +79,10 @@ func Login(c *gin.Context) {
 	}
 	username := loginRequest.Username
 	password := loginRequest.Password
+	ctx, address := c.Request.Context(), c.ClientIP()
+	if altcha.LoginNeedsAnswer(ctx, username, address) && !middleware.PassAltcha(c) {
+		return
+	}
 	if common.PasswordLoginEncryptionEnabled {
 		if loginRequest.PasswordEncrypted == "" || loginRequest.EncryptionKeyID == "" {
 			common.ApiErrorT(c, "Invalid parameters")
@@ -85,7 +90,8 @@ func Login(c *gin.Context) {
 		}
 		password, err = common.DecryptPassword(loginRequest.PasswordEncrypted, loginRequest.EncryptionKeyID)
 		if err != nil {
-			common.ApiErrorT(c, "Username or password is incorrect, or user has been banned")
+			// No password was tried, so this is no failed try.
+			writeWrongCredentials(c, altcha.LoginNeedsAnswer(ctx, username, address))
 			return
 		}
 	}
@@ -106,13 +112,26 @@ func Login(c *gin.Context) {
 		case errors.Is(err, model.ErrUserEmptyCredentials):
 			common.ApiErrorT(c, "Invalid parameters")
 		default:
-			common.ApiErrorT(c, "Username or password is incorrect, or user has been banned")
+			// A wrong name, a wrong password and a banned account count alike.
+			writeWrongCredentials(c, altcha.LoginFailed(ctx, username, address))
 		}
 		return
 	}
+	altcha.LoginSucceeded(ctx, username)
 
 	c.Set(phoneCodeLanguageKey, loginRequest.Language)
 	setupLogin(&user, nil, c)
+}
+
+// writeWrongCredentials refuses a sign-in without saying what was wrong. The
+// page prepares an ALTCHA answer when the next try needs one.
+func writeWrongCredentials(c *gin.Context, nextNeedsAnswer bool) {
+	message := common.NewMessage("Username or password is incorrect, or user has been banned")
+	if nextNeedsAnswer {
+		common.ApiErrorStatus(c, http.StatusOK, message, gin.H{"data": gin.H{"altcha_required": true}})
+		return
+	}
+	common.ApiError(c, message)
 }
 
 // loginMethodFromContext 根据请求路径推导登录方式，用于登录审计日志。
