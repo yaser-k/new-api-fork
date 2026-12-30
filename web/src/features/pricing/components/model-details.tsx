@@ -57,6 +57,7 @@ import {
 } from '@/features/performance-metrics/lib/format'
 import { PluginIcon } from '@/features/task-plugins/components/plugin-icon'
 import { useIsAdmin } from '@/hooks/use-admin'
+import { isCurrencyDisplayEnabled } from '@/lib/currency'
 import { getLobeIcon } from '@/lib/lobe-icon'
 import { resolveLocalizedTextString } from '@/lib/localized-text-string'
 import { requireServerSuccess } from '@/lib/server-error-message'
@@ -1298,6 +1299,12 @@ function ProviderGroupPricingSection(
       groupRatioMultiplier: 1,
       usageSchema,
     })
+    // A quota price carries the unit's words. One column of them fits a phone
+    // beside the conditions when lines may break; more columns scroll sideways.
+    const tierCellsWrap =
+      !isCurrencyDisplayEnabled() &&
+      priceFields.length === 1 &&
+      '[&_td_*]:whitespace-normal'
     const formattedPricesByGroup = new Map(
       availableGroups.map((group) => {
         const options = {
@@ -1356,7 +1363,7 @@ function ProviderGroupPricingSection(
                 </div>
                 <StaticDataTable
                   className='rounded-none border-0'
-                  tableClassName='text-sm'
+                  tableClassName={cn('text-sm', tierCellsWrap)}
                   headerRowClassName='hover:bg-transparent'
                   data={dynamicTiers}
                   getRowKey={(tier, tierIndex) =>
