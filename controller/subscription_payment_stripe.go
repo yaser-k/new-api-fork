@@ -74,8 +74,8 @@ func SubscriptionRequestStripePay(c *gin.Context) {
 	}
 
 	params := &stripe.CheckoutSessionParams{
-		SuccessURL: stripe.String(paymentReturnPath("/wallet")),
-		CancelURL:  stripe.String(paymentReturnPath("/wallet")),
+		SuccessURL: stripe.String(paymentReturnPath("/credit")),
+		CancelURL:  stripe.String(paymentReturnPath("/credit")),
 		LineItems: []*stripe.CheckoutSessionLineItemParams{
 			{
 				Price:    stripe.String(plan.StripePriceId),
