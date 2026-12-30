@@ -104,3 +104,29 @@ describe('SummaryCards balance locale', () => {
     expect(screen.queryByText(/۱۲/)).not.toBeInTheDocument()
   })
 })
+
+describe('the button on the balance card', () => {
+  afterEach(() => i18next.removeResourceBundle('en', 'translation'))
+
+  it('goes by the name the menu gives the page', async () => {
+    i18next.addResourceBundle('en', 'translation', {
+      Wallet: 'Balance page',
+      Wallet_nav: 'Buy a plan',
+    })
+    await renderSummaryCards()
+
+    expect(
+      await screen.findByRole('button', { name: 'Buy a plan' })
+    ).toHaveAttribute('href', '/billing')
+    expect(screen.queryByText('Balance page')).not.toBeInTheDocument()
+  })
+
+  it('goes by the name of the page where the menu has none of its own', async () => {
+    i18next.addResourceBundle('en', 'translation', { Wallet: 'Balance page' })
+    await renderSummaryCards()
+
+    expect(
+      await screen.findByRole('button', { name: 'Balance page' })
+    ).toHaveAttribute('href', '/billing')
+  })
+})
