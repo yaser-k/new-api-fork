@@ -8030,6 +8030,8 @@
     "Zhipu": "智譜",
     "Zhipu GLM": "智譜GLM",
     "Zhipu V4": "智譜 V4",
-    "Zoom": "縮放"
+    "Zoom": "縮放",
+    "The days of order history must be a whole number from 0 to {{max}}, 0 for no limit": "訂單歷史天數必須是 0 到 {{max}} 的整數，0 表示不限",
+    "The order payment lookup address must be empty or a full http or https address": "訂單付款查詢位址必須為空，或為完整的 http 或 https 位址"
   }
 }

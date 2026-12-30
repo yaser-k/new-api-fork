@@ -8030,6 +8030,8 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom"
+    "Zoom": "Zoom",
+    "The days of order history must be a whole number from 0 to {{max}}, 0 for no limit": "Số ngày của lịch sử đơn hàng phải là số nguyên từ 0 đến {{max}}, 0 là không giới hạn",
+    "The order payment lookup address must be empty or a full http or https address": "Địa chỉ tra cứu thanh toán đơn hàng phải để trống hoặc là địa chỉ http hoặc https đầy đủ"
   }
 }

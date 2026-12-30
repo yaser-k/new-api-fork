@@ -8030,6 +8030,8 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom"
+    "Zoom": "Zoom",
+    "The days of order history must be a whole number from 0 to {{max}}, 0 for no limit": "Число дней истории заказов должно быть целым от 0 до {{max}}, 0 — без ограничения",
+    "The order payment lookup address must be empty or a full http or https address": "Адрес запроса оплат заказов должен быть пустым или полным адресом http или https"
   }
 }

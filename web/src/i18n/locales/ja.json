@@ -8030,6 +8030,8 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V 4",
-    "Zoom": "ズーム"
+    "Zoom": "ズーム",
+    "The days of order history must be a whole number from 0 to {{max}}, 0 for no limit": "注文履歴の日数は 0 から {{max}} までの整数で指定してください。0 は無制限です",
+    "The order payment lookup address must be empty or a full http or https address": "注文の支払い照会アドレスは空にするか、http または https の完全なアドレスを指定してください"
   }
 }

@@ -8030,6 +8030,8 @@
     "Zhipu": "智谱",
     "Zhipu GLM": "智谱GLM",
     "Zhipu V4": "智谱 V4",
-    "Zoom": "缩放"
+    "Zoom": "缩放",
+    "The days of order history must be a whole number from 0 to {{max}}, 0 for no limit": "订单历史天数必须是 0 到 {{max}} 的整数，0 表示不限",
+    "The order payment lookup address must be empty or a full http or https address": "订单付款查询地址必须为空，或为完整的 http 或 https 地址"
   }
 }
