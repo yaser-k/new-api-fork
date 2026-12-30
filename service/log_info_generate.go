@@ -224,6 +224,10 @@ func appendBillingInfo(relayInfo *relaycommon.RelayInfo, other *model.LogOther) 
 		if relayInfo.SubscriptionPostDelta != 0 {
 			other.SetPublic("subscription_post_delta", relayInfo.SubscriptionPostDelta)
 		}
+		// wallet_charged: what the subscription could not cover of the settlement delta, charged to the balance
+		if relayInfo.SubscriptionWalletCharged > 0 {
+			other.SetPublic("subscription_wallet_charged", relayInfo.SubscriptionWalletCharged)
+		}
 		if relayInfo.SubscriptionPlanId != 0 {
 			other.SetPublic("subscription_plan_id", relayInfo.SubscriptionPlanId)
 		}
@@ -248,8 +252,9 @@ func appendBillingInfo(relayInfo *relaycommon.RelayInfo, other *model.LogOther) 
 		if consumed > 0 {
 			other.SetPublic("subscription_consumed", consumed)
 		}
-		// Wallet quota is not deducted when billed from subscription.
-		other.SetPublic("wallet_quota_deducted", 0)
+		// Wallet quota is not deducted when billed from subscription, except for
+		// what the subscription could not cover at settlement.
+		other.SetPublic("wallet_quota_deducted", relayInfo.SubscriptionWalletCharged)
 	}
 }
 

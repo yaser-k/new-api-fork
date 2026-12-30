@@ -132,6 +132,7 @@ func TestBillingSessionSubscriptionSettleOverrunSwitchesPlanAndRejects(t *testin
 		fullDelta         = int64(actualQuota - preConsume)
 		requestsPerPlan   = 7
 		lastAppliedDelta  = planTotal - int64(requestsPerPlan-1)*int64(actualQuota) - int64(preConsume)
+		uncoveredPerPlan  = requestsPerPlan*actualQuota - int(planTotal)
 	)
 
 	seedUser(t, userID, 0)
@@ -177,10 +178,12 @@ func TestBillingSessionSubscriptionSettleOverrunSwitchesPlanAndRejects(t *testin
 			assert.Equal(t, int64(preConsume)+lastAppliedDelta, snap["subscription_consumed"])
 			assert.Equal(t, int64(0), snap["subscription_remain"])
 			assert.Equal(t, planTotal, snap["subscription_used"])
+			assert.Equal(t, int64(uncoveredPerPlan), snap["subscription_wallet_charged"])
 		}
 	}
 	assert.Equal(t, planTotal, getSubscriptionUsed(t, subA.Id))
 	assert.Zero(t, getSubscriptionUsed(t, subB.Id))
+	assert.Equal(t, -uncoveredPerPlan, getUserQuota(t, userID), "the balance owes what plan A could not cover")
 
 	// Requests 8..14 automatically switch to subscription B and exhaust it.
 	for i := range requestsPerPlan {
@@ -201,6 +204,8 @@ func TestBillingSessionSubscriptionSettleOverrunSwitchesPlanAndRejects(t *testin
 
 	// Token quota still accounts for the full actual cost of all 14 completed requests.
 	assert.Equal(t, tokenInitialQuota-2*requestsPerPlan*actualQuota, getTokenRemainQuota(t, tokenID))
+	// So do the two plans and the balance together.
+	assert.Equal(t, -2*uncoveredPerPlan, getUserQuota(t, userID))
 }
 
 func TestPostConsumeQuotaRejectsSubscriptionOverrun(t *testing.T) {
@@ -434,5 +439,317 @@ func TestBillingSessionSubscriptionWithNoEndDate(t *testing.T) {
 		assert.Equal(t, "exhausted", got.Status)
 		assert.Equal(t, planTotal, got.AmountUsed, "the ended row takes nothing back")
 		assert.Equal(t, int64(2), returnedLogRows(t, userID))
+	})
+}
+
+// A settlement above what the subscription still holds: the subscription pays
+// what it held and the balance pays the rest, once.
+func TestBillingSessionSettlementAboveSubscriptionRemainder(t *testing.T) {
+	setupSubscriptionSettleTables(t)
+
+	const (
+		planTotal   = int64(1_000)
+		usedBefore  = int64(900)
+		reservation = 20
+		actualQuota = 500
+		tokenQuota  = 10_000
+		covered     = planTotal - usedBefore // the reservation and 80 units of the difference
+		uncovered   = actualQuota - int(covered)
+	)
+	seedPlan := func(t *testing.T, userID int, used int64, allowWalletOverflow bool, noEndDate bool) *model.UserSubscription {
+		t.Helper()
+		sub := seedSubscriptionPlanAndInstance(t, userID, planTotal, used, allowWalletOverflow, time.Hour)
+		if noEndDate {
+			require.NoError(t, model.DB.Model(&model.SubscriptionPlan{}).Where("id = ?", sub.PlanId).Update("duration_unit", "none").Error)
+			require.NoError(t, model.DB.Model(&model.UserSubscription{}).Where("id = ?", sub.Id).Update("end_time", 0).Error)
+		}
+		return sub
+	}
+	loadSubscription := func(t *testing.T, id int) model.UserSubscription {
+		t.Helper()
+		var sub model.UserSubscription
+		require.NoError(t, model.DB.Where("id = ?", id).First(&sub).Error)
+		return sub
+	}
+	reserve := func(t *testing.T, userID int, preference string, amount int) (*gin.Context, *relaycommon.RelayInfo) {
+		t.Helper()
+		seedToken(t, userID, userID, fmt.Sprintf("sk-sub-remainder-%d", userID), tokenQuota)
+		info := &relaycommon.RelayInfo{
+			RequestId:       fmt.Sprintf("req-sub-remainder-%d", userID),
+			UserId:          userID,
+			TokenId:         userID,
+			TokenKey:        fmt.Sprintf("sk-sub-remainder-%d", userID),
+			OriginModelName: "test-model",
+			UserSetting: dto.UserSetting{
+				BillingPreference:   preference,
+				QuotaWarningEnabled: common.GetPointer(false),
+			},
+		}
+		c := newBillingTestContext(t)
+		require.Nil(t, PreConsumeBilling(c, amount, info))
+		require.Equal(t, BillingSourceSubscription, info.BillingSource)
+		return c, info
+	}
+	billingFields := func(info *relaycommon.RelayInfo) map[string]any {
+		other := model.NewLogOther()
+		appendBillingInfo(info, other)
+		return other.Snapshot()
+	}
+	failWritesOn := func(t *testing.T, table string, id int) (lift func()) {
+		t.Helper()
+		trigger := fmt.Sprintf("fail_%s_update_%d", table, id)
+		require.NoError(t, model.DB.Exec(fmt.Sprintf(
+			"CREATE TRIGGER %s BEFORE UPDATE ON %s WHEN OLD.id = %d BEGIN SELECT RAISE(ABORT, 'forced write failure'); END;",
+			trigger, table, id)).Error)
+		lift = func() { model.DB.Exec("DROP TRIGGER IF EXISTS " + trigger) }
+		t.Cleanup(lift)
+		return lift
+	}
+
+	charged := []struct {
+		name                string
+		userID              int
+		preference          string
+		balance             int
+		allowWalletOverflow bool
+		noEndDate           bool
+	}{
+		{name: "a dated plan and a balance that can pay", userID: 931, preference: "subscription_first", balance: 10_000, allowWalletOverflow: true},
+		{name: "a dated plan and an empty balance", userID: 932, preference: "subscription_first", allowWalletOverflow: true},
+		{name: "a plan with no end date", userID: 933, preference: "subscription_first", balance: 10_000, allowWalletOverflow: true, noEndDate: true},
+		{name: "a plan with no end date and an empty balance", userID: 934, preference: "subscription_first", allowWalletOverflow: true, noEndDate: true},
+		{name: "the subscription only preference", userID: 935, preference: "subscription_only", balance: 10_000, allowWalletOverflow: true},
+		{name: "a plan whose reservations never fall back to the balance", userID: 936, preference: "subscription_first", balance: 10_000},
+	}
+	for _, tc := range charged {
+		t.Run(tc.name, func(t *testing.T) {
+			truncate(t)
+			seedUser(t, tc.userID, tc.balance)
+			sub := seedPlan(t, tc.userID, usedBefore, tc.allowWalletOverflow, tc.noEndDate)
+			c, info := reserve(t, tc.userID, tc.preference, reservation)
+
+			// The counters below read the rows the settlement writes.
+			require.Equal(t, usedBefore+reservation, getSubscriptionUsed(t, sub.Id))
+			require.Equal(t, tc.balance, getUserQuota(t, tc.userID))
+			require.Equal(t, tokenQuota-reservation, getTokenRemainQuota(t, tc.userID))
+
+			require.NoError(t, SettleBilling(c, info, actualQuota))
+			assertChargedOnce := func(step string) {
+				chargedToSubscription := getSubscriptionUsed(t, sub.Id) - usedBefore
+				chargedToBalance := tc.balance - getUserQuota(t, tc.userID)
+				assert.Equal(t, covered, chargedToSubscription, step)
+				assert.Equal(t, uncovered, chargedToBalance, step)
+				assert.Equal(t, int64(actualQuota), chargedToSubscription+int64(chargedToBalance), step)
+				assert.Equal(t, tokenQuota-actualQuota, getTokenRemainQuota(t, tc.userID), step)
+
+				fields := billingFields(info)
+				assert.Equal(t, int64(uncovered), fields["subscription_wallet_charged"], step)
+				assert.Equal(t, int64(uncovered), fields["wallet_quota_deducted"], step)
+				assert.Equal(t, covered-reservation, fields["subscription_post_delta"], step)
+				assert.Equal(t, covered, fields["subscription_consumed"], step)
+				assert.Equal(t, planTotal, fields["subscription_used"], step)
+				assert.Equal(t, int64(0), fields["subscription_remain"], step)
+			}
+			assertChargedOnce("the settlement")
+
+			require.NoError(t, info.Billing.Settle(actualQuota))
+			assertChargedOnce("a second settlement")
+
+			info.Billing.Refund(c)
+			require.NoError(t, ShutdownAccounting(time.Minute))
+			assertChargedOnce("a refund after the settlement")
+
+			got := loadSubscription(t, sub.Id)
+			if !tc.noEndDate {
+				assert.Equal(t, "active", got.Status)
+				assert.Positive(t, got.EndTime)
+				return
+			}
+			assert.Equal(t, "exhausted", got.Status, "the plan with no end date ends at the settlement that spends its last unit")
+			assert.Positive(t, got.EndTime)
+		})
+	}
+
+	unchanged := []struct {
+		name        string
+		userID      int
+		used        int64
+		reservation int
+		actualQuota int
+		wantDelta   int64
+	}{
+		{name: "a settlement the subscription covers", userID: 941, used: 100, reservation: 20, actualQuota: 500, wantDelta: 480},
+		{name: "a settlement that spends exactly the last unit", userID: 942, used: 480, reservation: 20, actualQuota: 520, wantDelta: 500},
+		{name: "a settlement below the reservation", userID: 943, used: 100, reservation: 300, actualQuota: 100, wantDelta: -200},
+	}
+	for _, tc := range unchanged {
+		t.Run("the balance is untouched by "+tc.name, func(t *testing.T) {
+			const balance = 10_000
+			truncate(t)
+			seedUser(t, tc.userID, balance)
+			sub := seedPlan(t, tc.userID, tc.used, true, false)
+			c, info := reserve(t, tc.userID, "subscription_first", tc.reservation)
+			require.Equal(t, tc.used+int64(tc.reservation), getSubscriptionUsed(t, sub.Id))
+
+			require.NoError(t, SettleBilling(c, info, tc.actualQuota))
+
+			usedAfter := tc.used + int64(tc.actualQuota)
+			assert.Equal(t, usedAfter, getSubscriptionUsed(t, sub.Id))
+			assert.Equal(t, balance, getUserQuota(t, tc.userID))
+			assert.Equal(t, tokenQuota-tc.actualQuota, getTokenRemainQuota(t, tc.userID))
+			// The row's billing fields, whole: nothing is added to a covered settlement.
+			want, err := common.Marshal(map[string]any{
+				"billing_source":            BillingSourceSubscription,
+				"billing_preference":        "subscription_first",
+				"subscription_id":           sub.Id,
+				"subscription_pre_consumed": int64(tc.reservation),
+				"subscription_post_delta":   tc.wantDelta,
+				"subscription_plan_id":      sub.PlanId,
+				"subscription_plan_title":   fmt.Sprintf("Plan-%d", planTotal),
+				"subscription_total":        planTotal,
+				"subscription_used":         usedAfter,
+				"subscription_remain":       planTotal - usedAfter,
+				"subscription_consumed":     int64(tc.actualQuota),
+				"wallet_quota_deducted":     0,
+			})
+			require.NoError(t, err)
+			got, err := common.Marshal(billingFields(info))
+			require.NoError(t, err)
+			assert.JSONEq(t, string(want), string(got))
+		})
+	}
+
+	t.Run("requests in flight together are each charged in full", func(t *testing.T) {
+		const (
+			userID       = 951
+			balance      = 50_000_000
+			total        = int64(2_500_000)
+			used         = int64(2_400_000)
+			perReserve   = 2_000
+			perActual    = 2_000_000
+			inFlight     = 10
+			wholeCost    = int64(inFlight * perActual)
+			heldByPlan   = total - used
+			tokenInitial = 1_000_000_000
+		)
+		truncate(t)
+		seedUser(t, userID, balance)
+		seedToken(t, userID, userID, "sk-sub-in-flight", tokenInitial)
+		sub := seedSubscriptionPlanAndInstance(t, userID, total, used, true, time.Hour)
+		require.NoError(t, model.DB.Model(&model.SubscriptionPlan{}).Where("id = ?", sub.PlanId).Update("duration_unit", "none").Error)
+		require.NoError(t, model.DB.Model(&model.UserSubscription{}).Where("id = ?", sub.Id).Update("end_time", 0).Error)
+
+		// Every request has reserved before the first one settles.
+		infos := make([]*relaycommon.RelayInfo, 0, inFlight)
+		for i := range inFlight {
+			info := &relaycommon.RelayInfo{
+				RequestId:       fmt.Sprintf("req-sub-in-flight-%d", i),
+				UserId:          userID,
+				TokenId:         userID,
+				TokenKey:        "sk-sub-in-flight",
+				OriginModelName: "test-model",
+				UserSetting: dto.UserSetting{
+					BillingPreference:   "subscription_first",
+					QuotaWarningEnabled: common.GetPointer(false),
+				},
+			}
+			require.Nil(t, PreConsumeBilling(newBillingTestContext(t), perReserve, info), "request %d reserves from the subscription", i)
+			require.Equal(t, BillingSourceSubscription, info.BillingSource)
+			infos = append(infos, info)
+		}
+		require.Equal(t, used+int64(inFlight*perReserve), getSubscriptionUsed(t, sub.Id))
+		require.Equal(t, balance, getUserQuota(t, userID))
+
+		var rowsChargedToBalance int64
+		for _, info := range infos {
+			require.NoError(t, SettleBilling(newBillingTestContext(t), info, perActual))
+			if units, ok := billingFields(info)["subscription_wallet_charged"].(int64); ok {
+				rowsChargedToBalance += units
+			}
+		}
+
+		got := loadSubscription(t, sub.Id)
+		chargedToSubscription := got.AmountUsed - used
+		chargedToBalance := int64(balance - getUserQuota(t, userID))
+		assert.Equal(t, heldByPlan, chargedToSubscription, "the subscription paid what it held")
+		assert.Equal(t, wholeCost-heldByPlan, chargedToBalance, "the balance paid the rest")
+		assert.Equal(t, wholeCost, chargedToSubscription+chargedToBalance, "every unit of the cost is charged to the subscription or to the balance")
+		assert.Equal(t, chargedToBalance, rowsChargedToBalance, "the rows say what the balance paid")
+		assert.Equal(t, tokenInitial-int(wholeCost), getTokenRemainQuota(t, userID))
+		assert.Equal(t, "exhausted", got.Status)
+		assert.Positive(t, got.EndTime)
+	})
+
+	t.Run("the balance is charged through batched writes too", func(t *testing.T) {
+		const userID, balance = 952, 10_000
+		truncate(t)
+		seedUser(t, userID, balance)
+		sub := seedPlan(t, userID, usedBefore, true, false)
+		c, info := reserve(t, userID, "subscription_first", reservation)
+
+		common.BatchUpdateEnabled = true
+		t.Cleanup(func() {
+			model.FlushBatchUpdates()
+			common.BatchUpdateEnabled = false
+		})
+		require.NoError(t, SettleBilling(c, info, actualQuota))
+		assert.Equal(t, planTotal, getSubscriptionUsed(t, sub.Id))
+		assert.Equal(t, balance, getUserQuota(t, userID), "the charge waits in the batch")
+		assert.Equal(t, int64(uncovered), billingFields(info)["subscription_wallet_charged"])
+
+		model.FlushBatchUpdates()
+		assert.Equal(t, balance-uncovered, getUserQuota(t, userID))
+		assert.Equal(t, tokenQuota-actualQuota, getTokenRemainQuota(t, userID))
+	})
+
+	t.Run("a settlement repeated after its key quota write failed charges the balance once", func(t *testing.T) {
+		const userID, balance = 961, 10_000
+		truncate(t)
+		seedUser(t, userID, balance)
+		sub := seedPlan(t, userID, usedBefore, true, false)
+		c, info := reserve(t, userID, "subscription_first", reservation)
+
+		lift := failWritesOn(t, "tokens", userID)
+		require.Error(t, SettleBilling(c, info, actualQuota))
+		assert.Equal(t, planTotal, getSubscriptionUsed(t, sub.Id))
+		assert.Equal(t, balance-uncovered, getUserQuota(t, userID))
+		assert.Equal(t, tokenQuota-reservation, getTokenRemainQuota(t, userID), "the forced failure kept the key's quota as it was")
+
+		lift()
+		require.NoError(t, info.Billing.Settle(actualQuota))
+		info.Billing.Refund(c)
+		require.NoError(t, ShutdownAccounting(time.Minute))
+		assert.Equal(t, planTotal, getSubscriptionUsed(t, sub.Id))
+		assert.Equal(t, balance-uncovered, getUserQuota(t, userID))
+		assert.Equal(t, int64(uncovered), billingFields(info)["subscription_wallet_charged"])
+	})
+
+	t.Run("a settlement repeated after its balance write failed completes once", func(t *testing.T) {
+		const userID, balance = 962, 10_000
+		truncate(t)
+		seedUser(t, userID, balance)
+		sub := seedPlan(t, userID, usedBefore, true, false)
+		c, info := reserve(t, userID, "subscription_first", reservation)
+
+		lift := failWritesOn(t, "users", userID)
+		require.Error(t, SettleBilling(c, info, actualQuota))
+		assert.Equal(t, planTotal, getSubscriptionUsed(t, sub.Id), "the subscription has paid its part")
+		assert.Equal(t, balance, getUserQuota(t, userID), "the forced failure kept the balance as it was")
+		fields := billingFields(info)
+		assert.Equal(t, covered, fields["subscription_consumed"])
+		assert.NotContains(t, fields, "subscription_wallet_charged")
+
+		// The subscription's part is committed, so a refund gives nothing back.
+		info.Billing.Refund(c)
+		require.NoError(t, ShutdownAccounting(time.Minute))
+		assert.Equal(t, planTotal, getSubscriptionUsed(t, sub.Id))
+
+		lift()
+		require.NoError(t, info.Billing.Settle(actualQuota))
+		require.NoError(t, info.Billing.Settle(actualQuota))
+		assert.Equal(t, planTotal, getSubscriptionUsed(t, sub.Id))
+		assert.Equal(t, balance-uncovered, getUserQuota(t, userID))
+		assert.Equal(t, tokenQuota-actualQuota, getTokenRemainQuota(t, userID))
+		assert.Equal(t, int64(uncovered), billingFields(info)["subscription_wallet_charged"])
 	})
 }

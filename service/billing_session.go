@@ -34,6 +34,7 @@ type BillingSession struct {
 	extraReserved    int    // 发送前补充预扣的额度（订阅退款时需要单独回滚）
 	trusted          bool   // 是否命中信任额度旁路
 	fundingSettled   bool   // funding.Settle 已成功，资金来源已提交
+	uncoveredSettled bool   // what the subscription could not cover at settlement has been charged to the balance
 	settled          bool   // Settle 全部完成（资金 + 令牌）
 	refunded         bool   // Refund 已调用
 	lang             string // 请求声明的语言，为空表示未声明
@@ -63,11 +64,27 @@ func (s *BillingSession) Settle(actualQuota int) error {
 		return nil
 	}
 	// 1) 调整资金来源（仅在尚未提交时执行，防止重复调用）
+	sub, _ := s.funding.(*SubscriptionFunding)
 	if !s.fundingSettled {
 		if err := s.funding.Settle(delta); err != nil {
 			return err
 		}
 		s.fundingSettled = true
+		// 更新 relayInfo 上的订阅 PostDelta（用于日志），按实际生效的差额计
+		if sub != nil {
+			s.relayInfo.SubscriptionPostDelta += sub.settledDelta
+		}
+	}
+	// What the subscription could not cover of a positive delta is owed from
+	// the balance. fundingSettled already keeps Refund away, and a Settle that
+	// is called again after this step failed repeats this step alone.
+	if sub != nil && !s.uncoveredSettled {
+		charged, err := chargeWalletForUncoveredSettlement(sub.userId, sub.subscriptionId, delta, sub.settledDelta)
+		if err != nil {
+			return err
+		}
+		s.uncoveredSettled = true
+		s.relayInfo.SubscriptionWalletCharged += int64(charged)
 	}
 	// 2) 调整令牌额度
 	var tokenErr error
@@ -82,10 +99,6 @@ func (s *BillingSession) Settle(actualQuota int) error {
 			common.SysLog(common.LogText("error adjusting token quota after funding settled (userId=%d, tokenId=%d, delta=%d): %s",
 				s.relayInfo.UserId, s.relayInfo.TokenId, delta, tokenErr.Error()))
 		}
-	}
-	// 3) 更新 relayInfo 上的订阅 PostDelta（用于日志），按实际生效的差额计
-	if sub, ok := s.funding.(*SubscriptionFunding); ok {
-		s.relayInfo.SubscriptionPostDelta += sub.settledDelta
 	}
 	s.settled = true
 	return tokenErr
@@ -378,6 +391,7 @@ func (s *BillingSession) syncRelayInfo() {
 		info.SubscriptionId = sub.subscriptionId
 		info.SubscriptionPreConsumed = sub.preConsumed + int64(s.extraReserved)
 		info.SubscriptionPostDelta = 0
+		info.SubscriptionWalletCharged = 0
 		info.SubscriptionAmountTotal = sub.AmountTotal
 		info.SubscriptionAmountUsedAfterPreConsume = sub.AmountUsedAfter + int64(s.extraReserved)
 		info.SubscriptionPlanId = sub.PlanId

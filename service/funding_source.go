@@ -2,8 +2,10 @@ package service
 
 import (
 	"errors"
+	"fmt"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 )
 
@@ -133,6 +135,28 @@ func (s *SubscriptionFunding) Settle(delta int) error {
 	}
 	s.settledDelta = applied
 	return nil
+}
+
+// chargeWalletForUncoveredSettlement takes from the user's balance the part of a
+// positive settlement delta that the subscription did not apply, and returns
+// the units taken. The work is done and its cost is owed whatever the account's
+// billing preference is, so the balance may go below zero, as it may at the
+// settlement of a wallet request. The caller makes sure it runs once for a
+// settlement.
+func chargeWalletForUncoveredSettlement(userId int, subscriptionId int, delta int, applied int64) (int, error) {
+	if delta <= 0 || applied >= int64(delta) {
+		return 0, nil
+	}
+	// A subscription never gives units back on a positive delta, so the
+	// uncovered part is at most the delta itself.
+	uncovered := int(min(int64(delta)-applied, int64(delta)))
+	if err := model.DecreaseUserQuota(userId, uncovered, false); err != nil {
+		return 0, fmt.Errorf("subscription %d covered %d of a settlement delta of %d, charging the rest to the balance of user %d failed: %w",
+			subscriptionId, applied, delta, userId, err)
+	}
+	common.SysLog(common.LogText("subscription %d covered %d of a settlement delta of %d, %d quota charged to the balance of user %d",
+		subscriptionId, applied, delta, uncovered, userId))
+	return uncovered, nil
 }
 
 func (s *SubscriptionFunding) Refund() error {
