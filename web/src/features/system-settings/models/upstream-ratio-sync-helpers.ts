@@ -200,10 +200,13 @@ export function getSyncExpressionPricing(
       lines: BILLING_PRICING_VARS.flatMap((variable) => {
         const price = variable.field && tier[variable.field]
         if (typeof price !== 'number') return []
+        const amount = formatSyncPriceAmount(price, currency)
         return [
           {
             label: t(variable.shortLabel),
-            value: formatSyncPriceAmount(price, currency),
+            // A second-unit price (vid_sec) is per second, not per 1M tokens.
+            value:
+              variable.unit === 'second' ? `${amount}/${t('second')}` : amount,
           },
         ]
       }),
