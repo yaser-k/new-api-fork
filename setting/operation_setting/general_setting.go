@@ -1,6 +1,9 @@
 package operation_setting
 
-import "github.com/QuantumNous/new-api/setting/config"
+import (
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting/config"
+)
 
 // 额度展示类型
 const (
@@ -27,7 +30,15 @@ type GeneralSetting struct {
 	// Groups that showing every group never adds to the pricing page. A viewer
 	// who may use one of them still sees it.
 	PricingHiddenGroups []string `json:"pricing_hidden_groups"`
+	// Display names of groups on the pricing page, by group and then by
+	// interface language code, such as {"standard": {"en": "Standard"}}.
+	// Display only: a group keeps its name everywhere else.
+	PricingGroupLabels map[string]map[string]string `json:"pricing_group_labels"`
 }
+
+// PricingGroupLabelsOptionKey is the option that stores the pricing page's
+// group display names.
+const PricingGroupLabelsOptionKey = "general_setting.pricing_group_labels"
 
 // 默认配置
 var generalSetting = GeneralSetting{
@@ -39,6 +50,7 @@ var generalSetting = GeneralSetting{
 	CustomCurrencyExchangeRate: 1.0,
 	PricingShowAllGroups:       false,
 	PricingHiddenGroups:        []string{},
+	PricingGroupLabels:         map[string]map[string]string{},
 }
 
 func init() {
@@ -60,6 +72,26 @@ func IsPricingShowAllGroups() bool {
 // pricing page leaves out.
 func GetPricingHiddenGroups() []string {
 	return generalSetting.PricingHiddenGroups
+}
+
+// GetPricingGroupLabels returns the pricing page's group display names, by
+// group and then by interface language code.
+func GetPricingGroupLabels() map[string]map[string]string {
+	return generalSetting.PricingGroupLabels
+}
+
+// ValidatePricingGroupLabelsJSON refuses group display names that are not a
+// JSON object of groups, each an object of labels by language code.
+func ValidatePricingGroupLabelsJSON(value string) error {
+	var labels map[string]map[string]string
+	valid := common.GetJsonType(common.RawMessage(value)) == "object" && common.UnmarshalJsonStr(value, &labels) == nil
+	for _, groupLabels := range labels {
+		valid = valid && groupLabels != nil
+	}
+	if !valid {
+		return common.NewMessage("Pricing group labels must be a JSON object of groups, each an object of labels by language code")
+	}
+	return nil
 }
 
 // IsCurrencyDisplay 是否以货币形式展示（美元或人民币）
