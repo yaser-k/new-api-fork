@@ -83,6 +83,17 @@ func providerTestEndpoint(meta jsplugin.Meta, toggles map[string]bool, requestPa
 	return "", false
 }
 
+// channelTestEndpointPath returns the path a channel test asks for the endpoint
+// type an administrator picked. ok is false for a type without a path and for
+// a video request, which starts a billable job: such a test keeps its default.
+func channelTestEndpointPath(endpointType string) (path string, ok bool) {
+	if constant.EndpointType(endpointType) == constant.EndpointTypeOpenAIVideo {
+		return "", false
+	}
+	info, ok := common.GetDefaultEndpointInfo(constant.EndpointType(endpointType))
+	return info.Path, ok
+}
+
 func resolveChannelTestUserID(c *gin.Context) (int, error) {
 	if c != nil {
 		if userID := c.GetInt("id"); userID > 0 {
@@ -149,8 +160,8 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 
 	// 如果指定了端点类型，使用指定的端点类型
 	if endpointType != "" {
-		if endpointInfo, ok := common.GetDefaultEndpointInfo(constant.EndpointType(endpointType)); ok {
-			requestPath = endpointInfo.Path
+		if endpointPath, ok := channelTestEndpointPath(endpointType); ok {
+			requestPath = endpointPath
 		}
 	} else {
 		// 如果没有指定端点类型，使用原有的自动检测逻辑

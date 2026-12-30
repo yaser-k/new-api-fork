@@ -180,9 +180,10 @@ func declaredEndpointNames(raw string) ([]string, error) {
 		return names, nil
 	case map[string]any:
 		names := make([]string, 0, len(endpoints))
-		for endpoint := range endpoints {
+		for endpoint, details := range endpoints {
 			endpoint = strings.TrimSpace(endpoint)
-			if endpoint == "" {
+			// null takes a type off the model instead of declaring it.
+			if endpoint == "" || details == nil {
 				continue
 			}
 			names = append(names, endpoint)
