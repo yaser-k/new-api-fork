@@ -43,6 +43,18 @@ export interface CurrencyConfig {
   customCurrencyExchangeRate: number
 }
 
+/** How the site names and derives the amounts a person pays. */
+export interface PaymentDisplayConfig {
+  /** Name of the currency payments are made in, per interface language */
+  currencyNames: Record<string, string>
+  /** Show a subscription plan's price as its US dollar price times topupPrice */
+  planPriceByTopupPrice: boolean
+  /** What one US dollar of balance costs, in the payment currency */
+  topupPrice: number
+  /** Tax shown on every amount to pay, in percent; 0 shows none */
+  taxPercent: number
+}
+
 export interface SystemConfig {
   systemName: string
   logo: string
@@ -56,6 +68,14 @@ export interface SystemConfig {
    * site charges in its own currency and for editors of the site's values.
    */
   siteCurrency: CurrencyConfig
+  payment: PaymentDisplayConfig
+}
+
+export const DEFAULT_PAYMENT_DISPLAY_CONFIG: PaymentDisplayConfig = {
+  currencyNames: {},
+  planPriceByTopupPrice: false,
+  topupPrice: 1,
+  taxPercent: 0,
 }
 
 export const DEFAULT_CURRENCY_CONFIG: CurrencyConfig = {
@@ -106,6 +126,7 @@ export const useSystemConfigStore = create<SystemConfigState>()(
         logo: DEFAULT_LOGO,
         currency: { ...DEFAULT_CURRENCY_CONFIG },
         siteCurrency: { ...DEFAULT_CURRENCY_CONFIG },
+        payment: { ...DEFAULT_PAYMENT_DISPLAY_CONFIG },
       },
       loading: true,
       loadedLogoUrl: DEFAULT_LOGO,
