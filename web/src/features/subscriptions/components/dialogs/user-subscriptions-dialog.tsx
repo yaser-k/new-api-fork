@@ -61,7 +61,7 @@ import {
   deleteUserSubscription,
   resetUserSubscriptionsByPlan,
 } from '../../api'
-import { formatTimestamp } from '../../lib'
+import { formatTimestamp, hasNoEndDate } from '../../lib'
 import type { PlanRecord, UserSubscriptionRecord } from '../../types'
 
 interface Props {
@@ -92,6 +92,16 @@ function SubscriptionStatusBadge(props: {
     return (
       <StatusBadge
         label={props.t('Invalidated')}
+        variant='neutral'
+        copyable={false}
+      />
+    )
+  }
+  // Its quota was used up, which ended it: it had no end date.
+  if (props.sub.status === 'exhausted') {
+    return (
+      <StatusBadge
+        label={props.t('Exhausted')}
         variant='neutral'
         copyable={false}
       />
@@ -331,7 +341,10 @@ export function UserSubscriptionsDialog(props: Props) {
                           {formatTimestamp(sub.start_time, locale)}
                         </div>
                         <div title={formatGregorianTitle(sub.end_time, locale)}>
-                          {t('End')}: {formatTimestamp(sub.end_time, locale)}
+                          {t('End')}:{' '}
+                          {hasNoEndDate(sub)
+                            ? t('No time limit')
+                            : formatTimestamp(sub.end_time, locale)}
                         </div>
                       </div>
                     )
