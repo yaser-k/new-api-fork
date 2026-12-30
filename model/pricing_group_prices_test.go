@@ -5,10 +5,24 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// syncVideoUsageSchema is a video plugin's usage schema: seconds and videos
+// to price, and the resolution, mode and option a price can depend on.
+var syncVideoUsageSchema = map[string]jsplugin.UsageFieldSchema{
+	"seconds": {Type: "number", Unit: "second", Description: jsplugin.LocalizedText{"en": "Video generation unit price", "zh": "视频生成单价"}},
+	"videos": {Type: "number", Unit: "count", Description: jsplugin.LocalizedText{"en": "Per-video generation unit price"},
+		UnitLabel: jsplugin.LocalizedText{"en": "video"}},
+	"resolution": {Enum: []string{"NONE", "480P", "720P"}, Description: jsplugin.LocalizedText{"en": "Output video resolution"}},
+	"tier": {Enum: []string{"NONE", "STD", "PRO"}, Description: jsplugin.LocalizedText{"en": "Generation mode"},
+		EnumLabels: map[string]jsplugin.LocalizedText{"PRO": {"en": "Pro"}}},
+	"modifier": {Enum: []string{"NONE", "AUDIO", "JOB"}},
+}
 
 func groupPricesJSON(t *testing.T, row GroupPricing) string {
 	t.Helper()
@@ -93,7 +107,47 @@ func TestGroupPricingExpressionHeadlines(t *testing.T) {
 			name: "price by plugin task usage",
 			row: Pricing{BillingMode: "tiered_expr", BillingExpr: `tier("base", u("seconds") * 0.1)`,
 				BillingUsageSchema: map[string]jsplugin.UsageFieldSchema{"seconds": {Type: "number", Unit: "second"}}},
+			want: `{"standard":{"task_usage":true,"task_tiers":[{"unit_prices":[{"field":"seconds","price":0.2,"unit":"second"}]}]}}`,
+		},
+		{
+			name: "price per second by resolution, labelled by the plugin",
+			row: Pricing{BillingMode: "tiered_expr",
+				BillingExpr: `(u("resolution") == "480P" ? tier("480p", u("seconds") * 0.017) : tier("720p", u("seconds") * 0.034)) * (param("audio") == true ? 1.5 : 1)`,
+				BillingUsageSchema: syncVideoUsageSchema},
+			want: `{"standard":{"task_usage":true,"task_tiers":[
+				{"conditions":[{"field":"resolution","value":"480P","field_label":{"en":"Output video resolution"}}],
+				 "unit_prices":[{"field":"seconds","price":0.034,"unit":"second","label":{"en":"Video generation unit price","zh":"视频生成单价"}}]},
+				{"unit_prices":[{"field":"seconds","price":0.068,"unit":"second","label":{"en":"Video generation unit price","zh":"视频生成单价"}}]}],
+				"request_rules":[{"condition":"param(\"audio\") == true","multiplier":1.5}]}}`,
+		},
+		{
+			name: "price per video by mode, through the one plugin that prices the model",
+			row: Pricing{BillingPluginVariants: []PricingPluginVariant{{PluginKey: "a", BillingMode: "tiered_expr",
+				BillingExpr:        `u("tier") == "PRO" && u("modifier") == "JOB" ? tier("pro+job", u("videos") * 0.5) : tier("std+job", u("videos") * 0.25)`,
+				BillingUsageSchema: syncVideoUsageSchema}}},
+			want: `{"standard":{"task_usage":true,"task_tiers":[
+				{"conditions":[{"field":"tier","value":"PRO","field_label":{"en":"Generation mode"},"value_label":{"en":"Pro"}},
+				               {"field":"modifier","value":"JOB"}],
+				 "unit_prices":[{"field":"videos","price":1,"unit":"count","label":{"en":"Per-video generation unit price"},"unit_label":{"en":"video"}}]},
+				{"unit_prices":[{"field":"videos","price":0.5,"unit":"count","label":{"en":"Per-video generation unit price"},"unit_label":{"en":"video"}}]}]}}`,
+		},
+		{
+			name: "plugin task price the page cannot list",
+			row: Pricing{BillingMode: "tiered_expr", BillingExpr: `tier("base", u("seconds") * (u("resolution") == "720P" ? 0.4 : 0.2))`,
+				BillingUsageSchema: syncVideoUsageSchema},
 			want: `{"standard":{"task_usage":true}}`,
+		},
+		{
+			name: "per-call price of an image model",
+			row: Pricing{QuotaType: 1, ModelPrice: 0.02,
+				SupportedEndpointTypes: []constant.EndpointType{constant.EndpointTypeImageGeneration}},
+			want: `{"standard":{"per_request":0.04,"per_image":true}}`,
+		},
+		{
+			name: "per-call price of a chat model",
+			row: Pricing{QuotaType: 1, ModelPrice: 0.02,
+				SupportedEndpointTypes: []constant.EndpointType{constant.EndpointTypeOpenAI, constant.EndpointTypeImageGeneration}},
+			want: `{"standard":{"per_request":0.04}}`,
 		},
 		{
 			name: "plugin task prices beside a per-call price",
@@ -123,4 +177,35 @@ func TestGroupPricingExpressionHeadlines(t *testing.T) {
 			assert.JSONEq(t, tc.want, groupPricesJSON(t, rows[0]))
 		})
 	}
+}
+
+// A model priced per image lists its keyed prices beside its own price, each
+// at the group's ratio: keys whose parts are sorted as billing sorts them,
+// surcharges over a size, and the edits route's prices.
+func TestGroupPricingKeyedImagePrices(t *testing.T) {
+	saved := ratio_setting.ModelPrice2JSONString()
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(saved)) })
+	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{
+		"image-model":0.04,
+		"image-model#HIGH+1024X1024":0.17,
+		"image-model#1024X1024":0.06,
+		"image-model#FAST":0.05,
+		"image-model#OVER_2610000PX":0.01,
+		"image-model#EDITS":0.05,
+		"image-model#EDITS#1024X1024":0.07,
+		"other-model#1024X1024":0.5}`))
+
+	rows := GroupPricingFor([]Pricing{
+		{ModelName: "image-model", QuotaType: 1, ModelPrice: 0.04, EnableGroup: []string{"standard"}},
+		{ModelName: "token-model", ModelRatio: 1, EnableGroup: []string{"standard"}},
+	}, map[string]float64{"standard": 0.5}, []string{"standard"}, time.Now())
+	require.Len(t, rows, 2)
+	assert.JSONEq(t, `{"standard":{"per_request":0.02,"per_image":true,"image_prices":[
+		{"key":"1024X1024","per_image":0.03},
+		{"key":"1024X1024+HIGH","per_image":0.085},
+		{"key":"FAST","per_image":0.025},
+		{"over_pixels":2610000,"per_image":0.005},
+		{"edits":true,"per_image":0.025},
+		{"key":"1024X1024","edits":true,"per_image":0.035}]}}`, groupPricesJSON(t, rows[0]))
+	assert.JSONEq(t, `{"standard":{"input":1,"output":0}}`, groupPricesJSON(t, rows[1]), "another model's keys are not its own")
 }

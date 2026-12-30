@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
@@ -860,6 +861,71 @@ func (s *priceTestReservation) GetPreConsumedQuota() int { return s.held }
 func (s *priceTestReservation) Reserve(quota int) error  { s.held = max(s.held, quota); return nil }
 
 func (s *priceTestReservation) ReserveBeforeSubmit(quota int) error { return s.Reserve(quota) }
+
+// TestModelPriceHelperBillsImageEditsByTheirOwnRow covers a model whose
+// upstream prices edits apart from generations: the edits route bills by
+// <model>#EDITS, whatever kind of row it is, and every other route, or a
+// model without the row, bills as before.
+func TestModelPriceHelperBillsImageEditsByTheirOwnRow(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	saved := map[string]string{}
+	require.NoError(t, config.GlobalConfig.SaveToDB(func(key, value string) error {
+		saved[key] = value
+		return nil
+	}))
+	savedPrices, savedRatios := ratio_setting.ModelPrice2JSONString(), ratio_setting.ModelRatio2JSONString()
+	t.Cleanup(func() {
+		require.NoError(t, config.GlobalConfig.LoadFromDB(saved))
+		require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(savedPrices))
+		require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(savedRatios))
+	})
+	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"edit-priced":0.03,"edit-priced#EDITS":0.05,"edit-ratio":0.03,"edit-expr":0.03,"same-price":0.03}`))
+	require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(`{"edit-ratio#EDITS":2.5}`))
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		"billing_setting.billing_mode": `{"edit-expr#EDITS":"tiered_expr"}`,
+		"billing_setting.billing_expr": `{"edit-expr#EDITS":"tier(\"edits\", p * 2)"}`,
+	}))
+
+	for _, tc := range []struct {
+		name, model    string
+		mode           int
+		wantBilling    string
+		wantUsePrice   bool
+		wantModelPrice float64
+		wantModelRatio float64
+		wantTier       string
+	}{
+		{name: "edits route, edits price", model: "edit-priced", mode: relayconstant.RelayModeImagesEdits, wantBilling: "edit-priced#EDITS", wantUsePrice: true, wantModelPrice: 0.05},
+		{name: "generations route, the model's price", model: "edit-priced", mode: relayconstant.RelayModeImagesGenerations, wantBilling: "edit-priced", wantUsePrice: true, wantModelPrice: 0.03},
+		{name: "edits route, a ratio row", model: "edit-ratio", mode: relayconstant.RelayModeImagesEdits, wantBilling: "edit-ratio#EDITS", wantModelPrice: -1, wantModelRatio: 2.5},
+		{name: "edits route, an expression row", model: "edit-expr", mode: relayconstant.RelayModeImagesEdits, wantBilling: "edit-expr#EDITS", wantTier: "edits"},
+		{name: "edits route of a model without the row", model: "same-price", mode: relayconstant.RelayModeImagesEdits, wantBilling: "same-price", wantUsePrice: true, wantModelPrice: 0.03},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/images/edits", nil)
+			ctx.Set("group", "default")
+			info := &relaycommon.RelayInfo{
+				OriginModelName: tc.model, RelayMode: tc.mode, UserGroup: "default", UsingGroup: "default",
+				Request:             &dto.ImageRequest{Model: tc.model, Prompt: "p"},
+				BillingRequestInput: &billingexpr.RequestInput{Body: []byte(`{"model":"` + tc.model + `","prompt":"p"}`)},
+			}
+
+			priceData, err := ModelPriceHelper(ctx, info, 1000, &types.TokenCountMeta{})
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantBilling, info.GetBillingModelName())
+			if tc.wantTier != "" {
+				require.NotNil(t, info.TieredBillingSnapshot)
+				assert.Equal(t, tc.wantTier, info.TieredBillingSnapshot.EstimatedTier)
+				return
+			}
+			assert.Equal(t, tc.wantUsePrice, priceData.UsePrice)
+			assert.Equal(t, tc.wantModelPrice, priceData.ModelPrice)
+			assert.Equal(t, tc.wantModelRatio, priceData.ModelRatio)
+		})
+	}
+}
 
 func TestModelPriceHelperTieredRunErrorOfPublicPriceModelNamesNoExpression(t *testing.T) {
 	gin.SetMode(gin.TestMode)
