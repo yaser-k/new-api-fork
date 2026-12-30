@@ -262,6 +262,7 @@ func TestRecalculateTaskQuota_SubscriptionOverrunCapsPlan(t *testing.T) {
 	RecalculateTaskQuota(ctx, task, actualQuota, common.NewMessage("subscription overrun settle"))
 
 	assert.Equal(t, int64(1000), getSubscriptionUsed(t, sub.Id))
+	assert.Equal(t, -(actualQuota - preConsumed - 50), getUserQuota(t, userID), "the balance owes what the plan could not cover")
 	assert.Equal(t, actualQuota, task.Quota)
 	assert.Equal(t, actualQuota, getTaskQuota(t, task.ID))
 	assert.Equal(t, tokenRemain-(actualQuota-preConsumed), getTokenRemainQuota(t, tokenID))
@@ -274,6 +275,9 @@ func TestRecalculateTaskQuota_SubscriptionOverrunCapsPlan(t *testing.T) {
 	require.NotNil(t, log)
 	assert.Equal(t, model.LogTypeConsume, log.Type)
 	assert.Equal(t, actualQuota-preConsumed, log.Quota)
+	var other map[string]any
+	require.NoError(t, common.UnmarshalJsonStr(log.Other, &other))
+	assert.EqualValues(t, actualQuota-preConsumed-50, other["subscription_wallet_charged"])
 }
 
 func TestBillingSessionSubscriptionWithNoEndDate(t *testing.T) {
@@ -752,4 +756,73 @@ func TestBillingSessionSettlementAboveSubscriptionRemainder(t *testing.T) {
 		assert.Equal(t, tokenQuota-actualQuota, getTokenRemainQuota(t, userID))
 		assert.Equal(t, int64(uncovered), billingFields(info)["subscription_wallet_charged"])
 	})
+}
+
+// A task that completes above its reservation settles like a request: the
+// subscription pays what it still holds and the balance pays the rest.
+func TestRecalculateTaskQuotaAboveSubscriptionRemainder(t *testing.T) {
+	setupSubscriptionSettleTables(t)
+	ctx := context.Background()
+
+	const (
+		planTotal   = int64(1_000)
+		preConsumed = 50
+		actualQuota = 200
+		balance     = 10_000
+		tokenRemain = 5_000
+	)
+	cases := []struct {
+		name        string
+		id          int
+		used        int64
+		noEndDate   bool
+		wantUsed    int64
+		wantCharged int
+		wantStatus  string
+	}{
+		{name: "a dated plan", id: 971, used: 950, wantUsed: 1_000, wantCharged: 100, wantStatus: "active"},
+		{name: "a plan with no end date", id: 972, used: 950, noEndDate: true, wantUsed: 1_000, wantCharged: 100, wantStatus: "exhausted"},
+		{name: "a difference the plan covers", id: 973, used: 500, wantUsed: 650, wantStatus: "active"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			truncate(t)
+			seedUser(t, tc.id, balance)
+			seedToken(t, tc.id, tc.id, fmt.Sprintf("sk-sub-task-%d", tc.id), tokenRemain)
+			seedChannel(t, tc.id)
+			sub := seedSubscriptionPlanAndInstance(t, tc.id, planTotal, tc.used, true, time.Hour)
+			if tc.noEndDate {
+				require.NoError(t, model.DB.Model(&model.SubscriptionPlan{}).Where("id = ?", sub.PlanId).Update("duration_unit", "none").Error)
+				require.NoError(t, model.DB.Model(&model.UserSubscription{}).Where("id = ?", sub.Id).Update("end_time", 0).Error)
+			}
+			seedChargedAccounting(t, tc.id, tc.id, tc.id, preConsumed, 1)
+			task := makeTask(tc.id, tc.id, preConsumed, tc.id, BillingSourceSubscription, sub.Id)
+			require.NoError(t, model.DB.Create(task).Error)
+
+			RecalculateTaskQuota(ctx, task, actualQuota, common.NewMessage("task settled above its reservation"))
+
+			var got model.UserSubscription
+			require.NoError(t, model.DB.Where("id = ?", sub.Id).First(&got).Error)
+			chargedToSubscription := got.AmountUsed - tc.used
+			chargedToBalance := balance - getUserQuota(t, tc.id)
+			assert.Equal(t, tc.wantUsed, got.AmountUsed)
+			assert.Equal(t, tc.wantCharged, chargedToBalance)
+			assert.Equal(t, int64(actualQuota-preConsumed), chargedToSubscription+int64(chargedToBalance), "every unit of the difference is charged to the subscription or to the balance")
+			assert.Equal(t, tc.wantStatus, got.Status)
+			assert.Equal(t, actualQuota, getTaskQuota(t, task.ID))
+			assert.Equal(t, tokenRemain-(actualQuota-preConsumed), getTokenRemainQuota(t, tc.id))
+
+			log := getLastLog(t)
+			require.NotNil(t, log)
+			assert.Equal(t, model.LogTypeConsume, log.Type)
+			assert.Equal(t, actualQuota-preConsumed, log.Quota)
+			var other map[string]any
+			require.NoError(t, common.UnmarshalJsonStr(log.Other, &other))
+			if tc.wantCharged == 0 {
+				assert.NotContains(t, other, "subscription_wallet_charged")
+				return
+			}
+			assert.EqualValues(t, tc.wantCharged, other["subscription_wallet_charged"])
+		})
+	}
 }
