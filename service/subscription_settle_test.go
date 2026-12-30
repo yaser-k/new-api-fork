@@ -17,6 +17,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func setupSubscriptionSettleTables(t *testing.T) {
@@ -64,6 +65,27 @@ func newBillingTestContext(t *testing.T) *gin.Context {
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 	return c
+}
+
+// failWritesOn makes every update of one row fail until lift is called.
+func failWritesOn(t *testing.T, table string, id int) (lift func()) {
+	t.Helper()
+	trigger := fmt.Sprintf("fail_%s_update_%d", table, id)
+	require.NoError(t, model.DB.Exec(fmt.Sprintf(
+		"CREATE TRIGGER %s BEFORE UPDATE ON %s WHEN OLD.id = %d BEGIN SELECT RAISE(ABORT, 'forced write failure'); END;",
+		trigger, table, id)).Error)
+	lift = func() { model.DB.Exec("DROP TRIGGER IF EXISTS " + trigger) }
+	t.Cleanup(lift)
+	return lift
+}
+
+// removeSubscriptionRow deletes a subscription's row and proves it is gone.
+func removeSubscriptionRow(t *testing.T, id int) {
+	t.Helper()
+	require.NoError(t, model.DB.Where("id = ?", id).Delete(&model.UserSubscription{}).Error)
+	var rows int64
+	require.NoError(t, model.DB.Unscoped().Model(&model.UserSubscription{}).Where("id = ?", id).Count(&rows).Error)
+	require.Zero(t, rows)
 }
 
 func TestSettleUserSubscriptionDelta(t *testing.T) {
@@ -499,16 +521,6 @@ func TestBillingSessionSettlementAboveSubscriptionRemainder(t *testing.T) {
 		appendBillingInfo(info, other)
 		return other.Snapshot()
 	}
-	failWritesOn := func(t *testing.T, table string, id int) (lift func()) {
-		t.Helper()
-		trigger := fmt.Sprintf("fail_%s_update_%d", table, id)
-		require.NoError(t, model.DB.Exec(fmt.Sprintf(
-			"CREATE TRIGGER %s BEFORE UPDATE ON %s WHEN OLD.id = %d BEGIN SELECT RAISE(ABORT, 'forced write failure'); END;",
-			trigger, table, id)).Error)
-		lift = func() { model.DB.Exec("DROP TRIGGER IF EXISTS " + trigger) }
-		t.Cleanup(lift)
-		return lift
-	}
 
 	charged := []struct {
 		name                string
@@ -756,6 +768,69 @@ func TestBillingSessionSettlementAboveSubscriptionRemainder(t *testing.T) {
 		assert.Equal(t, tokenQuota-actualQuota, getTokenRemainQuota(t, userID))
 		assert.Equal(t, int64(uncovered), billingFields(info)["subscription_wallet_charged"])
 	})
+
+	t.Run("a settlement whose subscription row is gone takes the whole difference from the balance", func(t *testing.T) {
+		const userID, balance = 963, 10_000
+		const difference = actualQuota - reservation
+		truncate(t)
+		seedUser(t, userID, balance)
+		sub := seedPlan(t, userID, usedBefore, true, false)
+		c, info := reserve(t, userID, "subscription_first", reservation)
+		require.Equal(t, usedBefore+reservation, getSubscriptionUsed(t, sub.Id))
+		require.Equal(t, balance, getUserQuota(t, userID))
+		require.Equal(t, tokenQuota-reservation, getTokenRemainQuota(t, userID))
+		removeSubscriptionRow(t, sub.Id)
+
+		require.NoError(t, SettleBilling(c, info, actualQuota))
+		assertOwedOnce := func(step string) {
+			assert.Equal(t, difference, balance-getUserQuota(t, userID), step)
+			assert.Equal(t, tokenQuota-actualQuota, getTokenRemainQuota(t, userID), step)
+			fields := billingFields(info)
+			assert.Equal(t, int64(difference), fields["subscription_wallet_charged"], step)
+			assert.Equal(t, int64(difference), fields["wallet_quota_deducted"], step)
+			assert.Equal(t, int64(reservation), fields["subscription_consumed"], step)
+			assert.NotContains(t, fields, "subscription_post_delta", step)
+		}
+		assertOwedOnce("the settlement")
+
+		require.NoError(t, info.Billing.Settle(actualQuota))
+		assertOwedOnce("a second settlement")
+
+		info.Billing.Refund(c)
+		require.NoError(t, ShutdownAccounting(time.Minute))
+		assertOwedOnce("a refund after the settlement")
+	})
+
+	t.Run("a settlement below the reservation whose subscription row is gone still fails", func(t *testing.T) {
+		const userID, balance, reserved, actual = 964, 10_000, 300, 100
+		truncate(t)
+		seedUser(t, userID, balance)
+		sub := seedPlan(t, userID, 100, true, false)
+		c, info := reserve(t, userID, "subscription_first", reserved)
+		removeSubscriptionRow(t, sub.Id)
+
+		require.ErrorIs(t, SettleBilling(c, info, actual), gorm.ErrRecordNotFound)
+		assert.Equal(t, balance, getUserQuota(t, userID))
+		assert.Equal(t, tokenQuota-reserved, getTokenRemainQuota(t, userID))
+		assert.NotContains(t, billingFields(info), "subscription_wallet_charged")
+	})
+
+	t.Run("a settlement whose subscription write fails for another reason is still an error", func(t *testing.T) {
+		const userID, balance = 965, 10_000
+		truncate(t)
+		seedUser(t, userID, balance)
+		sub := seedPlan(t, userID, usedBefore, true, false)
+		c, info := reserve(t, userID, "subscription_first", reservation)
+
+		failWritesOn(t, "user_subscriptions", sub.Id)
+		err := SettleBilling(c, info, actualQuota)
+		require.Error(t, err)
+		require.NotErrorIs(t, err, gorm.ErrRecordNotFound)
+		assert.Equal(t, usedBefore+reservation, getSubscriptionUsed(t, sub.Id), "the forced failure kept the subscription as it was")
+		assert.Equal(t, balance, getUserQuota(t, userID))
+		assert.Equal(t, tokenQuota-reservation, getTokenRemainQuota(t, userID))
+		assert.NotContains(t, billingFields(info), "subscription_wallet_charged")
+	})
 }
 
 // A task that completes above its reservation settles like a request: the
@@ -825,4 +900,65 @@ func TestRecalculateTaskQuotaAboveSubscriptionRemainder(t *testing.T) {
 			assert.EqualValues(t, tc.wantCharged, other["subscription_wallet_charged"])
 		})
 	}
+
+	seedTask := func(t *testing.T, id int, taskQuota int) (*model.UserSubscription, *model.Task) {
+		t.Helper()
+		truncate(t)
+		seedUser(t, id, balance)
+		seedToken(t, id, id, fmt.Sprintf("sk-sub-task-%d", id), tokenRemain)
+		seedChannel(t, id)
+		sub := seedSubscriptionPlanAndInstance(t, id, planTotal, 500, true, time.Hour)
+		seedChargedAccounting(t, id, id, id, taskQuota, 1)
+		task := makeTask(id, id, taskQuota, id, BillingSourceSubscription, sub.Id)
+		require.NoError(t, model.DB.Create(task).Error)
+		return sub, task
+	}
+	assertNothingSettled := func(t *testing.T, id int, task *model.Task, taskQuota int) {
+		t.Helper()
+		assert.Equal(t, balance, getUserQuota(t, id))
+		assert.Equal(t, tokenRemain, getTokenRemainQuota(t, id))
+		assert.Equal(t, taskQuota, getTaskQuota(t, task.ID))
+		assert.Nil(t, getLastLog(t))
+	}
+
+	t.Run("a task whose subscription row is gone takes the whole difference from the balance", func(t *testing.T) {
+		const id, difference = 974, actualQuota - preConsumed
+		sub, task := seedTask(t, id, preConsumed)
+		require.Equal(t, int64(500), getSubscriptionUsed(t, sub.Id))
+		removeSubscriptionRow(t, sub.Id)
+
+		RecalculateTaskQuota(ctx, task, actualQuota, common.NewMessage("task settled above its reservation"))
+
+		assert.Equal(t, difference, balance-getUserQuota(t, id))
+		assert.Equal(t, tokenRemain-difference, getTokenRemainQuota(t, id))
+		assert.Equal(t, actualQuota, getTaskQuota(t, task.ID))
+		log := getLastLog(t)
+		require.NotNil(t, log)
+		assert.Equal(t, model.LogTypeConsume, log.Type)
+		assert.Equal(t, difference, log.Quota)
+		var other map[string]any
+		require.NoError(t, common.UnmarshalJsonStr(log.Other, &other))
+		assert.EqualValues(t, difference, other["subscription_wallet_charged"])
+	})
+
+	t.Run("a task below its reservation whose subscription row is gone settles nothing", func(t *testing.T) {
+		const id, taskQuota = 975, 300
+		sub, task := seedTask(t, id, taskQuota)
+		removeSubscriptionRow(t, sub.Id)
+
+		RecalculateTaskQuota(ctx, task, 100, common.NewMessage("task settled below its reservation"))
+
+		assertNothingSettled(t, id, task, taskQuota)
+	})
+
+	t.Run("a task whose subscription write fails for another reason settles nothing", func(t *testing.T) {
+		const id = 976
+		sub, task := seedTask(t, id, preConsumed)
+		failWritesOn(t, "user_subscriptions", sub.Id)
+
+		RecalculateTaskQuota(ctx, task, actualQuota, common.NewMessage("task settled above its reservation"))
+
+		assert.Equal(t, int64(500), getSubscriptionUsed(t, sub.Id), "the forced failure kept the subscription as it was")
+		assertNothingSettled(t, id, task, preConsumed)
+	})
 }

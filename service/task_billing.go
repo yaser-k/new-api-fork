@@ -122,7 +122,7 @@ func taskIsSubscription(task *model.Task) bool {
 // the user's balance was charged instead; 0 for a wallet task.
 func taskAdjustFunding(task *model.Task, delta int) (walletCharged int, err error) {
 	if taskIsSubscription(task) {
-		applied, err := model.SettleUserSubscriptionDelta(task.PrivateData.SubscriptionId, int64(delta))
+		applied, err := settleSubscriptionDelta(task.UserId, task.PrivateData.SubscriptionId, delta)
 		if err != nil {
 			return 0, err
 		}

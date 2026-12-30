@@ -7,6 +7,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"gorm.io/gorm"
 )
 
 // ---------------------------------------------------------------------------
@@ -129,12 +130,27 @@ func (s *SubscriptionFunding) Settle(delta int) error {
 		s.settledDelta = 0
 		return nil
 	}
-	applied, err := model.SettleUserSubscriptionDelta(s.subscriptionId, int64(delta))
+	applied, err := settleSubscriptionDelta(s.userId, s.subscriptionId, delta)
 	if err != nil {
 		return err
 	}
 	s.settledDelta = applied
 	return nil
+}
+
+// settleSubscriptionDelta applies a settlement delta to a subscription and
+// returns what the subscription applied. A subscription whose row no longer
+// exists applies nothing of a positive delta, which is then owed from the
+// balance like any part a subscription does not cover. Every other error, and
+// a missing row on a delta that is not positive, is returned.
+func settleSubscriptionDelta(userId int, subscriptionId int, delta int) (int64, error) {
+	applied, err := model.SettleUserSubscriptionDelta(subscriptionId, int64(delta))
+	if delta > 0 && errors.Is(err, gorm.ErrRecordNotFound) {
+		common.SysLog(common.LogText("subscription %d no longer exists at settlement, the whole delta of %d is owed from the balance of user %d",
+			subscriptionId, delta, userId))
+		return 0, nil
+	}
+	return applied, err
 }
 
 // chargeWalletForUncoveredSettlement takes from the user's balance the part of a
