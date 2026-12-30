@@ -354,6 +354,7 @@ func awsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor) (
 	helper.SetEventStreamHeaders(c)
 	output := claude.NewStream(c, info)
 	var streamErr *types.NewAPIError
+	chunks := 0
 	events := stream.Events()
 streamLoop:
 	for {
@@ -370,6 +371,7 @@ streamLoop:
 
 			switch v := event.(type) {
 			case *bedrockruntimeTypes.ResponseStreamMemberChunk:
+				chunks++
 				info.SetFirstResponseTime()
 				streamErr = output.HandleData(c, info, string(v.Value.Bytes))
 			case *bedrockruntimeTypes.UnknownUnionMember:
@@ -401,6 +403,12 @@ streamLoop:
 	}
 	if streamErr != nil {
 		info.StreamStatus.MarkFailed(string(streamErr.GetErrorCode()), string(streamErr.GetErrorType()), streamErr.StatusCode)
+	}
+	// As StreamScannerHandler does for SSE: a stream that carried no chunk
+	// ended without a single event, which the channel's no-output switch can
+	// refund.
+	if chunks == 0 {
+		info.StreamStatus.MarkNoEvent("", c.Writer.Size())
 	}
 	usage, streamErr := output.Finish(c, info, streamErr)
 	return streamErr, usage
