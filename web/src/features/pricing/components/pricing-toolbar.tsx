@@ -47,6 +47,7 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 import { cn } from '@/lib/utils'
+import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import {
   getSortLabels,
@@ -96,6 +97,11 @@ export function PricingToolbar(props: PricingToolbarProps) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false)
+  // A site that counts balance in quota lists quota use, which has no top-up
+  // price view.
+  const pricedInCurrency = useSystemConfigStore(
+    (state) => state.config.currency.quotaDisplayType !== 'TOKENS'
+  )
   const sortLabels = getSortLabels(t)
   const sortEntries = Object.entries(sortLabels)
   const sortGroups = [
@@ -144,20 +150,26 @@ export function PricingToolbar(props: PricingToolbarProps) {
         </div>
 
         <div className='flex min-w-0 flex-wrap items-center gap-2'>
-          <ToggleGroup
-            value={[props.showRechargePrice ? 'recharge' : 'standard']}
-            onValueChange={(values) => {
-              if (values.length > 0) {
-                props.onRechargePriceChange(values[0] === 'recharge')
-              }
-            }}
-            variant='outline'
-            size='sm'
-            aria-label={t('Price display mode')}
-          >
-            <ToggleGroupItem value='standard'>{t('Standard')}</ToggleGroupItem>
-            <ToggleGroupItem value='recharge'>{t('Recharge')}</ToggleGroupItem>
-          </ToggleGroup>
+          {pricedInCurrency && (
+            <ToggleGroup
+              value={[props.showRechargePrice ? 'recharge' : 'standard']}
+              onValueChange={(values) => {
+                if (values.length > 0) {
+                  props.onRechargePriceChange(values[0] === 'recharge')
+                }
+              }}
+              variant='outline'
+              size='sm'
+              aria-label={t('Price display mode')}
+            >
+              <ToggleGroupItem value='standard'>
+                {t('Standard')}
+              </ToggleGroupItem>
+              <ToggleGroupItem value='recharge'>
+                {t('Recharge')}
+              </ToggleGroupItem>
+            </ToggleGroup>
+          )}
           {props.currencyView && (
             <ToggleGroup
               value={[props.currencyView.value]}
