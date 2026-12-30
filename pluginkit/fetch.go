@@ -87,6 +87,7 @@ type runtimeCall struct {
 	// semaphore and parked tokens; release returns exactly that.
 	holdsSlot          bool
 	parked             bool
+	fetched            bool // the hook called utils.fetch, whatever came of it
 	fetches            int
 	fetchTime          time.Duration
 	fetchResponseBytes int64
@@ -108,6 +109,7 @@ func (c *runtimeCall) release() {
 // Errors name the host only: hook errors reach API callers, and paths and
 // queries can carry credentials.
 func (c *runtimeCall) fetch(r *moejs.Realm, argument moejs.Value) (moejs.Value, error) {
+	c.fetched = true
 	if c.fetcher == nil {
 		return moejs.Undefined(), fmt.Errorf("utils.fetch is not available in %s", c.hook)
 	}

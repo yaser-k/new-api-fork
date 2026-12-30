@@ -2312,11 +2312,15 @@ func TestTaskPluginModelsOptionAddsModelsToATaskPlugin(t *testing.T) {
 	require.True(t, ok)
 	require.NotEmpty(t, kling.Meta.Models)
 
+	declared := kling.Meta.Models[0]
 	for value, message := range map[string]string{
-		`["added-video-model"]`: "object from plugin key",
-		`{"openai-sync-video":["` + strings.ToUpper(kling.Meta.Models[0]) + `"]}`: "is declared by plugin kling",
-		`{"openai-sync-video":["added-video-model"],"kling":["Added-Video-Model"]}`: "is also added to plugin",
+		`["added-video-model"]`:                                                     "object from plugin key",
+		`{"kling":["` + declared + `"]}`:                                            "is declared by plugin kling",
+		`{"kling":["` + strings.ToUpper(declared) + `"]}`:                           "is declared by plugin kling",
+		`{"openai-sync-video":["` + strings.ToUpper(declared) + `"]}`:               "is spelled \"" + declared + "\" by plugin kling",
+		`{"openai-sync-video":["added-video-model"],"kling":["Added-Video-Model"]}`: "is spelled \"Added-Video-Model\" by plugin kling",
 		`{"openai-sync-video":["added-video-model","ADDED-video-model"]}`:           "is listed twice",
+		`{"openai-sync-video":["added-video-model","added-video-model"]}`:           "is listed twice",
 		`{"openai-sync-video":[" "]}`:                                               "a model name is empty",
 	} {
 		success, got := putTaskPluginModelsOption(t, value)
@@ -2341,4 +2345,20 @@ func TestTaskPluginModelsOptionAddsModelsToATaskPlugin(t *testing.T) {
 	require.NoError(t, model.UpdateOption(setting.TaskPluginModelsKey, `{}`))
 	_, ok = jsplugin.DefaultRegistry.Generation().GetByModel("added-video-model")
 	assert.False(t, ok)
+
+	// One name may be added to several plugins, and to a plugin beside the
+	// one that declares it; each of them then serves it.
+	for value, shared := range map[string]string{
+		`{"openai-sync-video":["added-video-model"],"kling":["added-video-model"]}`: "added-video-model",
+		`{"openai-sync-video":["` + declared + `"]}`:                                declared,
+	} {
+		require.NoError(t, validateTaskPluginModels(value), value)
+		require.NoError(t, model.UpdateOption(setting.TaskPluginModelsKey, value))
+		var keys []string
+		for _, plugin := range jsplugin.DefaultRegistry.Generation().PluginsByModel(shared) {
+			keys = append(keys, plugin.Meta.Key)
+		}
+		assert.Equal(t, []string{"kling", "openai-sync-video"}, keys, value)
+	}
+	require.NoError(t, model.UpdateOption(setting.TaskPluginModelsKey, `{}`))
 }

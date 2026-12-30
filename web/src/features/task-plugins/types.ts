@@ -405,6 +405,7 @@ export type PluginPreviewValues = {
   channelTypes: number[]
   baseUrl: string
   allowedHosts: string[]
+  defaultHosts: string[]
   auth: string
 }
 

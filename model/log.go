@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -366,6 +367,18 @@ func (e *ErrorLog) Record(c *gin.Context, retried bool) {
 	if err := createLog(e.log); err != nil {
 		logger.LogError(c, common.LogText("failed to record log: %s", err.Error()))
 	}
+}
+
+// RecordAnswer saves the row of a failed submission with what its client read,
+// the answer's status and sentence, as the text the user reads. The failure's
+// own text moves to admin_info, which only administrators see.
+func (e *ErrorLog) RecordAnswer(c *gin.Context, retried bool, status int, sentence string) {
+	if e.other == nil {
+		e.other = NewLogOther()
+	}
+	e.other.SetAdmin("reject_reason", e.log.Content)
+	e.log.Content = fmt.Sprintf("status_code=%d, %s", status, sentence)
+	e.Record(c, retried)
 }
 
 type RecordConsumeLogParams struct {

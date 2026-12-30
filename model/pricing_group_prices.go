@@ -288,14 +288,18 @@ func keyedImagePrices(modelPrices map[string]float64) map[string][]PricingImageP
 	return byModel
 }
 
-// readTaskTiers reads the tiers of a price by plugin task usage, and its
-// request multipliers when it has tiers; schema labels the tiers.
-func (s *priceShape) readTaskTiers(expression string, schema map[string]jsplugin.UsageFieldSchema) {
+func taskDisplayFields(schema map[string]jsplugin.UsageFieldSchema) map[string]billingexpr.TaskDisplayField {
 	fields := make(map[string]billingexpr.TaskDisplayField, len(schema))
 	for name, field := range schema {
 		fields[name] = billingexpr.TaskDisplayField{Type: field.Type, Unit: field.Unit, Enum: field.Enum}
 	}
-	s.taskTiers = billingexpr.ReadTaskDisplay(expression, fields)
+	return fields
+}
+
+// readTaskTiers reads the tiers of a price by plugin task usage, and its
+// request multipliers when it has tiers; schema labels the tiers.
+func (s *priceShape) readTaskTiers(expression string, schema map[string]jsplugin.UsageFieldSchema) {
+	s.taskTiers = billingexpr.ReadTaskDisplay(expression, taskDisplayFields(schema))
 	if len(s.taskTiers) > 0 {
 		s.taskSchema = schema
 		s.rules = billingexpr.ReadDisplay(expression).RequestRules

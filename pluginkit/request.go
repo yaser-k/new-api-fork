@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"regexp"
+	"slices"
 	"strings"
 
 	"golang.org/x/net/http/httpguts"
@@ -24,6 +26,46 @@ func ValidateRequestURL(requestURL, baseURL string, allowedHosts []string) error
 		return nil
 	}
 	return fmt.Errorf("plugin request host %q is not allowed", request.Host)
+}
+
+// ValidateRequestURL checks a URL that a hook of the plugin requests with a
+// channel's credential: as the function of that name does, and on a channel
+// without a base URL against the plugin's defaultHosts and allowedHosts.
+func (m Meta) ValidateRequestURL(requestURL, baseURL string) error {
+	if baseURL != "" || len(m.DefaultHosts) == 0 {
+		return ValidateRequestURL(requestURL, baseURL, m.AllowedHosts)
+	}
+	if m.IsDefaultHost(requestURL) {
+		return nil
+	}
+	if request, err := url.Parse(requestURL); err == nil && hostAllowed(request, m.AllowedHosts) {
+		return nil
+	}
+	return fmt.Errorf("the channel has no base URL and the plugin request is not for one of the plugin's default hosts")
+}
+
+var (
+	defaultHostPattern = regexp.MustCompile(`^(\*-)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
+	regionNamePattern  = regexp.MustCompile(`^[a-z]([a-z0-9-]*[a-z0-9])?$`)
+)
+
+// IsDefaultHost reports whether requestURL goes over https to one of the
+// plugin's defaultHosts, as written there: a port, user info or fragment is
+// part of no default address. The star of a "*-" host stands for one plain
+// region name.
+func (m Meta) IsDefaultHost(requestURL string) bool {
+	request, err := url.Parse(requestURL)
+	if err != nil || request.Scheme != "https" || request.User != nil || request.Fragment != "" {
+		return false
+	}
+	return slices.ContainsFunc(m.DefaultHosts, func(host string) bool {
+		suffix, regional := strings.CutPrefix(host, "*")
+		if !regional {
+			return request.Host == host
+		}
+		region, ok := strings.CutSuffix(request.Host, suffix)
+		return ok && regionNamePattern.MatchString(region)
+	})
 }
 
 // ValidateServiceURL checks a utils.fetch URL of a hook that runs without a

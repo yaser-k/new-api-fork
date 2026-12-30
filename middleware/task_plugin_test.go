@@ -30,6 +30,7 @@ import (
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 	"gorm.io/driver/mysql"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
@@ -1086,7 +1087,7 @@ func TestPrepareTaskPluginEndpointRejectsModelDriftBeforeDistribution(t *testing
 	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &payload))
 	errObj, _ := payload["error"].(map[string]any)
 	require.NotNil(t, errObj)
-	assert.Contains(t, fmt.Sprint(errObj["message"]), `model "outside-model" is not served by this plugin`)
+	assert.Contains(t, fmt.Sprint(errObj["message"]), "The request could not be prepared")
 }
 
 func TestPrepareTaskPluginEndpointAcceptsRegisteredVideoMultipartBody(t *testing.T) {
@@ -1974,7 +1975,7 @@ export function parseTaskResult() { return {status: "SUCCESS"}; }
 	var body dto.TaskError
 	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &body))
 	assert.Equal(t, "invalid_request", body.Code)
-	assert.Equal(t, "plugin returned an invalid route result", body.Message)
+	assert.Equal(t, "The request could not be prepared", body.Message)
 }
 
 func TestPrepareTaskPluginRouteSurfacesRequestDecodeDetail(t *testing.T) {
@@ -2390,8 +2391,8 @@ func TestPrepareTaskPluginEndpointFiltersEachSharedCandidate(t *testing.T) {
 		{name: "first decoder rejects", alpha: `throw new Error("alpha only accepts 720p")`, beta: `return {model:ctx.model,action:"beta",requestBody:{resolution:"1080p"}}`, wantKeys: []string{"decode-beta"}},
 		{name: "second decoder rejects", alpha: `return {model:ctx.model,action:"alpha"}`, beta: `throw new Error("beta rejects")`, wantKeys: []string{"decode-alpha"}},
 		{name: "both decoders accept", alpha: `return {model:ctx.model,action:"alpha"}`, beta: `return {model:ctx.model,action:"beta"}`, wantKeys: []string{"decode-alpha", "decode-beta"}},
-		{name: "all decoders reject", alpha: `throw new Error("alpha rejects first")`, beta: `throw new Error("beta rejects second")`, wantError: "decode-alpha: alpha rejects first; decode-beta: beta rejects second"},
-		{name: "duplicate failures are grouped", alpha: `throw new Error("unsupported resolution")`, beta: `throw new Error("unsupported resolution")`, wantError: "decode-alpha, decode-beta: unsupported resolution"},
+		{name: "all decoders reject", alpha: `throw new Error("alpha rejects first")`, beta: `throw new Error("beta rejects second")`, wantError: `"message":"alpha rejects first; beta rejects second (request id: `},
+		{name: "duplicate failures are grouped", alpha: `throw new Error("unsupported resolution")`, beta: `throw new Error("unsupported resolution")`, wantError: `"message":"unsupported resolution (request id: `},
 		{name: "invalid result is excluded", alpha: `return {kind:"query",model:ctx.model}`, beta: `return {model:ctx.model,action:"beta"}`, wantKeys: []string{"decode-beta"}},
 		{name: "rewritten model is excluded", alpha: `return {model:"another-model"}`, beta: `return {model:ctx.model,action:"beta"}`, wantKeys: []string{"decode-beta"}},
 	} {
@@ -2428,6 +2429,60 @@ func TestPrepareTaskPluginEndpointFiltersEachSharedCandidate(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A plugin that refused a request runs it on no channel any more, while a
+// channel that serves the next candidate too stays eligible for that one.
+func TestRefuseTaskPluginLeavesItsChannels(t *testing.T) {
+	var candidates []jsplugin.ProtocolBinding
+	for _, key := range []string{"refuse-alpha", "refuse-beta", "refuse-gamma"} {
+		_, err := jsplugin.DefaultRegistry.Register(taskResponsesPluginSource(key, 0, `["refuse-shared-model"]`, `["sync"]`, `renderFinal:function(){return {};}`, `return {model:ctx.model}`), jsplugin.Options{})
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, jsplugin.DefaultRegistry.Unregister(key)) })
+	}
+	generation := jsplugin.DefaultRegistry.Generation()
+	candidates = generation.LookupEndpointCandidates(http.MethodPost, "/v1/responses", "refuse-shared-model")
+	require.Len(t, candidates, 3)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	c.Set(jsplugin.ContextKeyPinnedEndpoint, jsplugin.PinnedEndpoint{Generation: generation, Plugin: candidates[0].Plugin, Candidates: candidates})
+	c.Set(jsplugin.ContextKeyPinnedPlugin, jsplugin.PinnedPlugin{Generation: generation, Plugin: candidates[0].Plugin})
+	c.Set("expected_task_plugin_key", "refuse-alpha")
+	service.AppendTaskPluginIdentityFilter(c, "refuse-alpha")
+	channel := func(channelType int, setting kitdto.ChannelSettings) *model.Channel {
+		bound := &model.Channel{Type: channelType, Key: "sk"}
+		bound.SetSetting(setting)
+		return bound
+	}
+	only := func(key string) *model.Channel {
+		return channel(constant.ChannelTypeTaskPlugin, kitdto.ChannelSettings{TaskPluginKey: key})
+	}
+	gateway := channel(constant.ChannelTypeNewAPI, kitdto.ChannelSettings{TaskExtendPluginKeys: []string{"refuse-alpha", "refuse-gamma"}})
+	eligible := func(channel *model.Channel) bool {
+		served, _ := model.ChannelSatisfiesFilters(channel, "refuse-shared-model", service.GetChannelConstraints(c).Filters)
+		return served
+	}
+	require.True(t, eligible(only("refuse-alpha")))
+	require.False(t, TaskPluginMovesOn(c))
+
+	RefuseTaskPlugin(c, "alpha takes no size")
+	assert.True(t, TaskPluginMovesOn(c))
+	assert.False(t, eligible(only("refuse-alpha")))
+	assert.True(t, eligible(only("refuse-beta")))
+	assert.True(t, eligible(gateway))
+	assert.Equal(t, "refuse-alpha", c.GetString("expected_task_plugin_key"), "the pin stays until a channel is found")
+	require.Nil(t, SetupContextForSelectedChannel(c, gateway, "refuse-shared-model"))
+	assert.Equal(t, "refuse-gamma", c.GetString("expected_task_plugin_key"))
+	assert.False(t, TaskPluginMovesOn(c))
+
+	RefuseTaskPlugin(c, "gamma takes no size")
+	assert.True(t, TaskPluginMovesOn(c))
+	assert.False(t, eligible(gateway))
+	require.Nil(t, SetupContextForSelectedChannel(c, only("refuse-beta"), "refuse-shared-model"))
+	RefuseTaskPlugin(c, "alpha takes no size")
+	assert.False(t, TaskPluginMovesOn(c), "no candidate is left")
+	refusals, _ := common.GetContextKeyType[*jsplugin.PluginRefusals](c, jsplugin.ContextKeyPluginRefusals)
+	assert.Equal(t, "alpha takes no size; gamma takes no size", refusals.String())
 }
 
 func setupChannelRoutingTestDB(t *testing.T, dialect string) *gorm.DB {
@@ -2763,6 +2818,78 @@ func performSharedRouteRequest(router http.Handler, method, path, body string) *
 	return recorder
 }
 
+// When every decoder rejects a request, the client reads each plugin's own
+// reason once and no plugin's name. What the client cannot help, a decoder
+// that breaks, hangs or gives no usable result, is one sentence without
+// details. The server log names the plugin, its version and the hook.
+func TestPrepareTaskPluginTellsTheClientOnlyThePluginsReasons(t *testing.T) {
+	const size, prompt, unexplained = "size is not supported", "prompt is required", "The request could not be prepared"
+	throws := func(text string) string { return `throw new Error("` + text + `");` }
+	for _, tc := range []struct{ name, alpha, beta, message, logged string }{
+		{"two reasons", throws(size), throws(prompt), size + "; " + prompt, "failed: Error: " + prompt},
+		{"one reason", throws(size), throws(size), size, "failed: Error: " + size},
+		{"a reason and a broken decoder", throws(size), `return undefined.model;`, size + "; " + unexplained, "failed: TypeError: Cannot read properties"},
+		{"a decoder that hangs and one without a result", `while (true) {}`, `return null;`, unexplained, "failed: plugin call timed out"},
+		{"no model", `return {kind: "submit"};`, `return {kind: "submit", model: ""};`, unexplained, "decoded request is missing a model"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var plugins []*jsplugin.LoadedPlugin
+			for key, decide := range map[string]string{"reason-alpha": tc.alpha, "reason-beta": tc.beta} {
+				plugin, err := jsplugin.DefaultRegistry.Register(`
+export const meta = {apiVersion: 1, key: "`+key+`", name: "Reason", version: "1.0.0", author: {name: "Test"}, models: ["reason-model"], fetchMode: "per_task",
+  routes: [{method: "POST", path: "/reason/jobs", type: "submit", decode: "createJob", render: "show"}],
+  protocols: [{name: "openai_responses", supports: ["sync"]}]};
+function decide(ctx) { `+decide+` }
+export const native = {createJob: decide, show() { return {}; }};
+export const protocols = {openai_responses: {decodeRequest: decide, renderFinal() { return {}; }}};
+export function buildSubmitRequest() { return {url: "https://example.com"}; }
+export function parseSubmitResponse() { return {taskId: "one"}; }
+export function buildQueryRequest() { return {url: "https://example.com"}; }
+export function parseTaskResult() { return {status: "SUCCESS"}; }
+`, jsplugin.Options{Timeout: 100 * time.Millisecond})
+				require.NoError(t, err)
+				t.Cleanup(func() { require.NoError(t, jsplugin.DefaultRegistry.Unregister(key)) })
+				plugins = append(plugins, plugin)
+			}
+			logs := captureErrorLogs(t)
+			native := sharedTaskPluginRouteRouter(t, plugins...)
+			protocol := gin.New()
+			protocol.POST("/v1/responses", PinTaskPluginEndpoint(), PrepareTaskPluginEndpoint(), func(c *gin.Context) { c.Status(http.StatusNoContent) })
+			for path, router := range map[string]*gin.Engine{"/reason/jobs": native, "/v1/responses": protocol} {
+				logs.Reset()
+				recorder := performSharedRouteRequest(router, http.MethodPost, path, `{"model":"reason-model"}`)
+				assert.Equal(t, http.StatusBadRequest, recorder.Code, path)
+				message := gjson.Get(recorder.Body.String(), "message").Str + gjson.Get(recorder.Body.String(), "error.message").Str
+				message, _, _ = strings.Cut(message, " (request id")
+				assert.Equal(t, tc.message, message, path)
+				assert.NotContains(t, recorder.Body.String(), "reason-alpha", path)
+				assert.NotContains(t, recorder.Body.String(), "reason-beta", path)
+				assert.Contains(t, logs.String(), tc.logged, path)
+				assert.Contains(t, logs.String(), `plugin="reason-alpha"`, path)
+				if strings.HasPrefix(tc.logged, "failed: ") {
+					assert.Contains(t, logs.String(), "@1.0.0 hook ", path)
+				}
+			}
+		})
+	}
+}
+
+// captureErrorLogs collects the warnings and errors of the server log.
+func captureErrorLogs(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	logs := &bytes.Buffer{}
+	common.LogWriterMu.Lock()
+	previous := gin.DefaultErrorWriter
+	gin.DefaultErrorWriter = logs
+	common.LogWriterMu.Unlock()
+	t.Cleanup(func() {
+		common.LogWriterMu.Lock()
+		gin.DefaultErrorWriter = previous
+		common.LogWriterMu.Unlock()
+	})
+	return logs
+}
+
 // Every plugin declaring a submit path decodes the request; those accepting
 // the first acceptor's model stay candidates for distribution, and /{key}
 // keeps one plugin.
@@ -2785,7 +2912,7 @@ func TestPrepareTaskPluginRouteDecodesEverySharedSubmitCandidate(t *testing.T) {
 		{name: "route models scope each candidate", path: "/probe/v1/jobs/video", body: `{"model":"alpha-only"}`, status: http.StatusAccepted,
 			want: `{"plugin":"share-alpha","candidates":["share-alpha"],"model":"alpha-only","request":{"by":"share-alpha","params":{"kind":"video"}}}`},
 		{name: "every candidate rejects", path: "/probe/v1/jobs/video", body: `{"model":"other-model"}`, status: http.StatusBadRequest,
-			want: `{"code":"invalid_request","message":"share-alpha: model \"other-model\" is not served by this plugin; share-beta: model \"other-model\" is not allowed on this route","data":null}`},
+			want: `{"code":"invalid_request","message":"model \"other-model\" is not served by this plugin; model \"other-model\" is not allowed on this route","data":null}`},
 		{name: "the key address keeps one plugin", path: "/share-beta/probe/v1/jobs/video", body: `{"model":"probe-model","reject":"share-beta"}`, status: http.StatusBadRequest,
 			want: `{"code":"invalid_request","message":"share-beta rejects this job","data":null}`},
 	} {
