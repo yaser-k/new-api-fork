@@ -147,7 +147,13 @@ describe('price sorting with a group chosen', () => {
     modelName: string,
     overrides: Partial<PricingModel>
   ): PricingModel {
-    return { id: 1, model_name: modelName, quota_type: 0, ...overrides }
+    return {
+      id: 1,
+      model_name: modelName,
+      quota_type: 0,
+      enable_groups: [],
+      ...overrides,
+    }
   }
 
   // Sold in two groups, the dearer one being the headline, beside models sold
