@@ -127,24 +127,39 @@ export function applyRechargeRate(
 }
 
 /**
- * Format a price the pricing pages list. On a site that counts balance in
- * quota, a price of 1,000 quota or more is a whole number: it is read for its
- * size, and a fraction of one quota adds only digits. Smaller prices, every
- * price in a currency and, with `exactQuota`, every price in quota keep the
- * digits asked for.
+ * Fraction digits of a listed price of 1 or more whose fraction is too small to
+ * matter, or undefined where the digits asked for stay.
+ */
+function getListedPriceDigits(priceInUSD: number): number | undefined {
+  const { meta } = getCurrencyDisplay()
+  if (meta.kind === 'tokens') {
+    return priceInUSD * meta.quotaPerUnit >= 1000 ? 0 : undefined
+  }
+  // A custom currency of which a dollar buys thousands.
+  if (meta.kind === 'custom' && meta.exchangeRate >= 1000) {
+    return priceInUSD * meta.exchangeRate >= 100 ? 0 : 2
+  }
+  return undefined
+}
+
+/**
+ * Format a price the pricing pages list. It is read for its size, so digits
+ * that say nothing about it are left out: on a site that counts balance in
+ * quota, a price of 1,000 quota or more is a whole number; in a custom currency
+ * of 1,000 or more to the US dollar, a price of 100 or more is a whole number
+ * and one from 1 to 100 has two digits. Every other price and, with
+ * `exactQuota`, every price keep the digits asked for.
  */
 export function formatListedPrice(
   priceInUSD: number,
   options: CurrencyFormatOptions & { exactQuota?: boolean }
 ): string {
-  const { meta } = getCurrencyDisplay()
-  const isWhole =
-    !options.exactQuota &&
-    meta.kind === 'tokens' &&
-    priceInUSD * meta.quotaPerUnit >= 1000
+  const digitsLarge = options.exactQuota
+    ? undefined
+    : getListedPriceDigits(priceInUSD)
   return formatBillingCurrencyFromUSD(
     priceInUSD,
-    isWhole ? { ...options, digitsLarge: 0 } : options
+    digitsLarge === undefined ? options : { ...options, digitsLarge }
   )
 }
 
