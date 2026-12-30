@@ -51,6 +51,8 @@ export interface UserProfile {
   phone?: string | null
   /** The number as the format options write it nationally, for showing */
   phone_display?: string
+  /** When the number was proved with a code, in Unix seconds; 0 while it is not */
+  phone_verified_at?: number
   /** User group */
   group: string
   /** The display names the operator gave the user's group, by language */
@@ -154,6 +156,13 @@ export interface EmailBindingFlow extends AccountSecurityResult {
   old_email_required: boolean
   expires_at: number
   resend_at: number
+}
+
+export interface PhoneBindingFlow extends AccountSecurityResult {
+  flow_token: string
+  phone: string
+  code_length: number
+  resend_after: number
 }
 
 /**
