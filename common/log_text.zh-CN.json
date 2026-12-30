@@ -884,5 +884,6 @@
   "zhipu_image_missing_url": "智谱图片接口没有返回 URL",
   "¥%.6f quota": "¥%.6f 额度",
   "＄%.6f quota": "＄%.6f 额度",
-  "plugin scheduled failed: plugin=%s channel_id=%d key_index=%d category=%s": "插件定时任务失败：plugin=%s channel_id=%d key_index=%d category=%s"
+  "plugin scheduled failed: plugin=%s channel_id=%d key_index=%d category=%s": "插件定时任务失败：plugin=%s channel_id=%d key_index=%d category=%s",
+  "model row %q: the example of endpoint %q may hold up to %d texts, numbers and booleans; the rest is left out": "模型元数据 %q：端点 %q 的 example 最多包含 %d 个字符串、数字或布尔值，其余内容已忽略"
 }

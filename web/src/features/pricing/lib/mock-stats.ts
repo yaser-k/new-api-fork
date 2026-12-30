@@ -23,6 +23,7 @@ import {
   randomIntInRange,
   seededRandom,
 } from './seed'
+import { pricedResolutions } from './task-price-display'
 
 // ----------------------------------------------------------------------------
 // Mock model statistics
@@ -492,7 +493,7 @@ export function formatTokenVolume(n: number): string {
 }
 
 // ---------------------------------------------------------------------------
-// Mock supported-parameters & rate-limits & misc API metadata
+// Supported parameters
 // ---------------------------------------------------------------------------
 
 export type SupportedParameter = {
@@ -699,38 +700,8 @@ const IMAGE_PARAMS: SupportedParameter[] = [
   },
   {
     name: 'size',
-    type: 'enum',
-    enumValues: ['256x256', '512x512', '1024x1024', '1024x1792', '1792x1024'],
-    defaultValue: '1024x1024',
+    type: 'string',
     descriptionKey: 'Output image size',
-  },
-  {
-    name: 'quality',
-    type: 'enum',
-    enumValues: ['standard', 'hd'],
-    defaultValue: 'standard',
-    descriptionKey: 'Generation quality preset',
-  },
-  {
-    name: 'style',
-    type: 'enum',
-    enumValues: ['vivid', 'natural'],
-    defaultValue: 'vivid',
-    descriptionKey: 'Aesthetic style',
-  },
-  {
-    name: 'n',
-    type: 'integer',
-    defaultValue: 1,
-    range: '1 ~ 10',
-    descriptionKey: 'Number of images to generate',
-  },
-  {
-    name: 'response_format',
-    type: 'enum',
-    enumValues: ['url', 'b64_json'],
-    defaultValue: 'url',
-    descriptionKey: 'How to deliver the resulting image',
   },
 ]
 
@@ -742,24 +713,14 @@ const VIDEO_PARAMS: SupportedParameter[] = [
     descriptionKey: 'Text description of the desired video',
   },
   {
-    name: 'duration',
-    type: 'integer',
-    range: '1 ~ 60',
+    name: 'seconds',
+    type: 'string',
     descriptionKey: 'Video length in seconds',
   },
   {
-    name: 'aspect_ratio',
-    type: 'enum',
-    enumValues: ['16:9', '9:16', '1:1'],
-    defaultValue: '16:9',
-    descriptionKey: 'Output aspect ratio',
-  },
-  {
-    name: 'fps',
-    type: 'integer',
-    range: '8 ~ 60',
-    defaultValue: 24,
-    descriptionKey: 'Frames per second',
+    name: 'size',
+    type: 'string',
+    descriptionKey: 'Output width and height in pixels, such as 1280x720',
   },
 ]
 
@@ -782,61 +743,39 @@ function apiCategoryOf(model: PricingModel): ApiCategory {
   return 'chat'
 }
 
+const ENDPOINT_CATEGORIES: Record<string, ApiCategory> = {
+  'openai-video': 'video',
+  'image-generation': 'image',
+  embeddings: 'embedding',
+}
+
 /**
  * Build the list of request parameters that the model accepts. The list is
  * shaped per-modality so reasoning, embedding, image, video and chat models
- * each show their relevant parameter set.
+ * each show their relevant parameter set. The first endpoint type of a video,
+ * image or embedding model says which it is, the name any other model.
  */
 export function buildSupportedParameters(
   model: PricingModel
 ): SupportedParameter[] {
-  const cat = apiCategoryOf(model)
+  const cat =
+    ENDPOINT_CATEGORIES[model.supported_endpoint_types?.[0] ?? ''] ??
+    apiCategoryOf(model)
   if (cat === 'reasoning') return REASONING_PARAMS
   if (cat === 'embedding') return EMBEDDING_PARAMS
   if (cat === 'image') return IMAGE_PARAMS
-  if (cat === 'video') return VIDEO_PARAMS
+  if (cat === 'video') {
+    const resolutions = pricedResolutions(model)
+    if (resolutions.length === 0) return VIDEO_PARAMS
+    return [
+      ...VIDEO_PARAMS,
+      {
+        name: 'resolution',
+        type: 'enum',
+        enumValues: resolutions,
+        descriptionKey: 'Output resolution',
+      },
+    ]
+  }
   return COMMON_CHAT_PARAMS
-}
-
-export type RateLimit = {
-  group: string
-  rpm: number
-  tpm: number
-  rpd: number
-}
-
-/** Build per-group RPM / TPM / RPD limits for the model. */
-export function buildRateLimits(model: PricingModel): RateLimit[] {
-  const groups = (model.enable_groups ?? []).filter((g) => g && g !== 'auto')
-  const targets = groups.length > 0 ? groups : ['default']
-  const cat = apiCategoryOf(model)
-  const baseSeed = hashStringToSeed(`${model.model_name}:rl`)
-  const isHeavy = cat === 'image' || cat === 'video'
-  const isLight = cat === 'embedding'
-  const baseRpm = isHeavy ? 60 : isLight ? 5_000 : 500
-  const baseTpm = isHeavy ? 0 : isLight ? 1_000_000 : 200_000
-  const baseRpd = isHeavy ? 1_000 : isLight ? 100_000 : 10_000
-
-  return targets
-    .slice()
-    .sort((a, b) => a.localeCompare(b))
-    .map((group) => {
-      const rand = seededRandom(baseSeed ^ hashStringToSeed(group))
-      const tier = 0.6 + rand() * 1.4
-      return {
-        group,
-        rpm: Math.round((baseRpm * tier) / 10) * 10,
-        tpm: baseTpm === 0 ? 0 : Math.round((baseTpm * tier) / 1_000) * 1_000,
-        rpd: Math.round((baseRpd * tier) / 100) * 100,
-      }
-    })
-}
-
-/** Format an integer rate-limit value compactly. */
-export function formatRateLimit(value: number): string {
-  if (value <= 0) return '—'
-  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`
-  if (value >= 1_000)
-    return `${(value / 1_000).toFixed(value >= 10_000 ? 0 : 1)}K`
-  return value.toLocaleString()
 }

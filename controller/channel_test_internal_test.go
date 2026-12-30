@@ -493,3 +493,12 @@ func TestTestAllChannelsRejectsExistingActiveTask(t *testing.T) {
 	require.Contains(t, recorder.Body.String(), existing.TaskID)
 	require.Contains(t, recorder.Body.String(), "A channel test task is already running or queued")
 }
+
+func TestChannelTestEndpointPathStartsNoVideoJob(t *testing.T) {
+	path, ok := channelTestEndpointPath(string(constant.EndpointTypeEmbeddings))
+	assert.True(t, ok)
+	assert.Equal(t, "/v1/embeddings", path)
+
+	_, ok = channelTestEndpointPath(string(constant.EndpointTypeOpenAIVideo))
+	assert.False(t, ok, "a video request is a billable job, not a test question")
+}

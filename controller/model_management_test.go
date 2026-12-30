@@ -21,12 +21,14 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 	"gorm.io/gorm"
 )
 
@@ -1077,8 +1079,11 @@ func TestMetadataSyncLocaleAndEndpointValidation(t *testing.T) {
 	}
 	_, valid := normalizeLocale("invalid")
 	assert.False(t, valid)
-	for _, endpoint := range []string{`1`, `null`, `{"openai":false}`, `{"openai":{"path":"invalid"}}`} {
-		assert.Error(t, model.ValidateModelEndpoints(endpoint))
+	for _, endpoint := range []string{`1`, `null`, `{"openai":false}`, `{"openai":{"path":"invalid"}}`, `{" ":null}`, `{"openai":{"example":{"seconds":"8"}}}`} {
+		assert.Error(t, model.ValidateModelEndpoints(endpoint), endpoint)
+	}
+	for _, endpoint := range []string{`{"openai":null}`, `{"openai":null,"openai-video":{"path":"/v1/videos","method":"POST","example":{"seconds":"8"}}}`} {
+		assert.NoError(t, model.ValidateModelEndpoints(endpoint), endpoint)
 	}
 }
 
@@ -1695,4 +1700,58 @@ export function parseTaskResult(){return {};}
 			assert.Equal(t, "{}", final.Options[billing_setting.PluginBillingExprOption])
 		})
 	}
+}
+
+func TestModelRowKeepsRemovedEndpointTypesAndExamples(t *testing.T) {
+	db := modelManagementDB(t, "sqlite", "")
+	previousGroups := setting.UserUsableGroups2JSONString()
+	t.Cleanup(func() { require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(previousGroups)) })
+	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Default"}`))
+	channel := model.Channel{Name: "Endpoint fixture", Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled}
+	require.NoError(t, db.Create(&channel).Error)
+	require.NoError(t, db.Create(&model.Ability{Model: "endpoint-row", Group: "default", ChannelId: channel.Id, Enabled: true}).Error)
+	t.Cleanup(model.InvalidatePricingCache)
+
+	type modelResponse struct {
+		Success bool
+		Message string
+		Data    model.Model
+	}
+	const created = `{"openai": null, "openai-video": {"path": "/v1/videos", "method": "POST", "example": {"seconds": "8", "resolution": "720P"}}}`
+	const updated = `{"openai": null, "embeddings": {"path": "/v1/embeddings", "method": "POST", "example": {"dimensions": 256}}}`
+	var saved, read modelResponse
+	modelManagementRequest(t, CreateModelMeta, http.MethodPost, "/api/models/", model.Model{ModelName: "endpoint-row", Status: 1, Endpoints: created}, &saved)
+	require.True(t, saved.Success, saved.Message)
+	id := saved.Data.Id
+	readBack := func() model.Model {
+		recorder := httptest.NewRecorder()
+		context, _ := gin.CreateTestContext(recorder)
+		context.Request = httptest.NewRequest(http.MethodGet, "/api/models/1", nil)
+		context.Params = gin.Params{{Key: "id", Value: strconv.Itoa(id)}}
+		GetModelMeta(context)
+		require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &read), recorder.Body.String())
+		require.True(t, read.Success, read.Message)
+		return read.Data
+	}
+	pricingRow := func(role int) string {
+		recorder := httptest.NewRecorder()
+		context, _ := gin.CreateTestContext(recorder)
+		context.Request = httptest.NewRequest(http.MethodGet, "/api/pricing", nil)
+		context.Set("role", role)
+		GetPricing(context)
+		return gjson.GetBytes(recorder.Body.Bytes(), `data.#(model_name=="endpoint-row")`).Raw
+	}
+	assert.Equal(t, created, readBack().Endpoints)
+	for _, role := range []int{common.RoleRootUser, common.RoleGuestUser} {
+		row := pricingRow(role)
+		assert.Equal(t, `["openai-video"]`, gjson.Get(row, "supported_endpoint_types").Raw, "role %d", role)
+		assert.Equal(t, `{"openai-video":{"seconds":"8","resolution":"720P"}}`, gjson.Get(row, "endpoint_examples").Raw, "role %d", role)
+	}
+
+	edited := readBack()
+	edited.Endpoints = updated
+	modelManagementRequest(t, UpdateModelMeta, http.MethodPut, "/api/models/", edited, &saved)
+	require.True(t, saved.Success, saved.Message)
+	assert.Equal(t, updated, readBack().Endpoints)
+	assert.Equal(t, `{"embeddings":{"dimensions":256}}`, gjson.Get(pricingRow(common.RoleGuestUser), "endpoint_examples").Raw)
 }

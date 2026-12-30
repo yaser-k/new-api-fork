@@ -45,6 +45,7 @@ type Pricing struct {
 	AudioCompletionRatio   *float64                             `json:"audio_completion_ratio,omitempty"`
 	EnableGroup            []string                             `json:"enable_groups"`
 	SupportedEndpointTypes []constant.EndpointType              `json:"supported_endpoint_types"`
+	EndpointExamples       map[string]common.RawMessage         `json:"endpoint_examples,omitempty"`
 	BillingMode            string                               `json:"billing_mode,omitempty"`
 	BillingExpr            string                               `json:"billing_expr,omitempty"`
 	BillingUsageSchema     map[string]jsplugin.UsageFieldSchema `json:"billing_usage_schema,omitempty"`
@@ -143,7 +144,7 @@ func GetModelSupportEndpointTypes(model string) []constant.EndpointType {
 	return make([]constant.EndpointType, 0)
 }
 
-func getPricingEndpointTypesForAbility(ability AbilityWithChannel, advancedCustomConfigs map[int]*dto.AdvancedCustomConfig) []constant.EndpointType {
+func getPricingEndpointTypesForAbility(ability AbilityWithChannel, advancedCustomConfigs map[int]*dto.AdvancedCustomConfig, taskPluginKeys map[int]string) []constant.EndpointType {
 	if !pricingUsesRelayRoutes(ability.ChannelType) {
 		return common.GetEndpointTypesByChannelType(ability.ChannelType, ability.Model)
 	}
@@ -155,7 +156,44 @@ func getPricingEndpointTypesForAbility(ability AbilityWithChannel, advancedCusto
 			return endpoints
 		}
 	}
+	if ability.ChannelType == constant.ChannelTypeTaskPlugin {
+		return taskPluginEndpointTypes(jsplugin.DefaultRegistry.Generation(), taskPluginKeys[ability.ChannelId], ability.Model)
+	}
 	return common.GetEndpointTypesByChannelType(ability.ChannelType, ability.Model)
+}
+
+// taskPluginProtocolEndpoints are the endpoint types whose request is a host
+// protocol's create operation, the one a task model is mostly for first.
+var taskPluginProtocolEndpoints = []constant.EndpointType{
+	constant.EndpointTypeOpenAIVideo,
+	constant.EndpointTypeImageGeneration,
+	constant.EndpointTypeOpenAIResponse,
+}
+
+// taskPluginEndpointTypes returns the endpoint types whose request for
+// modelName the plugin of key accepts, looked up as the router pins one: by the
+// host protocols the plugin claims for the model the name stands for. Chat
+// Completions is no host protocol; it reaches a task plugin channel through a
+// relay route of its plugin alone, so "openai" is never among them.
+func taskPluginEndpointTypes(generation *jsplugin.RoutingGeneration, key, modelName string) []constant.EndpointType {
+	plugin, ok := generation.Get(key)
+	if !ok {
+		return nil
+	}
+	_, declared, ok := ResolveTaskPluginModel(generation, modelName, generation.Models(plugin))
+	if !ok {
+		return nil
+	}
+	endpoints := make([]constant.EndpointType, 0, len(taskPluginProtocolEndpoints))
+	for _, endpoint := range taskPluginProtocolEndpoints {
+		info, _ := common.GetDefaultEndpointInfo(endpoint)
+		if slices.ContainsFunc(generation.LookupEndpointCandidates(info.Method, info.Path, declared), func(binding jsplugin.ProtocolBinding) bool {
+			return binding.Plugin.Meta.Key == key
+		}) {
+			endpoints = append(endpoints, endpoint)
+		}
+	}
+	return endpoints
 }
 
 // pricingUsesRelayRoutes reports a channel type whose endpoints come from its
@@ -171,8 +209,9 @@ func pricingUsesRelayRoutes(channelType int) bool {
 // InitChannelCache / CacheUpdateChannel), otherwise it deadlocks.
 // The returned configs are pointers shared with the channel cache; they are
 // replaced wholesale on update and never mutated in place, so reading them after
-// RUnlock is safe.
-func loadPricingAdvancedCustomConfigs(enableAbilities []AbilityWithChannel) map[int]*dto.AdvancedCustomConfig {
+// RUnlock is safe. The second map holds the plugin key of each task plugin
+// channel.
+func loadPricingAdvancedCustomConfigs(enableAbilities []AbilityWithChannel) (map[int]*dto.AdvancedCustomConfig, map[int]string) {
 	channelIDs := make([]int, 0)
 	seen := make(map[int]struct{})
 	for _, ability := range enableAbilities {
@@ -186,10 +225,11 @@ func loadPricingAdvancedCustomConfigs(enableAbilities []AbilityWithChannel) map[
 		channelIDs = append(channelIDs, ability.ChannelId)
 	}
 	if len(channelIDs) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	configs := make(map[int]*dto.AdvancedCustomConfig, len(channelIDs))
+	taskPluginKeys := make(map[int]string)
 	if common.MemoryCacheEnabled {
 		channelSyncLock.RLock()
 		defer channelSyncLock.RUnlock()
@@ -197,12 +237,13 @@ func loadPricingAdvancedCustomConfigs(enableAbilities []AbilityWithChannel) map[
 			if config := channel2advancedCustomConfig[channelID]; config != nil {
 				configs[channelID] = config
 			} else if channel := channelsIDM[channelID]; channel != nil {
+				taskPluginKeys[channelID] = channelTaskPluginKey(channel)
 				if config := channelRelayConfig(channel); config != nil {
 					configs[channelID] = config
 				}
 			}
 		}
-		return configs
+		return configs, taskPluginKeys
 	}
 
 	for _, channelID := range channelIDs {
@@ -211,6 +252,7 @@ func loadPricingAdvancedCustomConfigs(enableAbilities []AbilityWithChannel) map[
 			common.SysLog(common.LogText("load advanced custom channel settings error: channel_id=%d, error=%v", channelID, err))
 			continue
 		}
+		taskPluginKeys[channelID] = channelTaskPluginKey(channel)
 		if config := channelRelayConfig(channel); config != nil {
 			configs[channelID] = config
 			continue
@@ -222,7 +264,7 @@ func loadPricingAdvancedCustomConfigs(enableAbilities []AbilityWithChannel) map[
 			configs[channelID] = config
 		}
 	}
-	return configs
+	return configs, taskPluginKeys
 }
 
 func appendPricingEndpoint(endpoints []string, endpoint string) []string {
@@ -296,37 +338,53 @@ func updatePricing() {
 
 	//这里使用切片而不是Set，因为一个模型可能支持多个端点类型，并且第一个端点是优先使用端点
 	modelSupportEndpointsStr := make(map[string][]string)
-	advancedCustomConfigs := loadPricingAdvancedCustomConfigs(enableAbilities)
+	advancedCustomConfigs, taskPluginKeys := loadPricingAdvancedCustomConfigs(enableAbilities)
 
 	// 先根据已有能力填充原生端点
 	for _, ability := range enableAbilities {
 		endpoints := modelSupportEndpointsStr[ability.Model]
-		channelTypes := getPricingEndpointTypesForAbility(ability, advancedCustomConfigs)
+		channelTypes := getPricingEndpointTypesForAbility(ability, advancedCustomConfigs, taskPluginKeys)
 		for _, channelType := range channelTypes {
 			if !common.StringsContains(endpoints, string(channelType)) {
 				endpoints = append(endpoints, string(channelType))
 			}
 		}
+		// The first type is the preferred one: a plugin's video model is asked
+		// for videos, whichever of its channels is read first.
+		if ability.ChannelType == constant.ChannelTypeTaskPlugin && slices.Contains(channelTypes, constant.EndpointTypeOpenAIVideo) {
+			video := string(constant.EndpointTypeOpenAIVideo)
+			endpoints = append([]string{video}, slices.DeleteFunc(endpoints, func(endpoint string) bool { return endpoint == video })...)
+		}
 		modelSupportEndpointsStr[ability.Model] = endpoints
 	}
 
-	// 再补充模型自定义端点：若配置有效则追加到已有推断，不再裁剪渠道真实能力
+	// 再补充模型自定义端点：若配置有效则追加到已有推断；带示例的类型说明该模型用于哪种请求，
+	// 排在推断之前；值为 null 的类型从该模型的推断中移除，但不会使列表变空
+	modelEndpoints := make(map[string][]modelEndpoint)
 	for modelName, meta := range metaMap {
-		if strings.TrimSpace(meta.Endpoints) == "" {
+		entries := meta.endpointEntries()
+		if len(entries) == 0 {
 			continue
 		}
-		var raw map[string]any
-		if err := common.Unmarshal([]byte(meta.Endpoints), &raw); err == nil {
-			endpoints := modelSupportEndpointsStr[modelName]
-			for k, v := range raw {
-				switch v.(type) {
-				case string, map[string]any:
-					endpoints = appendPricingEndpoint(endpoints, k)
-				}
+		modelEndpoints[modelName] = entries
+		var endpoints []string
+		for _, entry := range entries {
+			if entry.Example != nil {
+				endpoints = appendPricingEndpoint(endpoints, entry.Type)
 			}
-			if len(endpoints) > 0 {
-				modelSupportEndpointsStr[modelName] = endpoints
+		}
+		for _, endpoint := range modelSupportEndpointsStr[modelName] {
+			if !slices.ContainsFunc(entries, func(entry modelEndpoint) bool { return entry.Removed && entry.Type == endpoint }) {
+				endpoints = appendPricingEndpoint(endpoints, endpoint)
 			}
+		}
+		for _, entry := range entries {
+			if !entry.Removed {
+				endpoints = appendPricingEndpoint(endpoints, entry.Type)
+			}
+		}
+		if len(endpoints) > 0 {
+			modelSupportEndpointsStr[modelName] = endpoints
 		}
 	}
 
@@ -353,28 +411,10 @@ func updatePricing() {
 		}
 	}
 	// 2. 自定义端点（models 表）覆盖默认
-	for _, meta := range metaMap {
-		if strings.TrimSpace(meta.Endpoints) == "" {
-			continue
-		}
-		var raw map[string]any
-		if err := common.Unmarshal([]byte(meta.Endpoints), &raw); err == nil {
-			for k, v := range raw {
-				switch val := v.(type) {
-				case string:
-					supportedEndpointMap[k] = common.EndpointInfo{Path: val, Method: "POST"}
-				case map[string]any:
-					ep := common.EndpointInfo{Method: "POST"}
-					if p, ok := val["path"].(string); ok {
-						ep.Path = p
-					}
-					if m, ok := val["method"].(string); ok {
-						ep.Method = strings.ToUpper(m)
-					}
-					supportedEndpointMap[k] = ep
-				default:
-					// ignore unsupported types
-				}
+	for _, entries := range modelEndpoints {
+		for _, entry := range entries {
+			if !entry.Removed {
+				supportedEndpointMap[entry.Type] = entry.Info
 			}
 		}
 	}
@@ -386,6 +426,15 @@ func updatePricing() {
 			ModelName:              model,
 			EnableGroup:            groups.Items(),
 			SupportedEndpointTypes: modelSupportEndpointTypes[model],
+		}
+		for _, entry := range modelEndpoints[model] {
+			if entry.Example == nil {
+				continue
+			}
+			if pricing.EndpointExamples == nil {
+				pricing.EndpointExamples = make(map[string]common.RawMessage)
+			}
+			pricing.EndpointExamples[entry.Type] = entry.Example
 		}
 
 		// 补充模型元数据（描述、标签、供应商、状态）

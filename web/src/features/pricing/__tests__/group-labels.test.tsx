@@ -260,19 +260,21 @@ describe('group labels fall back from the interface language to English to the g
     expect(table.queryByText('partner')).not.toBeInTheDocument()
   })
 
-  it('in the rate limits table', () => {
+  it('in no section on the API tab, which states no limit per group', () => {
     render(
       <QueryClientProvider client={queryClient()}>
         <ModelDetailsApi model={pricingModel()} endpointMap={{}} />
       </QueryClientProvider>
     )
 
-    const table = section('Rate limits')
-    expect(table.getByText('Forfait standard')).toBeVisible()
-    expect(table.getByText('Partner plan')).toBeVisible()
-    expect(table.getByText('internal')).toBeVisible()
-    expect(table.queryByText('standard')).not.toBeInTheDocument()
-    expect(table.queryByText('partner')).not.toBeInTheDocument()
+    expect(screen.getByText('Supported parameters')).toBeVisible()
+    expect(screen.queryByText('Rate limits')).not.toBeInTheDocument()
+    for (const name of ['RPM', 'TPM', 'RPD']) {
+      expect(
+        screen.queryByRole('columnheader', { name })
+      ).not.toBeInTheDocument()
+    }
+    expect(screen.queryByText('Partner plan')).not.toBeInTheDocument()
   })
 })
 
