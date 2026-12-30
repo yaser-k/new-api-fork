@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { ChevronRight, KeyRound, ScrollText, Sigma, Zap } from 'lucide-react'
 import { useMemo, useState } from 'react'
-import { useTranslation } from 'react-i18next'
+import { Trans, useTranslation } from 'react-i18next'
 import type { BundledLanguage } from 'shiki/bundle/web'
 
 import {
@@ -300,8 +300,10 @@ function buildAnthropicSample(lang: Lang, ctx: SampleContext): string {
   ].join('\n')
 }
 
+// Every language sends the request itself to the address of the page, with the
+// key in the header the route reads: a maker's SDK calls its maker's service.
 function buildGeminiSample(lang: Lang, ctx: SampleContext): string {
-  const url = `${ctx.baseUrl}${ctx.endpointPath}?key=$${ctx.apiKeyEnv}`
+  const url = `${ctx.baseUrl}${ctx.endpointPath}`
   const userMessage = 'Explain quantum entanglement in one paragraph.'
   const example = exampleMembers(ctx, 'contents')
 
@@ -311,19 +313,19 @@ function buildGeminiSample(lang: Lang, ctx: SampleContext): string {
       ...Object.fromEntries(example),
     }
     return [
-      `curl '${url}' \\`,
-      `  -H 'Content-Type: application/json' \\`,
+      `curl ${url} \\`,
+      `  -H "x-goog-api-key: $${ctx.apiKeyEnv}" \\`,
+      `  -H "Content-Type: application/json" \\`,
       `  -d ${curlBody(body)}`,
     ].join('\n')
   }
-  // The SDK's method has no way to pass a member it does not know.
-  if (lang === 'python' && example.length > 0) {
+  if (lang === 'python') {
     return [
       'import requests',
       '',
       'response = requests.post(',
-      `    "${ctx.baseUrl}${ctx.endpointPath}",`,
-      '    params={"key": "<YOUR_API_KEY>"},',
+      `    "${url}",`,
+      '    headers={"x-goog-api-key": "<YOUR_API_KEY>"},',
       '    json={',
       `        "contents": [{"parts": [{"text": "${userMessage}"}]}],`,
       ...pythonItems(example, '        '),
@@ -333,42 +335,15 @@ function buildGeminiSample(lang: Lang, ctx: SampleContext): string {
       'print(response.json()["candidates"][0]["content"]["parts"][0]["text"])',
     ].join('\n')
   }
-  if (lang === 'python') {
-    return [
-      'import google.generativeai as genai',
-      '',
-      `genai.configure(api_key="<YOUR_API_KEY>")`,
-      '',
-      `model = genai.GenerativeModel("${ctx.modelName}")`,
-      `response = model.generate_content("${userMessage}")`,
-      '',
-      `print(response.text)`,
-    ].join('\n')
-  }
-  if (lang === 'typescript') {
-    const request =
-      example.length > 0
-        ? [
-            '{',
-            `  contents: [{ role: 'user', parts: [{ text: '${userMessage}' }] }],`,
-            ...scriptMembers(example, '  '),
-            '}',
-          ].join('\n')
-        : `'${userMessage}'`
-    return [
-      `import { GoogleGenerativeAI } from '@google/generative-ai'`,
-      '',
-      `const genAI = new GoogleGenerativeAI(process.env.${ctx.apiKeyEnv}!)`,
-      `const model = genAI.getGenerativeModel({ model: '${ctx.modelName}' })`,
-      '',
-      `const result = await model.generateContent(${request})`,
-      `console.log(result.response.text())`,
-    ].join('\n')
-  }
+  // The header's type takes no missing value, which TypeScript has to be told.
+  const key = `process.env.${ctx.apiKeyEnv}${lang === 'typescript' ? '!' : ''}`
   return [
     `const response = await fetch('${url}', {`,
     `  method: 'POST',`,
-    `  headers: { 'Content-Type': 'application/json' },`,
+    `  headers: {`,
+    `    'x-goog-api-key': ${key},`,
+    `    'Content-Type': 'application/json',`,
+    `  },`,
     `  body: JSON.stringify({`,
     `    contents: [{ parts: [{ text: '${userMessage}' }] }],`,
     ...scriptMembers(example, '    '),
@@ -650,9 +625,12 @@ function CodeSamplesSection(props: {
     return null
   }
 
+  // Every Python sample holds a placeholder for the key; the other languages
+  // read this environment variable.
+  const apiKeyEnv = 'NEW_API_KEY'
   const code = buildSample(lang, activeEndpoint.type, {
     baseUrl,
-    apiKeyEnv: 'NEW_API_KEY',
+    apiKeyEnv,
     modelName: props.model.model_name || '',
     endpointType: activeEndpoint.type,
     endpointPath: activeEndpoint.path,
@@ -703,11 +681,20 @@ function CodeSamplesSection(props: {
       </div>
 
       <p className='text-muted-foreground mt-2 text-xs'>
-        {t('Replace')}{' '}
-        <code className='bg-muted rounded px-1 py-0.5 font-mono text-[11px]'>
-          {'<YOUR_API_KEY>'}
-        </code>{' '}
-        {t('with the API key from your token settings.')}
+        <Trans
+          t={t}
+          i18nKey='Put your own API key in place of <placeholder/>.'
+          components={{
+            placeholder: (
+              <code
+                dir='ltr'
+                className='bg-muted rounded px-1 py-0.5 font-mono text-[11px]'
+              >
+                {lang === 'python' ? '<YOUR_API_KEY>' : apiKeyEnv}
+              </code>
+            ),
+          }}
+        />
       </p>
     </section>
   )

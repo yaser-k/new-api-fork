@@ -177,20 +177,21 @@ const PRICE_SORTS: Partial<
 /**
  * Base USD price shown on the model card: input/output per 1M tokens, request
  * per call (task models use their first usage example). Prices sent per group
- * have no base price: the card's group price stands in. Undefined when the
- * model has no price of that kind.
+ * have no base price: the card's group price stands in, the chosen group's
+ * when one is chosen. Undefined when the model has no price of that kind.
  */
 function getSortPrice(
   listedModel: PricingModel,
-  kind: SortPriceKind
+  kind: SortPriceKind,
+  group?: string
 ): number | undefined {
   if (listedModel.retired) return undefined
   const model = withBasePricing(listedModel)
   if (kind === 'request') {
-    const example = getCardExamplePrice(model, { tokenUnit: 'M' })
+    const example = getCardExamplePrice(model, { tokenUnit: 'M', group })
     if (example) return example.total
   }
-  const summary = getDynamicPricingSummary(model, { tokenUnit: 'M' })
+  const summary = getDynamicPricingSummary(model, { tokenUnit: 'M', group })
   if (kind === 'request') {
     if (summary) {
       return summary.entries.find(
@@ -199,7 +200,7 @@ function getSortPrice(
     }
     if (isTokenBasedModel(model)) return undefined
     return hasGroupPrices(model)
-      ? definedPrice(groupRequestPrice(getSummaryGroupPrice(model)))
+      ? definedPrice(groupRequestPrice(getSummaryGroupPrice(model, group)))
       : model.model_price
   }
   if (summary) {
@@ -212,7 +213,9 @@ function getSortPrice(
     return undefined
   }
   if (hasGroupPrices(model)) {
-    return definedPrice(groupTokenPrice(getSummaryGroupPrice(model), kind))
+    return definedPrice(
+      groupTokenPrice(getSummaryGroupPrice(model, group), kind)
+    )
   }
   return calculateTokenPrice(model, kind, 1)
 }
@@ -241,12 +244,14 @@ export function compareModelUsage(
 }
 
 /**
- * Sort models by specified option
+ * Sort models by specified option. A price sort reads the prices of `group`,
+ * the group chosen in the filter, as the cards do.
  */
 export function sortModels(
   models: PricingModel[],
   sortBy: string,
-  modelOrder?: ModelOrder
+  modelOrder?: ModelOrder,
+  group?: string
 ): PricingModel[] {
   const sorted = [...models]
 
@@ -254,7 +259,7 @@ export function sortModels(
   if (priceSort) {
     // Extracting the price parses the billing expression, so compute once
     const price = new Map(
-      sorted.map((m) => [m, getSortPrice(m, priceSort.kind)])
+      sorted.map((m) => [m, getSortPrice(m, priceSort.kind, group)])
     )
     // Models without this kind of price stay last in both directions,
     // followed by the retired models
@@ -316,7 +321,7 @@ export function filterAndSortModels(
   result = filterByQuotaType(result, filters.quotaType)
   result = filterByEndpointType(result, filters.endpointType)
   result = filterByTag(result, filters.tag)
-  result = sortModels(result, filters.sortBy, filters.modelOrder)
+  result = sortModels(result, filters.sortBy, filters.modelOrder, filters.group)
 
   return result
 }

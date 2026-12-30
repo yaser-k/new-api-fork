@@ -160,11 +160,33 @@ function describeBillingCondition(
     }
     const label = labels[node.left.name]
     if (!label) return null
-    return {
-      text: `${t(label)} ${node.operator} ${node.right.value.toLocaleString(toIntlLocale(locale))}`,
-      kind: 'combined',
-      timezone: '',
+    // One sentence per comparison: a bare sign between a label and a number
+    // is drawn the other way round in a right-to-left line.
+    const values = {
+      label: t(label),
+      value: node.right.value.toLocaleString(toIntlLocale(locale)),
     }
+    let text: string
+    switch (node.operator) {
+      case '<=':
+        text = t('{{label}} up to {{value}}', values)
+        break
+      case '<':
+        text = t('{{label}} under {{value}}', values)
+        break
+      case '>=':
+        text = t('{{label}} from {{value}}', values)
+        break
+      case '>':
+        text = t('{{label}} over {{value}}', values)
+        break
+      case '==':
+        text = t('{{label}} equal to {{value}}', values)
+        break
+      default:
+        text = t('{{label}} other than {{value}}', values)
+    }
+    return { text, kind: 'combined', timezone: '' }
   }
   const single = timeComparison(node)
   if (single) return describeTimeRange([single], t, locale)

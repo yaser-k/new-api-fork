@@ -576,3 +576,34 @@ func TestDeclaredEndpointNamesLeaveOutARemovedType(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"embeddings"}, names, "a price conversion must not count images for a type the row takes off")
 }
+
+func TestPricingVendorsAreListedByNameThenID(t *testing.T) {
+	resetPricingEndpointTestTables(t)
+
+	// Stored out of order; two names differ only by case.
+	stored := []Vendor{
+		{Id: 7, Name: "delta"},
+		{Id: 2, Name: "Echo"},
+		{Id: 9, Name: "alpha"},
+		{Id: 4, Name: "Charlie"},
+		{Id: 5, Name: "bravo"},
+		{Id: 3, Name: "Alpha"},
+		{Id: 8, Name: "golf"},
+		{Id: 6, Name: "Foxtrot"},
+		{Id: 1, Name: "hotel"},
+	}
+	for i := range stored {
+		require.NoError(t, DB.Create(&stored[i]).Error)
+	}
+
+	want := []string{"3 Alpha", "9 alpha", "5 bravo", "4 Charlie", "7 delta", "2 Echo", "6 Foxtrot", "8 golf", "1 hotel"}
+	// Each rebuild of the price cache lists them the same way.
+	for range 3 {
+		InvalidatePricingCache()
+		got := make([]string, 0, len(stored))
+		for _, vendor := range GetVendors() {
+			got = append(got, fmt.Sprintf("%d %s", vendor.ID, vendor.Name))
+		}
+		assert.Equal(t, want, got)
+	}
+}

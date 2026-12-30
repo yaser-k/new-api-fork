@@ -84,7 +84,7 @@ it('names each prompt-length tier of a group table by its condition, never by it
     )
   )
 
-  expect(screen.getAllByText('Input < 200,000')).toHaveLength(2)
+  expect(screen.getAllByText('Input under 200,000')).toHaveLength(2)
   expect(screen.getAllByText('Other cases')).toHaveLength(2)
   expect(screen.queryByText(/short|long/)).not.toBeInTheDocument()
   expect(screen.getAllByRole('columnheader', { name: 'Tier' })).toHaveLength(2)
@@ -98,7 +98,7 @@ it('writes a tier condition with the digits of the interface language', async ()
     )
   )
 
-  expect(screen.getAllByText('Input < ۲۰۰٬۰۰۰')).toHaveLength(2)
+  expect(screen.getAllByText('Input under ۲۰۰٬۰۰۰')).toHaveLength(2)
 })
 
 it('names time tiers by their time window alone', () => {

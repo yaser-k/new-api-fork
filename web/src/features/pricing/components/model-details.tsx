@@ -36,6 +36,7 @@ import { useTranslation } from 'react-i18next'
 import { CopyButton } from '@/components/copy-button'
 import { StaticDataTable } from '@/components/data-table'
 import { sideDrawerContentClassName } from '@/components/drawer-layout'
+import { ErrorState } from '@/components/error-state'
 import { GroupBadge } from '@/components/group-badge'
 import { PublicLayout } from '@/components/layout'
 import { Button } from '@/components/ui/button'
@@ -1812,6 +1813,8 @@ export function ModelDetails() {
     autoGroups,
     retiredModels,
     isLoading,
+    error,
+    refetch,
     priceRate,
     usdExchangeRate,
   } = usePricingData()
@@ -1854,6 +1857,19 @@ export function ModelDetails() {
             ))}
           </div>
         </div>
+      </PublicLayout>
+    )
+  }
+
+  // Without an answer nothing is known about the model, not even that it
+  // does not exist.
+  if (error && models.length === 0) {
+    return (
+      <PublicLayout>
+        <ErrorState
+          title={t('The model list could not be loaded.')}
+          onRetry={() => refetch()}
+        />
       </PublicLayout>
     )
   }

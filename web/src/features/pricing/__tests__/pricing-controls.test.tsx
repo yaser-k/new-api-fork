@@ -337,6 +337,68 @@ describe('pricing controls', () => {
     ).toBeVisible()
   })
 
+  describe('the makers in the sidebar', () => {
+    // As the server may list them: in no order of use.
+    const makers = [
+      { id: 1, name: 'Vendor C' },
+      { id: 2, name: 'vendor d' },
+      { id: 3, name: 'Vendor A' },
+      { id: 4, name: 'Vendor B' },
+    ]
+    function modelsOf(counts: Record<string, number>): PricingModel[] {
+      return Object.entries(counts).flatMap(([maker, count]) =>
+        Array.from({ length: count }, (_, index) => ({
+          id: index,
+          model_name: `${maker}-${index}`,
+          vendor_name: maker,
+          quota_type: 0,
+          model_ratio: 1,
+          completion_ratio: 1,
+          enable_groups: ['default'],
+        }))
+      )
+    }
+    function makerChips(): string[] {
+      // The section's own heading has the same words and no count.
+      const all = screen.getByRole('button', { name: /^All Vendors./ })
+      return within(all.parentElement as HTMLElement)
+        .getAllByRole('button')
+        .map((chip) => chip.textContent ?? '')
+    }
+
+    it('come with the most models first and equal counts by name', () => {
+      const models = modelsOf({
+        'Vendor A': 1,
+        'Vendor B': 3,
+        'Vendor C': 1,
+        'vendor d': 3,
+      })
+
+      render(
+        <PricingSidebar {...toolbarProps()} vendors={makers} models={models} />
+      )
+
+      expect(makerChips()).toEqual([
+        'All Vendors8',
+        'Vendor B3',
+        'vendor d3',
+        'Vendor A1',
+        'Vendor C1',
+      ])
+    })
+
+    it('show their counts in Persian digits in a Persian interface', async () => {
+      await i18next.changeLanguage('fa')
+      const models = modelsOf({ 'Vendor A': 12 })
+
+      render(
+        <PricingSidebar {...toolbarProps()} vendors={makers} models={models} />
+      )
+
+      expect(makerChips()).toEqual(['All Vendors۱۲', 'Vendor A۱۲'])
+    })
+  })
+
   it('changes the token unit and keeps the selected unit pressed when clicked again', async () => {
     const props = toolbarProps()
     const user = userEvent.setup()

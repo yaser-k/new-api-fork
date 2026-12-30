@@ -6999,6 +6999,15 @@
     "Waive Refusals Before Output": "معافیت امتناع پیش از خروجی",
     "Settle a Claude refusal that arrives before any output at zero, as Anthropic bills it. Mid-stream refusals and the billed categories below are still charged.": "امتناع Claude که پیش از هر خروجی برسد، همان‌طور که Anthropic حساب می‌کند، با هزینۀ صفر تسویه می‌شود. امتناع در حین پاسخ و دسته‌های مشمول هزینۀ زیر همچنان هزینه دارند.",
     "Billed Refusal Categories": "دسته‌های امتناع مشمول هزینه",
-    "stop_details categories whose refusals before any output are still billed. Anthropic bills bio, frontier_llm and reasoning_extraction.": "دسته‌هایی از stop_details که امتناع پیش از هر خروجی در آن‌ها همچنان مشمول هزینه است. Anthropic برای bio، frontier_llm و reasoning_extraction هزینه حساب می‌کند."
+    "stop_details categories whose refusals before any output are still billed. Anthropic bills bio, frontier_llm and reasoning_extraction.": "دسته‌هایی از stop_details که امتناع پیش از هر خروجی در آن‌ها همچنان مشمول هزینه است. Anthropic برای bio، frontier_llm و reasoning_extraction هزینه حساب می‌کند.",
+    "Put your own API key in place of <placeholder/>.": "به‌جای <placeholder/> کلید API خودتان را بگذارید.",
+    "The model list could not be loaded.": "دریافت فهرست مدل‌ها ناموفق بود.",
+    "{{label}} up to {{value}}": "{{label}} تا {{value}}",
+    "{{label}} under {{value}}": "{{label}} کمتر از {{value}}",
+    "{{label}} from {{value}}": "{{label}} از {{value}} به بالا",
+    "{{label}} over {{value}}": "{{label}} بیشتر از {{value}}",
+    "{{label}} equal to {{value}}": "{{label}} برابر {{value}}",
+    "{{label}} other than {{value}}": "{{label}} جز {{value}}",
+    "The order history could not be loaded.": "دریافت تاریخچۀ سفارش‌ها ناموفق بود."
   }
 }
