@@ -271,11 +271,19 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 
 	applyUsagePostProcessing(info, usage, common.StringToByteSlice(usageFrame))
 
-	for _, name := range streamFunctionCallNames {
-		info.CountBillableToolCall(dto.BuildInCallFunctionCall, name)
+	interrupted := helper.UpstreamStreamInterrupted(c, info)
+	// A channel whose interrupted_answer is "error" bills nothing, tool calls
+	// included, for an answer the upstream cut after it began. A stream
+	// without a single event stays with the no-output switch.
+	notCharged := interrupted && info.ChannelOtherSettings.FailsInterruptedAnswers() && !info.StreamStatus.EndedWithoutEvent()
+
+	if !notCharged {
+		for _, name := range streamFunctionCallNames {
+			info.CountBillableToolCall(dto.BuildInCallFunctionCall, name)
+		}
 	}
 
-	if helper.UpstreamStreamInterrupted(c, info) {
+	if interrupted {
 		// Deliver the frame a Claude-format client still waits for. Keeping
 		// MoreFramesPending set stops the converter from ending the message.
 		if info.RelayFormat == types.RelayFormatClaude && pendingFrame != "" {
@@ -284,12 +292,36 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 			}
 		}
 		helper.SendStreamInterrupted(c, info)
+		if notCharged {
+			// The log row's stream status carries the reason next to the
+			// interruption.
+			info.StreamStatus.RecordError(interruptedAnswerNotCharged)
+			return &dto.Usage{}, nil
+		}
 		return usage, nil
 	}
 
 	HandleFinalResponse(c, info, pendingFrame, responseId, createAt, model, systemFingerprint, usage, containStreamUsage)
 
 	return usage, nil
+}
+
+// interruptedAnswerNotCharged says in the log row why a stream the upstream
+// cut was billed nothing.
+const interruptedAnswerNotCharged = "not charged: the channel's interrupted_answer setting does not bill an answer the upstream cut short"
+
+// unfinishedWithoutUsage reports whether a buffered answer has choices, none
+// of them with a finish reason, and no token count.
+func unfinishedWithoutUsage(response *dto.OpenAITextResponse) bool {
+	if len(response.Choices) == 0 || response.Usage.PromptTokens != 0 || response.Usage.CompletionTokens != 0 || response.Usage.TotalTokens != 0 {
+		return false
+	}
+	for _, choice := range response.Choices {
+		if choice.FinishReason != "" {
+			return false
+		}
+	}
+	return true
 }
 
 // observeStreamChoices collects billable function call names and records the
@@ -376,6 +408,18 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 
 	if oaiError := simpleResponse.GetOpenAIError(); oaiError != nil && oaiError.Type != "" {
 		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
+	}
+
+	// On a channel whose interrupted_answer is "error", an answer the
+	// upstream stopped before any choice finished, without counting it, fails
+	// before anything is written, so the reservation is refunded and another
+	// channel can answer.
+	if info.ChannelOtherSettings.FailsInterruptedAnswers() && unfinishedWithoutUsage(&simpleResponse) {
+		return nil, types.WithOpenAIError(types.OpenAIError{
+			Message: "the upstream ended the answer without a finish reason or usage",
+			Type:    string(types.ErrorTypeUpstreamError),
+			Code:    string(types.ErrorCodeBadResponse),
+		}, http.StatusBadGateway)
 	}
 
 	info.ObserveResponseModel(simpleResponse.Model)
