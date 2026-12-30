@@ -632,6 +632,7 @@ func buildSelfUserData(user *model.User) map[string]any {
 		"email":             user.Email,
 		"phone":             user.Phone,
 		"phone_display":     user.PhoneDisplay,
+		"phone_verified_at": user.PhoneVerifiedAt,
 		"github_id":         user.GitHubId,
 		"discord_id":        user.DiscordId,
 		"oidc_id":           user.OidcId,
