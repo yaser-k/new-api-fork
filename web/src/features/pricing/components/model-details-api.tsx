@@ -300,8 +300,10 @@ function buildAnthropicSample(lang: Lang, ctx: SampleContext): string {
   ].join('\n')
 }
 
+// Every language sends the request itself to the address of the page, with the
+// key in the header the route reads: a maker's SDK calls its maker's service.
 function buildGeminiSample(lang: Lang, ctx: SampleContext): string {
-  const url = `${ctx.baseUrl}${ctx.endpointPath}?key=$${ctx.apiKeyEnv}`
+  const url = `${ctx.baseUrl}${ctx.endpointPath}`
   const userMessage = 'Explain quantum entanglement in one paragraph.'
   const example = exampleMembers(ctx, 'contents')
 
@@ -311,19 +313,19 @@ function buildGeminiSample(lang: Lang, ctx: SampleContext): string {
       ...Object.fromEntries(example),
     }
     return [
-      `curl '${url}' \\`,
-      `  -H 'Content-Type: application/json' \\`,
+      `curl ${url} \\`,
+      `  -H "x-goog-api-key: $${ctx.apiKeyEnv}" \\`,
+      `  -H "Content-Type: application/json" \\`,
       `  -d ${curlBody(body)}`,
     ].join('\n')
   }
-  // The SDK's method has no way to pass a member it does not know.
-  if (lang === 'python' && example.length > 0) {
+  if (lang === 'python') {
     return [
       'import requests',
       '',
       'response = requests.post(',
-      `    "${ctx.baseUrl}${ctx.endpointPath}",`,
-      '    params={"key": "<YOUR_API_KEY>"},',
+      `    "${url}",`,
+      '    headers={"x-goog-api-key": "<YOUR_API_KEY>"},',
       '    json={',
       `        "contents": [{"parts": [{"text": "${userMessage}"}]}],`,
       ...pythonItems(example, '        '),
@@ -333,42 +335,15 @@ function buildGeminiSample(lang: Lang, ctx: SampleContext): string {
       'print(response.json()["candidates"][0]["content"]["parts"][0]["text"])',
     ].join('\n')
   }
-  if (lang === 'python') {
-    return [
-      'import google.generativeai as genai',
-      '',
-      `genai.configure(api_key="<YOUR_API_KEY>")`,
-      '',
-      `model = genai.GenerativeModel("${ctx.modelName}")`,
-      `response = model.generate_content("${userMessage}")`,
-      '',
-      `print(response.text)`,
-    ].join('\n')
-  }
-  if (lang === 'typescript') {
-    const request =
-      example.length > 0
-        ? [
-            '{',
-            `  contents: [{ role: 'user', parts: [{ text: '${userMessage}' }] }],`,
-            ...scriptMembers(example, '  '),
-            '}',
-          ].join('\n')
-        : `'${userMessage}'`
-    return [
-      `import { GoogleGenerativeAI } from '@google/generative-ai'`,
-      '',
-      `const genAI = new GoogleGenerativeAI(process.env.${ctx.apiKeyEnv}!)`,
-      `const model = genAI.getGenerativeModel({ model: '${ctx.modelName}' })`,
-      '',
-      `const result = await model.generateContent(${request})`,
-      `console.log(result.response.text())`,
-    ].join('\n')
-  }
+  // The header's type takes no missing value, which TypeScript has to be told.
+  const key = `process.env.${ctx.apiKeyEnv}${lang === 'typescript' ? '!' : ''}`
   return [
     `const response = await fetch('${url}', {`,
     `  method: 'POST',`,
-    `  headers: { 'Content-Type': 'application/json' },`,
+    `  headers: {`,
+    `    'x-goog-api-key': ${key},`,
+    `    'Content-Type': 'application/json',`,
+    `  },`,
     `  body: JSON.stringify({`,
     `    contents: [{ parts: [{ text: '${userMessage}' }] }],`,
     ...scriptMembers(example, '    '),
