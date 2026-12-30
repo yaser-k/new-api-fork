@@ -20,13 +20,13 @@ import { useSearch } from '@tanstack/react-router'
 import { useMemo, useCallback, useState } from 'react'
 
 import { useDebounce } from '@/hooks/use-debounce'
-import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import {
   FILTER_ALL,
   SORT_OPTIONS,
   QUOTA_TYPES,
   ENDPOINT_TYPES,
+  DEFAULT_TOKEN_UNIT,
   MODEL_STATUS_TAGS,
   VIEW_MODES,
   type ViewMode,
@@ -36,7 +36,6 @@ import {
   extractAllTags,
   toRetiredEntries,
 } from '../lib/filters'
-import { defaultTokenUnit } from '../lib/price'
 import type {
   ModelOrder,
   PricingModel,
@@ -99,13 +98,8 @@ export function useFilters(
   const quotaTypeFilter = filterState.quotaType || QUOTA_TYPES.ALL
   const endpointTypeFilter = filterState.endpointType || ENDPOINT_TYPES.ALL
   const tagFilter = filterState.tag || defaultTag
-  const defaultUnit = defaultTokenUnit(
-    useSystemConfigStore((state) => state.config.currency.quotaDisplayType)
-  )
   const tokenUnit: TokenUnit =
-    filterState.tokenUnit === 'K' || filterState.tokenUnit === 'M'
-      ? filterState.tokenUnit
-      : defaultUnit
+    filterState.tokenUnit === 'K' ? 'K' : DEFAULT_TOKEN_UNIT
   const viewMode = normalizeViewMode(filterState.view)
   const showRechargePrice = filterState.rechargePrice === true
 
@@ -156,8 +150,8 @@ export function useFilters(
   )
   const setTokenUnit = useCallback(
     (v: TokenUnit) =>
-      updateFilters({ tokenUnit: v === defaultUnit ? undefined : v }),
-    [updateFilters, defaultUnit]
+      updateFilters({ tokenUnit: v === DEFAULT_TOKEN_UNIT ? undefined : v }),
+    [updateFilters]
   )
   const setViewMode = useCallback(
     (v: ViewMode) =>

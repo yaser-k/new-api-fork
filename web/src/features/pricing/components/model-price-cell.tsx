@@ -22,6 +22,7 @@ import { useTranslation } from 'react-i18next'
 import { getCurrencyLabel } from '@/lib/currency'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
+import { DEFAULT_TOKEN_UNIT } from '../constants'
 import { useBillingTime } from '../hooks/use-billing-time'
 import {
   getDynamicDisplayGroupRatio,
@@ -38,7 +39,7 @@ import {
 } from '../lib/group-prices'
 import { isTokenBasedModel } from '../lib/model-helpers'
 import { withBasePricing } from '../lib/plugin-pricing'
-import { defaultTokenUnit, formatPrice, formatRequestPrice } from '../lib/price'
+import { formatPrice, formatRequestPrice } from '../lib/price'
 import { taskUsageUnitLabel } from '../lib/task-price-display'
 import type { PricingModel, TokenUnit } from '../types'
 
@@ -62,8 +63,7 @@ export function ModelPriceCell(props: {
   const currencyLabel =
     currency.quotaDisplayType === 'TOKENS' ? t('units') : getCurrencyLabel()
   const options = props.options ?? {}
-  const tokenUnit =
-    options.tokenUnit ?? defaultTokenUnit(currency.quotaDisplayType)
+  const tokenUnit = options.tokenUnit ?? DEFAULT_TOKEN_UNIT
   const tokenUnitLabel = tokenUnit === 'K' ? '1K' : '1M'
   const billingTime = useBillingTime(
     model.billing_expr ?? groupPriceTimeCondition(model)

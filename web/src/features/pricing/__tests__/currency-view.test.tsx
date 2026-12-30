@@ -115,6 +115,7 @@ function showSite(type: CurrencyDisplayType): void {
     currency: {
       ...DEFAULT_CURRENCY_CONFIG,
       quotaDisplayType: type,
+      usdExchangeRate: 7,
       customCurrencySymbol: 'L',
       customCurrencyExchangeRate: 250,
     },
@@ -129,12 +130,12 @@ function storedPreference(): unknown {
   return JSON.parse(localStorage.getItem('display-currency') ?? '{}').state
 }
 
-async function renderAt(url: string) {
+async function renderAt(url: string, data = pricingData) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   })
   queryClient.setQueryData(['status'], {})
-  queryClient.setQueryData(['pricing'], pricingData)
+  queryClient.setQueryData(['pricing'], data)
   const router = createRouter({
     routeTree,
     history: createMemoryHistory({ initialEntries: [url] }),
@@ -301,10 +302,10 @@ describe('pricing page currency switch', () => {
 describe('pricing on a site that counts balance in quota', () => {
   beforeEach(() => showSite('TOKENS'))
 
-  test('lists the quota 1K tokens use, with no currency switch and no top-up price view', async () => {
+  test('lists the quota 1M tokens use, with no currency switch and no top-up price view', async () => {
     await renderAt('/pricing?currency=USD&rechargePrice=true')
 
-    expect(await screen.findByText('1,000 units')).toBeVisible()
+    expect(await screen.findByText('1,000,000 units')).toBeVisible()
     expect(screen.queryByText('$2')).not.toBeInTheDocument()
     expect(
       screen.queryByRole('group', { name: 'Currency' })
@@ -315,37 +316,116 @@ describe('pricing on a site that counts balance in quota', () => {
     expect(
       within(screen.getByRole('group', { name: 'Token unit' })).getByRole(
         'button',
-        { name: '/1K', pressed: true }
+        { name: '/1M', pressed: true }
       )
     ).toBeVisible()
     expect(formatQuotaWithCurrency(750_000)).toBe('750,000')
   })
 
-  test('the per 1M tokens view can be chosen and left again', async () => {
-    await renderAt('/pricing')
-    await screen.findByText('1,000 units')
-
-    await userEvent.click(screen.getByRole('button', { name: '/1M' }))
-
-    expect(await screen.findByText('1,000,000 units')).toBeVisible()
+  test('the per 1K tokens view can be chosen and left again, with no tokenUnit in the address', async () => {
+    const router = await renderAt('/pricing')
+    await screen.findByText('1,000,000 units')
 
     await userEvent.click(screen.getByRole('button', { name: '/1K' }))
 
     expect(await screen.findByText('1,000 units')).toBeVisible()
-  })
 
-  test('a link with tokenUnit=M opens the per 1M tokens view', async () => {
-    await renderAt('/pricing?tokenUnit=M')
+    await userEvent.click(screen.getByRole('button', { name: '/1M' }))
 
     expect(await screen.findByText('1,000,000 units')).toBeVisible()
+    expect(router.state.location.search).toEqual({})
   })
 
-  test('the model details page lists the quota 1K tokens use', async () => {
-    await renderAt('/pricing/example-model')
+  test.each([
+    { link: 'K', price: '1,000 units', pressed: '/1K' },
+    { link: 'M', price: '1,000,000 units', pressed: '/1M' },
+  ])(
+    'a link with tokenUnit=$link opens the $pressed view',
+    async ({ link, price, pressed }) => {
+      await renderAt(`/pricing?tokenUnit=${link}`)
 
-    expect((await screen.findAllByText('1,000 units')).length).toBeGreaterThan(
-      0
-    )
-    expect(screen.queryByText('$2')).not.toBeInTheDocument()
-  })
+      expect(await screen.findByText(price)).toBeVisible()
+      expect(
+        screen.getByRole('button', { name: pressed, pressed: true })
+      ).toBeVisible()
+    }
+  )
+
+  test.each([
+    { search: '', price: '1,000,000 units', other: '1,000 units' },
+    { search: '?tokenUnit=K', price: '1,000 units', other: '1,000,000 units' },
+    { search: '?tokenUnit=M', price: '1,000,000 units', other: '1,000 units' },
+  ])(
+    'the model details page opened with "$search" lists $price',
+    async ({ search, price, other }) => {
+      await renderAt(`/pricing/example-model${search}`)
+
+      expect((await screen.findAllByText(price)).length).toBeGreaterThan(0)
+      expect(screen.queryByText(other)).not.toBeInTheDocument()
+      expect(screen.queryByText('$2')).not.toBeInTheDocument()
+    }
+  )
+
+  test.each([
+    { by: 'a ratio', pricing: { model_ratio: 0.1169999999 } },
+    {
+      by: 'a tiered billing expression',
+      pricing: {
+        billing_mode: 'tiered_expr',
+        billing_expr:
+          'len <= 200000 ? tier("short", p * 0.2339999998 + c * 0.9359999992) : tier("long", p * 0.4679999996 + c * 1.8719999984)',
+      },
+    },
+  ])(
+    'the model details page of a model priced by $by lists 1,000 quota or more as whole numbers in every group',
+    async ({ pricing }) => {
+      // An administrator also reads the base prices and the tier table.
+      useAuthStore
+        .getState()
+        .auth.setUser({ id: 1, username: 'admin', role: 100 })
+      await renderAt('/pricing/example-model', {
+        ...pricingData,
+        data: [{ ...model, ...pricing, enable_groups: ['default', 'half'] }],
+        group_ratio: { default: 1, half: 0.5 },
+        usable_group: {
+          default: { desc: 'Default', ratio: 1 },
+          half: { desc: 'Half', ratio: 0.5 },
+        },
+      })
+
+      expect(
+        (await screen.findAllByText('117,000 units')).length
+      ).toBeGreaterThan(0)
+      expect(screen.getAllByText('468,000 units').length).toBeGreaterThan(0)
+      expect(screen.getAllByText('58,500 units').length).toBeGreaterThan(0)
+      expect(screen.getAllByText('234,000 units').length).toBeGreaterThan(0)
+      expect(document.body).not.toHaveTextContent(/\d,\d{3}\.\d/)
+    }
+  )
+})
+
+describe('pricing on a site that displays a currency', () => {
+  test.each([
+    { type: 'USD' as const, perMillion: '$2', perThousand: '$0.002' },
+    { type: 'CNY' as const, perMillion: '¥14', perThousand: '¥0.014' },
+    { type: 'CUSTOM' as const, perMillion: 'L 500', perThousand: 'L 0.5' },
+  ])(
+    'a $type site opens the list and a model per 1M tokens and keeps the per 1K view',
+    async ({ type, perMillion, perThousand }) => {
+      showSite(type)
+      const router = await renderAt('/pricing')
+
+      expect(await screen.findByText(perMillion)).toBeVisible()
+      expect(
+        screen.getByRole('button', { name: '/1M', pressed: true })
+      ).toBeVisible()
+
+      await userEvent.click(screen.getByRole('button', { name: '/1K' }))
+      expect(await screen.findByText(perThousand)).toBeVisible()
+
+      act(() => router.history.push('/pricing/example-model'))
+      expect((await screen.findAllByText(perMillion)).length).toBeGreaterThan(0)
+      expect(screen.queryByText(perThousand)).not.toBeInTheDocument()
+    }
+  )
 })
