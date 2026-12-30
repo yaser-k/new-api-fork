@@ -17,6 +17,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import {
+  createRootRoute,
+  createRouter,
+  RouterContextProvider,
+} from '@tanstack/react-router'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
@@ -40,6 +45,9 @@ const VERIFIED = {
   phone_verified_at: 1,
 }
 
+// The purchase page may link to other pages.
+const router = createRouter({ routeTree: createRootRoute() })
+
 /** What the account holds; a verified contact is written back here. */
 let account: Record<string, unknown> = {}
 let client: QueryClient
@@ -47,7 +55,9 @@ let client: QueryClient
 function renderWallet(): void {
   render(
     <QueryClientProvider client={client}>
-      <Wallet />
+      <RouterContextProvider router={router}>
+        <Wallet />
+      </RouterContextProvider>
     </QueryClientProvider>
   )
 }
