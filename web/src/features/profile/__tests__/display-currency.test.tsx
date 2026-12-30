@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
@@ -31,6 +31,7 @@ import {
 } from '@/stores/system-config-store'
 
 import { LanguagePreferencesCard } from '../components/language-preferences-card'
+import { Profile } from '../index'
 
 function resetStores(): void {
   localStorage.clear()
@@ -122,5 +123,69 @@ describe('currency preference', () => {
     await waitFor(() => expect(select).toHaveTextContent('Site currency (CNY)'))
     expect(useDisplayCurrencyStore.getState().displayCurrency).toBe('site')
     expect(put).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('currency preference on a site that counts balance in quota', () => {
+  function offerUsd(): void {
+    useSystemConfigStore.getState().setConfig({
+      siteCurrency: { ...DEFAULT_CURRENCY_CONFIG, quotaDisplayType: 'TOKENS' },
+      quotaUsdView: true,
+    })
+  }
+
+  test('offers units and US dollars and says what follows the choice', async () => {
+    renderCard('TOKENS')
+    act(offerUsd)
+    const select = screen.getByRole('combobox', { name: 'Currency' })
+    expect(select).toHaveTextContent('units')
+    expect(
+      screen.getByText(
+        'Show your usage and remaining quota in units or in US dollars. What you buy is always shown in units.'
+      )
+    ).toBeVisible()
+
+    await userEvent.click(select)
+
+    expect(
+      (await screen.findAllByRole('option')).map((item) => item.textContent)
+    ).toEqual(['units', 'US dollar (USD)'])
+  })
+
+  test('writes the balance over it anew, at once', async () => {
+    offerUsd()
+    const profile = {
+      id: 1,
+      username: 'viewer',
+      role: 1,
+      quota: 6_000_000,
+      used_quota: 750_000,
+      request_count: 3,
+      setting: '{}',
+    }
+    useAuthStore.getState().auth.setUser(profile)
+    vi.spyOn(api, 'get').mockImplementation(async (url: string) => ({
+      data: { success: true, data: url === '/api/user/self' ? profile : [] },
+    }))
+    // The account's answer does not arrive before the figures change.
+    vi.spyOn(api, 'put').mockReturnValue(new Promise(() => undefined))
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    })
+    client.setQueryData(['status'], {})
+    render(
+      <QueryClientProvider client={client}>
+        <Profile />
+      </QueryClientProvider>
+    )
+    expect(await screen.findByText('6,000,000')).toBeVisible()
+
+    await userEvent.click(screen.getByRole('combobox', { name: 'Currency' }))
+    await userEvent.click(
+      await screen.findByRole('option', { name: 'US dollar (USD)' })
+    )
+
+    expect(await screen.findByText('$12')).toBeVisible()
+    expect(screen.getByText('$1.5')).toBeVisible()
   })
 })

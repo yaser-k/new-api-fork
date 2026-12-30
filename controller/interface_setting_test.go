@@ -49,6 +49,8 @@ func TestInterfaceSettingExposedInStatus(t *testing.T) {
 		assert.Equal(t, float64(0), data["payment_tax_percent"])
 		assert.Equal(t, "", data["purchase_help_link"])
 		assert.Equal(t, "", data["purchase_notice_link"])
+		assert.Equal(t, []any{}, data["pricing_currency_views"])
+		assert.Equal(t, false, data["quota_usd_view"])
 	})
 
 	t.Run("set through their option keys, the four fields are answered", func(t *testing.T) {
@@ -59,6 +61,8 @@ func TestInterfaceSettingExposedInStatus(t *testing.T) {
 			"payment_tax_percent":       "10",
 			"purchase_help_link":        "https://docs.example.com/buying",
 			"purchase_notice_link":      "/user-agreement",
+			"pricing_currency_views":    `["CUSTOM","USD","site"]`,
+			"quota_usd_view":            "true",
 		}))
 
 		data := status(t)
@@ -68,6 +72,17 @@ func TestInterfaceSettingExposedInStatus(t *testing.T) {
 		assert.Equal(t, float64(10), data["payment_tax_percent"])
 		assert.Equal(t, "https://docs.example.com/buying", data["purchase_help_link"])
 		assert.Equal(t, "/user-agreement", data["purchase_notice_link"])
+		assert.Equal(t, []any{"CUSTOM", "USD", "site"}, data["pricing_currency_views"])
+		assert.Equal(t, true, data["quota_usd_view"])
+	})
+
+	t.Run("the views and the US dollar reading are set one without the other", func(t *testing.T) {
+		require.NoError(t, config.UpdateConfigFromMap(setting, map[string]string{
+			"pricing_currency_views": `[]`,
+		}))
+		data := status(t)
+		assert.Equal(t, []any{}, data["pricing_currency_views"])
+		assert.Equal(t, true, data["quota_usd_view"])
 	})
 }
 
@@ -253,6 +268,58 @@ func TestPurchaseNoticeLinkForm(t *testing.T) {
 	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &payload))
 	assert.False(t, payload.Success)
 	assert.Contains(t, payload.Message, "purchase notice link")
+}
+
+// The pricing pages' views are an ordered list of known names, saved as
+// interface_setting.pricing_currency_views. A list the pages could not offer as
+// it stands is refused where it is saved, and nothing is stored.
+func TestPricingCurrencyViewsOption(t *testing.T) {
+	const (
+		optionKey = "interface_setting.pricing_currency_views"
+		message   = "Pricing currency views must be a JSON array of CUSTOM, USD and site, each at most once"
+	)
+	db := setupModelListControllerTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.Option{}))
+	original := *operation_setting.GetInterfaceSetting()
+	originalOptionMap := common.OptionMap
+	t.Cleanup(func() {
+		*operation_setting.GetInterfaceSetting() = original
+		common.OptionMap = originalOptionMap
+	})
+	common.OptionMap = map[string]string{}
+	views := func(t *testing.T) string {
+		setting, err := config.ConfigToMap(config.GlobalConfig.Get("interface_setting"))
+		require.NoError(t, err)
+		return setting["pricing_currency_views"]
+	}
+
+	for _, value := range []string{
+		``,
+		`null`,
+		`"USD"`,
+		`{"USD":true}`,
+		`[1]`,
+		`[null]`,
+		`["EUR"]`,
+		`["usd"]`,
+		`["USD",""]`,
+		`["USD","site","USD"]`,
+	} {
+		t.Run("saving refuses "+value, func(t *testing.T) {
+			require.EqualError(t, model.UpdateOption(optionKey, value), message)
+			var stored int64
+			require.NoError(t, db.Model(&model.Option{}).Where(&model.Option{Key: optionKey}).Count(&stored).Error)
+			assert.Zero(t, stored)
+			assert.Equal(t, `[]`, views(t))
+		})
+	}
+
+	for _, value := range []string{`["site","CUSTOM","USD"]`, `["USD"]`, `[]`} {
+		t.Run("saving keeps "+value+" in its order", func(t *testing.T) {
+			require.NoError(t, model.UpdateOption(optionKey, value))
+			assert.Equal(t, value, views(t))
+		})
+	}
 }
 
 // The purchase page's plan tabs are an ordered list an administrator saves as

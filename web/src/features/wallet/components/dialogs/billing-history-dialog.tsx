@@ -48,7 +48,11 @@ import { getPlanPrice } from '@/features/subscriptions/lib/format'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 import { usePaymentCurrencyName } from '@/hooks/use-payment-currency-name'
 import { toIntlLocale } from '@/i18n/languages'
-import { formatCurrencyFromUSD, withPaymentCurrencyName } from '@/lib/currency'
+import {
+  formatCurrencyFromUSD,
+  getPurchaseDisplayType,
+  withPaymentCurrencyName,
+} from '@/lib/currency'
 import { formatFixed, formatGregorianTitle, formatNumber } from '@/lib/format'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
@@ -304,6 +308,7 @@ export function BillingHistoryDialog({
                                   digitsSmall: 2,
                                   abbreviate: false,
                                   locale,
+                                  displayType: getPurchaseDisplayType(),
                                 })}
                           </div>
                         </div>

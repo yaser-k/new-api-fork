@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -21,6 +22,8 @@ const (
 	InterfacePurchaseHelpLinkOption = "interface_setting.purchase_help_link"
 	// InterfacePurchaseNoticeLinkOption is the option key of PurchaseNoticeLink.
 	InterfacePurchaseNoticeLinkOption = "interface_setting.purchase_notice_link"
+	// InterfacePricingCurrencyViewsOption is the option key of PricingCurrencyViews.
+	InterfacePricingCurrencyViewsOption = "interface_setting.pricing_currency_views"
 	// maxPurchaseLinkLength bounds a purchase page link, in bytes.
 	maxPurchaseLinkLength = 2000
 	// maxTextOverridesPerLanguage bounds the texts one language may replace.
@@ -79,6 +82,15 @@ type InterfaceSetting struct {
 	// ships empty: the line shows only where TextOverrides gives it a text,
 	// and is a link only when this address is set.
 	PurchaseNoticeLink string `json:"purchase_notice_link"`
+	// PricingCurrencyViews lists the views the pricing pages offer their
+	// prices in, in the order their switch shows them: CUSTOM (the custom
+	// currency), USD and site (the site's quota display). The first is what a
+	// visitor sees until they choose. Empty keeps the views the site's quota
+	// display offers by itself.
+	PricingCurrencyViews []string `json:"pricing_currency_views"`
+	// QuotaUsdView lets a viewer read usage and remaining quota in US dollars
+	// on a site that displays quota. It never applies to what is purchased.
+	QuotaUsdView bool `json:"quota_usd_view"`
 }
 
 var interfaceSetting = InterfaceSetting{
@@ -93,6 +105,8 @@ var interfaceSetting = InterfaceSetting{
 	PaymentTaxPercent:     0,
 	PurchaseHelpLink:      "",
 	PurchaseNoticeLink:    "",
+	PricingCurrencyViews:  []string{},
+	QuotaUsdView:          false,
 }
 
 func init() {
@@ -147,6 +161,21 @@ func ValidateInterfacePurchaseHelpLink(value string) error {
 // value before it is saved (see validatePurchaseLink).
 func ValidateInterfacePurchaseNoticeLink(value string) error {
 	return validatePurchaseLink("purchase notice link", value)
+}
+
+// ValidateInterfacePricingCurrencyViews checks a pricing_currency_views option
+// value before it is saved: a JSON array of the known views, each at most once.
+func ValidateInterfacePricingCurrencyViews(value string) error {
+	var views []string
+	valid := common.GetJsonType(common.RawMessage(value)) == "array" && common.UnmarshalJsonStr(value, &views) == nil
+	known := []string{QuotaDisplayTypeCustom, QuotaDisplayTypeUSD, "site"}
+	for i, view := range views {
+		valid = valid && slices.Contains(known, view) && !slices.Contains(views[:i], view)
+	}
+	if !valid {
+		return common.NewMessage("Pricing currency views must be a JSON array of CUSTOM, USD and site, each at most once")
+	}
+	return nil
 }
 
 // validatePurchaseLink accepts an empty value, an http or https address, or a

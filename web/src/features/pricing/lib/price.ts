@@ -19,9 +19,9 @@ For commercial licensing, please contact support@quantumnous.com
 import {
   formatBillingCurrencyFromUSD,
   getCurrencyDisplay,
-  isCurrencyDisplayEnabled,
   type CurrencyFormatOptions,
 } from '@/lib/currency'
+import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { QUOTA_TYPE_VALUES, TOKEN_UNIT_DIVISORS } from '../constants'
 import type { PricingModel, TokenUnit, PriceType } from '../types'
@@ -111,14 +111,18 @@ function hasRatio(value: number | null | undefined): boolean {
  *    - formatBillingCurrencyFromUSD(0.571) → 0.571 × 7 = ¥4 ✓
  *    - Normal price: ¥7, Recharge price: ¥4 (cheaper!)
  */
-function applyRechargeRate(
+export function applyRechargeRate(
   price: number,
   showWithRecharge: boolean,
   priceRate: number,
   usdExchangeRate: number
 ): number {
-  // Quota use does not depend on what a top-up costs.
-  if (!showWithRecharge || !isCurrencyDisplayEnabled()) return price
+  // Quota use does not depend on what a top-up costs, also where a page shows
+  // it in a currency.
+  const { siteCurrency } = useSystemConfigStore.getState().config
+  if (!showWithRecharge || siteCurrency.quotaDisplayType === 'TOKENS') {
+    return price
+  }
   return (price * priceRate) / usdExchangeRate
 }
 

@@ -270,6 +270,8 @@ export type PricingData = {
   viewer_group?: string
   /** Display names of the groups in usable_group; older servers omit it. */
   group_labels?: GroupLabels
+  /** What the operator says about a listed group's prices, by language. */
+  group_notes?: GroupLabels
   supported_endpoint: Record<string, string>
   auto_groups: string[]
   model_order?: ModelOrder
