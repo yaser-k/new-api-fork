@@ -8044,6 +8044,7 @@
     "The payment was not completed. Bank answer code: {{code}}": "付款未完成。銀行回應代碼：{{code}}",
     "Total paid": "實付總額",
     "View receipt": "查看收據",
-    "Put your own API key in place of <placeholder/>.": "請將 <placeholder/> 替換為您自己的 API 金鑰。"
+    "Put your own API key in place of <placeholder/>.": "請將 <placeholder/> 替換為您自己的 API 金鑰。",
+    "The model list could not be loaded.": "無法載入模型列表。"
   }
 }

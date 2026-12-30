@@ -8044,6 +8044,7 @@
     "The payment was not completed. Bank answer code: {{code}}": "Le paiement n’a pas abouti. Code de réponse de la banque : {{code}}",
     "Total paid": "Total payé",
     "View receipt": "Voir le reçu",
-    "Put your own API key in place of <placeholder/>.": "Remplacez <placeholder/> par votre propre clé API."
+    "Put your own API key in place of <placeholder/>.": "Remplacez <placeholder/> par votre propre clé API.",
+    "The model list could not be loaded.": "Impossible de charger la liste des modèles."
   }
 }
