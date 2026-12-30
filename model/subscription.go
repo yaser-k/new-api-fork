@@ -329,6 +329,45 @@ func GetSubscriptionOrderByTradeNo(tradeNo string) *SubscriptionOrder {
 	return &order
 }
 
+// SubscriptionOrderSummary is what the order history adds to a plan order's
+// row: the payment provider, which the row leaves out, and the plan's title.
+type SubscriptionOrderSummary struct {
+	PaymentProvider string
+	PlanTitle       string
+}
+
+// GetSubscriptionOrderSummaries returns the plan orders among tradeNos, by
+// order number. The title is empty when the plan is gone.
+func GetSubscriptionOrderSummaries(tradeNos []string) (map[string]SubscriptionOrderSummary, error) {
+	summaries := make(map[string]SubscriptionOrderSummary)
+	if len(tradeNos) == 0 {
+		return summaries, nil
+	}
+	var orders []SubscriptionOrder
+	if err := DB.Select("plan_id", "trade_no", "payment_provider").Where("trade_no IN ?", tradeNos).Find(&orders).Error; err != nil {
+		return nil, err
+	}
+	if len(orders) == 0 {
+		return summaries, nil
+	}
+	planIds := make([]int, 0, len(orders))
+	for _, order := range orders {
+		planIds = append(planIds, order.PlanId)
+	}
+	var plans []SubscriptionPlan
+	if err := DB.Select("id", "title").Where("id IN ?", planIds).Find(&plans).Error; err != nil {
+		return nil, err
+	}
+	titles := make(map[int]string, len(plans))
+	for _, plan := range plans {
+		titles[plan.Id] = plan.Title
+	}
+	for _, order := range orders {
+		summaries[order.TradeNo] = SubscriptionOrderSummary{PaymentProvider: order.PaymentProvider, PlanTitle: titles[order.PlanId]}
+	}
+	return summaries, nil
+}
+
 // User subscription instance
 type UserSubscription struct {
 	Id     int `json:"id"`

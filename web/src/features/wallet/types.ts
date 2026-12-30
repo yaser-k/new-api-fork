@@ -251,7 +251,39 @@ export interface UserWalletData {
 /**
  * Topup record status
  */
-export type TopupStatus = 'success' | 'pending' | 'expired'
+export type TopupStatus = 'success' | 'pending' | 'expired' | 'failed'
+
+/**
+ * How a payment stands at the payment provider
+ */
+export type OrderPaymentState =
+  | 'paid'
+  | 'processing'
+  | 'failed'
+  | 'unpaid'
+  | 'refunded'
+
+/**
+ * What the payment provider has on record about the payment of an order.
+ * Texts are by language code, amounts in the payment currency as charged.
+ */
+export interface OrderPayment {
+  state: OrderPaymentState
+  provider?: Record<string, string>
+  reference?: string
+  /** Card number, masked by the provider */
+  card?: string
+  paid_at?: number
+  price?: number
+  tax?: number
+  total?: number
+  tax_percent?: number
+  /** Why a payment failed */
+  result?: Record<string, string>
+  /** The bank's answer code of a failed payment */
+  code?: string
+  receipt_url?: string
+}
 
 /**
  * Topup billing record
@@ -274,12 +306,18 @@ export interface TopupRecord {
   trade_no: string
   /** Payment method type */
   payment_method: string
+  /** The name the purchase page shows for the payment method */
+  payment_method_name?: string
   /** Creation timestamp */
   create_time: number
   /** Completion timestamp */
   complete_time?: number
   /** Payment status */
   status: TopupStatus
+  /** On a plan order's row, the title of the plan */
+  plan_title?: string
+  /** Absent when the payment provider is not asked or knows nothing */
+  payment?: OrderPayment
 }
 
 /**
@@ -288,6 +326,8 @@ export interface TopupRecord {
 export interface BillingHistoryResponse {
   items: TopupRecord[]
   total: number
+  /** The payment provider did not answer: the items are without payments */
+  payments_unavailable?: boolean
 }
 
 /**

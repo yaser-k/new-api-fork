@@ -47,6 +47,7 @@ var reservedRouteNamespaces = []string{
 	"/errors",
 	"/keys",
 	"/models",
+	"/orders",
 	"/playground",
 	"/profile",
 	"/redemption-codes",
