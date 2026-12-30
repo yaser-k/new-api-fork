@@ -8045,6 +8045,12 @@
     "Total paid": "支払総額",
     "View receipt": "領収書を表示",
     "Put your own API key in place of <placeholder/>.": "<placeholder/> をご自身の API キーに置き換えてください。",
-    "The model list could not be loaded.": "モデル一覧を読み込めませんでした。"
+    "The model list could not be loaded.": "モデル一覧を読み込めませんでした。",
+    "{{label}} up to {{value}}": "{{label}}が {{value}} 以下",
+    "{{label}} under {{value}}": "{{label}}が {{value}} 未満",
+    "{{label}} from {{value}}": "{{label}}が {{value}} 以上",
+    "{{label}} over {{value}}": "{{label}}が {{value}} 超",
+    "{{label}} equal to {{value}}": "{{label}}が {{value}} に等しい",
+    "{{label}} other than {{value}}": "{{label}}が {{value}} 以外"
   }
 }

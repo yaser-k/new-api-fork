@@ -8045,6 +8045,12 @@
     "Total paid": "實付總額",
     "View receipt": "查看收據",
     "Put your own API key in place of <placeholder/>.": "請將 <placeholder/> 替換為您自己的 API 金鑰。",
-    "The model list could not be loaded.": "無法載入模型列表。"
+    "The model list could not be loaded.": "無法載入模型列表。",
+    "{{label}} up to {{value}}": "{{label}}不超過 {{value}}",
+    "{{label}} under {{value}}": "{{label}}低於 {{value}}",
+    "{{label}} from {{value}}": "{{label}}不低於 {{value}}",
+    "{{label}} over {{value}}": "{{label}}超過 {{value}}",
+    "{{label}} equal to {{value}}": "{{label}}等於 {{value}}",
+    "{{label}} other than {{value}}": "{{label}}不等於 {{value}}"
   }
 }

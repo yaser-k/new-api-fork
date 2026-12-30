@@ -8045,6 +8045,12 @@
     "Total paid": "Total payé",
     "View receipt": "Voir le reçu",
     "Put your own API key in place of <placeholder/>.": "Remplacez <placeholder/> par votre propre clé API.",
-    "The model list could not be loaded.": "Impossible de charger la liste des modèles."
+    "The model list could not be loaded.": "Impossible de charger la liste des modèles.",
+    "{{label}} up to {{value}}": "{{label}} jusqu’à {{value}}",
+    "{{label}} under {{value}}": "{{label}} inférieur à {{value}}",
+    "{{label}} from {{value}}": "{{label}} à partir de {{value}}",
+    "{{label}} over {{value}}": "{{label}} supérieur à {{value}}",
+    "{{label}} equal to {{value}}": "{{label}} égal à {{value}}",
+    "{{label}} other than {{value}}": "{{label}} différent de {{value}}"
   }
 }

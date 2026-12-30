@@ -8045,6 +8045,12 @@
     "Total paid": "Tổng đã thanh toán",
     "View receipt": "Xem biên lai",
     "Put your own API key in place of <placeholder/>.": "Thay <placeholder/> bằng khóa API của riêng bạn.",
-    "The model list could not be loaded.": "Không thể tải danh sách mô hình."
+    "The model list could not be loaded.": "Không thể tải danh sách mô hình.",
+    "{{label}} up to {{value}}": "{{label}} tối đa {{value}}",
+    "{{label}} under {{value}}": "{{label}} dưới {{value}}",
+    "{{label}} from {{value}}": "{{label}} từ {{value}} trở lên",
+    "{{label}} over {{value}}": "{{label}} trên {{value}}",
+    "{{label}} equal to {{value}}": "{{label}} bằng {{value}}",
+    "{{label}} other than {{value}}": "{{label}} khác {{value}}"
   }
 }

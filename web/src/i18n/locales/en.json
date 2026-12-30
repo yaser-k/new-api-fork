@@ -8045,6 +8045,12 @@
     "Total paid": "Total paid",
     "View receipt": "View receipt",
     "Put your own API key in place of <placeholder/>.": "Put your own API key in place of <placeholder/>.",
-    "The model list could not be loaded.": "The model list could not be loaded."
+    "The model list could not be loaded.": "The model list could not be loaded.",
+    "{{label}} up to {{value}}": "{{label}} up to {{value}}",
+    "{{label}} under {{value}}": "{{label}} under {{value}}",
+    "{{label}} from {{value}}": "{{label}} from {{value}}",
+    "{{label}} over {{value}}": "{{label}} over {{value}}",
+    "{{label}} equal to {{value}}": "{{label}} equal to {{value}}",
+    "{{label}} other than {{value}}": "{{label}} other than {{value}}"
   }
 }
