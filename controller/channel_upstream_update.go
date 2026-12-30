@@ -383,7 +383,7 @@ func fetchChannelUpstreamModelIDs(channel *model.Channel) ([]string, error) {
 		if _, ok := plugin.Meta.ModelListRoute(); ok {
 			return fetchProviderPluginUpstreamModelIDs(channel, plugin)
 		}
-		return normalizeModelNames(plugin.Meta.Models), nil
+		return normalizeModelNames(jsplugin.DefaultRegistry.Generation().Models(plugin)), nil
 	}
 	baseURL := constant.GetChannelBaseURL(channel.Type)
 	if channel.GetBaseURL() != "" {
