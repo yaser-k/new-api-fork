@@ -185,6 +185,9 @@ export interface SystemStatus {
   register_phone_verification?: boolean
   phone_code_length?: number
   phone_code_resend_seconds?: number
+  /** A payment needs a verified email address, a verified phone number */
+  verified_email_required?: boolean
+  verified_phone_required?: boolean
   self_use_mode_enabled?: boolean
   display_in_currency?: boolean
   display_token_stat_enabled?: boolean

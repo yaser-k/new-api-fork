@@ -16,8 +16,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useCallback, useEffect, useRef, useState } from 'react'
-
 import {
   buyerNameFormSchema,
   type BuyerName,
@@ -27,6 +25,7 @@ import { createServerError } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 import { readAccountSetting } from '@/stores/display-currency-store'
 
+import { usePaymentGate } from './use-payment-gate'
 import { useStatus } from './use-status'
 
 /** Whether the site asks a buyer's first and last name before a payment. */
@@ -69,73 +68,38 @@ export async function saveBuyerName(name: BuyerName): Promise<void> {
   })
 }
 
-/** Whether the account lacks a name; false when that cannot be read. */
-async function accountLacksBuyerName(): Promise<boolean> {
+/** True when the account lacks a name; null also when that cannot be read. */
+async function findMissingBuyerName(): Promise<true | null> {
   try {
     const response = await getSelf()
-    if (!response?.success || !response.data) return false
+    if (!response?.success || !response.data) return null
     const name = readBuyerName(response.data.setting)
-    return !buyerNameFormSchema.safeParse(name).success
+    return buyerNameFormSchema.safeParse(name).success ? null : true
   } catch {
     // The payment request itself is refused while the name is missing.
-    return false
+    return null
   }
 }
 
-type PendingAction = () => void | Promise<void>
-
 /**
- * Asks for the buyer's name before a payment on a site that needs it. `run`
- * carries the payment out at once when the account holds a name, and after the
- * name is saved in the dialog otherwise.
- *
- * `scope` names what the payment belongs to, such as the plan whose dialog is
- * open, and is null while that is closed: a payment whose scope has changed by
- * the time the account has answered is dropped, and so is a name still asked
- * for it.
+ * Asks for the buyer's name before a payment on a site that needs it. See
+ * `usePaymentGate` for `run` and `scope`.
  */
 export function useBuyerNameGate(scope: string | number | null = '') {
-  const required = useBuyerNameRequired()
-  const [pending, setPending] = useState<{
-    action: PendingAction
-    scope: string | number | null
-  } | null>(null)
-  const currentScope = useRef(scope)
-  useEffect(() => {
-    currentScope.current = scope
-  }, [scope])
-
-  const run = useCallback(
-    async (action: PendingAction) => {
-      if (!required) {
-        await action()
-        return
-      }
-      const startedIn = currentScope.current
-      const lacksName = await accountLacksBuyerName()
-      if (currentScope.current !== startedIn) return
-      if (lacksName) {
-        setPending({ action, scope: startedIn })
-        return
-      }
-      await action()
-    },
-    [required]
+  const gate = usePaymentGate(
+    useBuyerNameRequired(),
+    findMissingBuyerName,
+    scope
   )
 
-  const asked = pending !== null && pending.scope === scope ? pending : null
-
   return {
-    run,
+    run: gate.run,
     dialog: {
-      open: asked !== null,
+      open: gate.open,
       onOpenChange: (open: boolean) => {
-        if (!open) setPending(null)
+        if (!open) gate.dismiss()
       },
-      onSaved: () => {
-        setPending(null)
-        void asked?.action()
-      },
+      onSaved: gate.proceed,
     },
   }
 }

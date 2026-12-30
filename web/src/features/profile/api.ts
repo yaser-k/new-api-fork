@@ -32,6 +32,7 @@ import type {
   CheckinResponse,
   AccountSecurityResult,
   EmailBindingFlow,
+  PhoneBindingFlow,
 } from './types'
 
 // ============================================================================
@@ -196,6 +197,57 @@ export function bindEmail(
         singleUseAuthorization: true,
         signal,
       }
+    )
+  )
+}
+
+/**
+ * Verify the account's phone number with a code. An account without a number
+ * names one and gives a security proof to add it.
+ */
+export function startPhoneBinding(
+  request: { phone?: string; proofToken?: string },
+  signal: AbortSignal
+): Promise<PhoneBindingFlow> {
+  return authResult(
+    api.post(
+      '/api/user/phone/bind/start',
+      { phone: request.phone, language: currentInterfaceLanguage() },
+      {
+        ...authRequestOptions,
+        headers: request.proofToken
+          ? { 'X-Security-Proof': request.proofToken }
+          : undefined,
+        singleUseAuthorization: true,
+        signal,
+      }
+    )
+  )
+}
+
+export function resendPhoneBinding(
+  flowToken: string,
+  signal: AbortSignal
+): Promise<AccountSecurityResult & { resend_after: number }> {
+  return authResult(
+    api.post(
+      '/api/user/phone/bind/resend',
+      { flow_token: flowToken, language: currentInterfaceLanguage() },
+      { ...authRequestOptions, singleUseAuthorization: true, signal }
+    )
+  )
+}
+
+export function bindPhone(
+  flowToken: string,
+  code: string,
+  signal: AbortSignal
+): Promise<AccountSecurityResult> {
+  return authResult(
+    api.post(
+      '/api/user/phone/bind',
+      { flow_token: flowToken, code, language: currentInterfaceLanguage() },
+      { ...authRequestOptions, singleUseAuthorization: true, signal }
     )
   )
 }
