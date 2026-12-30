@@ -28,7 +28,7 @@ func servePricing(t *testing.T) *httptest.ResponseRecorder {
 	return recorder
 }
 
-// basePricingBody renders the anonymous /api/pricing answer exactly as the
+// basePricingBody renders an administrator's /api/pricing answer exactly as the
 // handler wrote it before the retirement list existed.
 func basePricingBody(t *testing.T) []byte {
 	t.Helper()
@@ -211,8 +211,9 @@ func TestGetPricingUnchangedWithoutRetiredModels(t *testing.T) {
 	setupPricingRetirementTest(t)
 	require.Empty(t, operation_setting.GetModelRetirementsCopy())
 
-	body := servePricing(t).Body.Bytes()
+	body := servePricingAs(t, "", common.RoleAdminUser)
 	assert.Equal(t, string(basePricingBody(t)), string(body))
 	assert.NotContains(t, string(body), "retired_models")
 	assert.Contains(t, string(body), "zz-priced-retired-model")
+	assert.NotContains(t, servePricing(t).Body.String(), "retired_models")
 }
