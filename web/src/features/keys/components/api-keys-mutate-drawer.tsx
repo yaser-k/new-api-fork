@@ -679,12 +679,17 @@ export function ApiKeysMutateDrawer({
                       <FormControl>
                         <Input
                           {...field}
+                          // An empty field is no limit yet, which the form
+                          // asks for before it saves.
+                          value={field.value ?? ''}
                           type='number'
                           step={tokensOnly ? 1 : 0.01}
                           placeholder={quotaPlaceholder}
                           onChange={(e) =>
                             field.onChange(
-                              Number.parseFloat(e.target.value) || 0
+                              e.target.value === ''
+                                ? undefined
+                                : Number.parseFloat(e.target.value) || 0
                             )
                           }
                         />
