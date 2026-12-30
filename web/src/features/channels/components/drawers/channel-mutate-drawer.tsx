@@ -3404,6 +3404,9 @@ export function ChannelMutateDrawer({
                 <FormDescription>
                   {t(
                     'Charge a request the cost its upstream reports in the answer, in US dollars, times the markup, in place of the table price. markup_by_group gives a group a markup of its own; without markup, a group it does not name is charged the table price. Each reader names the JSON path of the cost and may require other members to equal given values. With cap on, the charge never exceeds the table price. Leave empty to charge the table price.'
+                  )}{' '}
+                  {t(
+                    'For an upstream that reports no cost, give table_share in place of readers: the cost is then that share of the table price at a group ratio of 1, such as 0.25 for a quarter. A setting holds readers or table_share, never both.'
                   )}
                 </FormDescription>
                 <FormMessage />
