@@ -254,7 +254,7 @@ func TestPhoneBindingEndsWhenItsCodeCannotBeSentOrTheSwitchIsOff(t *testing.T) {
 	usePhoneCodes(t, "memory", sender)
 	user := createContactsUser(t, "holder", "", "+447911123456", 0)
 
-	sender.answer(http.StatusBadGateway, 0)
+	sender.answer(http.StatusBadRequest, 0)
 	assertPhoneCodeRefusal(t, bindPhoneRequest(t, fixture.engine, "/start", user, "", map[string]any{}), phoneCodeSendFailedMessage)
 	var open int64
 	require.NoError(t, model.DB.Model(&model.AuthFlow{}).Where("purpose = ? AND consumed_at IS NULL", model.AuthFlowPurposePhoneBinding).Count(&open).Error)

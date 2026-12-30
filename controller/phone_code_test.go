@@ -1,6 +1,7 @@
 package controller_test
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -394,13 +395,13 @@ func TestPhoneCodeLimitsAndFailedSendsRefuseWithTheirMessages(t *testing.T) {
 			assert.Empty(t, sender.deliveries())
 			setPhoneOptions(t, map[string]string{"PhoneVerificationSendSecret": phoneCodeSecret})
 
-			// A sender answering 500, or a redirect, refuses the request and keeps
-			// no code; the next request may send at once.
-			sender.answer(http.StatusInternalServerError, 0)
-			assertPhoneCodeRefusal(t, requestPhoneCode(t, fixture.engine, "07911 200001", newPhoneCodeAddress()), phoneCodeSendFailedMessage, "sender 500")
+			// A sender that refuses the request did not take the code: the request
+			// is refused, no code is kept, and the next request may send at once.
+			sender.answer(http.StatusBadRequest, 0)
+			assertPhoneCodeRefusal(t, requestPhoneCode(t, fixture.engine, "07911 200001", newPhoneCodeAddress()), phoneCodeSendFailedMessage, "sender 400")
 			failedCode := sender.lastCode(t)
-			sender.answer(http.StatusFound, 0)
-			assertPhoneCodeRefusal(t, requestPhoneCode(t, fixture.engine, "07911 200001", newPhoneCodeAddress()), phoneCodeSendFailedMessage, "a redirect is not followed")
+			sender.answer(http.StatusUnauthorized, 0)
+			assertPhoneCodeRefusal(t, requestPhoneCode(t, fixture.engine, "07911 200001", newPhoneCodeAddress()), phoneCodeSendFailedMessage, "sender 401")
 			sender.answer(http.StatusOK, 0)
 			require.True(t, requestPhoneCode(t, fixture.engine, "07911 200001", newPhoneCodeAddress()).Success)
 			sentCode := sender.lastCode(t)
@@ -410,15 +411,16 @@ func TestPhoneCodeLimitsAndFailedSendsRefuseWithTheirMessages(t *testing.T) {
 			}
 			// A resend that fails leaves the code sent before it.
 			clock.advance(61 * time.Second)
-			sender.answer(http.StatusInternalServerError, 0)
+			sender.answer(http.StatusBadRequest, 0)
 			assertPhoneCodeRefusal(t, requestPhoneCode(t, fixture.engine, "07911 200001", newPhoneCodeAddress()), phoneCodeSendFailedMessage, "failed resend")
 			sender.answer(http.StatusOK, 0)
 			kept := fixture.register(t, "kept", map[string]any{"phone": "07911 200001", "phone_verification_code": sentCode})
 			require.True(t, kept.Success, kept.Message)
 
-			// Per number only the codes sent count: failed sends give theirs back.
+			// Per number the codes the sender refused do not count: they give
+			// theirs back.
 			setPhoneOptions(t, map[string]string{"PhoneVerificationNumberDailyLimit": "2"})
-			sender.answer(http.StatusInternalServerError, 0)
+			sender.answer(http.StatusBadRequest, 0)
 			for range 3 {
 				assertPhoneCodeRefusal(t, requestPhoneCode(t, fixture.engine, "07911 200010", newPhoneCodeAddress()), phoneCodeSendFailedMessage, "outage")
 			}
@@ -450,9 +452,9 @@ func TestPhoneCodeLimitsAndFailedSendsRefuseWithTheirMessages(t *testing.T) {
 	}
 }
 
-// A send that did not reach the sender is not counted against the client's
-// address or the day: once the sender answers again, a client that tried
-// through the failure is not refused by those limits.
+// A send the sender did not take is not counted against the client's address
+// or the day: once the sender takes codes again, a client that tried through
+// the failure is not refused by those limits.
 func TestPhoneCodeFailedSendsDoNotUseTheAddressOrDailyLimit(t *testing.T) {
 	const limit = 2
 	cases := []struct {
@@ -475,9 +477,9 @@ func TestPhoneCodeFailedSendsDoNotUseTheAddressOrDailyLimit(t *testing.T) {
 				setPhoneOptions(t, map[string]string{tc.option: strconv.Itoa(limit)})
 				network := phoneCodeAddressCounter.Add(1)
 
-				sender.answer(http.StatusInternalServerError, 0)
+				sender.answer(http.StatusBadRequest, 0)
 				for index := range limit {
-					assertPhoneCodeRefusal(t, requestPhoneCode(t, fixture.engine, "07911 210001", tc.address(network, index)), phoneCodeSendFailedMessage, "sender failing", index)
+					assertPhoneCodeRefusal(t, requestPhoneCode(t, fixture.engine, "07911 210001", tc.address(network, index)), phoneCodeSendFailedMessage, "sender refusing", index)
 				}
 				sender.answer(http.StatusOK, 0)
 				result := requestPhoneCode(t, fixture.engine, "07911 210001", tc.address(network, limit))
@@ -495,7 +497,7 @@ func TestPhoneCodeStoreFailureDuringTheGiveBackKeepsTheAnswer(t *testing.T) {
 	fixture := setupPhoneTest(t)
 	sender := newPhoneCodeSender(t)
 	clock := usePhoneCodes(t, "redis", sender)
-	sender.answer(http.StatusInternalServerError, 0)
+	sender.answer(http.StatusBadRequest, 0)
 	sender.mu.Lock()
 	sender.asked = func() { clock.redis.SetError("store unavailable") }
 	sender.mu.Unlock()
@@ -506,19 +508,119 @@ func TestPhoneCodeStoreFailureDuringTheGiveBackKeepsTheAnswer(t *testing.T) {
 	assertPhoneCodeRefusal(t, result, phoneCodeSendFailedMessage)
 }
 
-func TestPhoneCodeSenderTimeoutRefusesTheRequest(t *testing.T) {
-	fixture := setupPhoneTest(t)
-	sender := newPhoneCodeSender(t)
-	usePhoneCodes(t, "memory", sender)
-	sender.answer(http.StatusOK, 7*time.Second)
+// A sender that does not answer in time may have passed the code on: the
+// request is refused and the code is void, and the send keeps its wait and
+// its counts.
+func TestPhoneCodeSenderTimeoutRefusesTheRequestAndKeepsItsCounts(t *testing.T) {
+	for _, store := range phoneCodeStores {
+		t.Run(store, func(t *testing.T) {
+			fixture := setupPhoneTest(t)
+			sender := newPhoneCodeSender(t)
+			clock := usePhoneCodes(t, store, sender)
+			setPhoneOptions(t, map[string]string{"PhoneVerificationNumberDailyLimit": "1"})
+			sender.answer(http.StatusOK, 7*time.Second)
 
-	result := requestPhoneCode(t, fixture.engine, "07911 300001", newPhoneCodeAddress())
-	assertPhoneCodeRefusal(t, result, phoneCodeSendFailedMessage)
-	require.Len(t, sender.deliveries(), 1)
-	code := sender.lastCode(t)
-	sender.answer(http.StatusOK, 0)
-	register := fixture.register(t, "timed-out", map[string]any{"phone": "07911 300001", "phone_verification_code": code})
-	assertPhoneCodeRefusal(t, register, phoneCodeVoidMessage, "the code of a timed-out send is void")
+			result := requestPhoneCode(t, fixture.engine, "07911 300001", newPhoneCodeAddress())
+			assertPhoneCodeRefusal(t, result, phoneCodeSendFailedMessage)
+			require.Len(t, sender.deliveries(), 1)
+			code := sender.lastCode(t)
+			sender.answer(http.StatusOK, 0)
+			register := fixture.register(t, "timed-out", map[string]any{"phone": "07911 300001", "phone_verification_code": code})
+			assertPhoneCodeRefusal(t, register, phoneCodeVoidMessage, "the code of a timed-out send is void")
+
+			again := requestPhoneCode(t, fixture.engine, "07911 300001", newPhoneCodeAddress())
+			assert.False(t, again.Success)
+			assert.Equal(t, phoneCodeWaitMessageKey, again.MessageKey, "the wait stands")
+			clock.advance(61 * time.Second)
+			assertPhoneCodeRefusal(t, requestPhoneCode(t, fixture.engine, "07911 300001", newPhoneCodeAddress()), phoneCodeNumberLimitMessage, "the count stands")
+			assert.Len(t, sender.deliveries(), 1)
+		})
+	}
+}
+
+// A failed send keeps its wait and its counts unless the sender surely did
+// not take the code: it refused the request, or nothing listens at the send
+// address.
+func TestPhoneCodeFailedSendKeepsItsCountsUnlessTheSenderDidNotTakeTheCode(t *testing.T) {
+	cases := []struct {
+		name string
+		// fail makes the first request for phone fail and returns how many
+		// requests the sender received for it.
+		fail  func(t *testing.T, fixture *phoneFixture, sender *phoneCodeSender, phone string) int
+		keeps bool
+	}{
+		{"the sender answers 500", failPhoneCodeWithStatus(http.StatusInternalServerError), true},
+		{"the sender answers 502", failPhoneCodeWithStatus(http.StatusBadGateway), true},
+		{"the sender answers a redirect", failPhoneCodeWithStatus(http.StatusFound), true},
+		{"the client goes while the sender works", func(t *testing.T, fixture *phoneFixture, sender *phoneCodeSender, phone string) int {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			sender.answer(http.StatusOK, 300*time.Millisecond)
+			sender.mu.Lock()
+			sender.asked = cancel
+			sender.mu.Unlock()
+			request := httptest.NewRequest(http.MethodPost, "/api/verification/phone", strings.NewReader(`{"phone":"`+phone+`"}`)).WithContext(ctx)
+			request.Header.Set("Content-Type", "application/json")
+			request.Header.Set("X-Forwarded-For", newPhoneCodeAddress())
+			fixture.engine.ServeHTTP(httptest.NewRecorder(), request)
+			sender.mu.Lock()
+			sender.asked = nil
+			sender.mu.Unlock()
+			return 1
+		}, true},
+		{"the sender answers 400", failPhoneCodeWithStatus(http.StatusBadRequest), false},
+		{"the sender answers 429", failPhoneCodeWithStatus(http.StatusTooManyRequests), false},
+		{"nothing listens at the send address", func(t *testing.T, fixture *phoneFixture, sender *phoneCodeSender, phone string) int {
+			closed := httptest.NewServer(http.NotFoundHandler())
+			address := closed.URL
+			closed.Close()
+			setPhoneOptions(t, map[string]string{"PhoneVerificationSendURL": address + "/send"})
+			assertPhoneCodeRefusal(t, requestPhoneCode(t, fixture.engine, phone, newPhoneCodeAddress()), phoneCodeSendFailedMessage)
+			setPhoneOptions(t, map[string]string{"PhoneVerificationSendURL": sender.server.URL + "/send"})
+			return 0
+		}, false},
+	}
+	for _, store := range phoneCodeStores {
+		for _, tc := range cases {
+			t.Run(store+"/"+tc.name, func(t *testing.T) {
+				fixture := setupPhoneTest(t)
+				sender := newPhoneCodeSender(t)
+				clock := usePhoneCodes(t, store, sender)
+				setPhoneOptions(t, map[string]string{"PhoneVerificationNumberDailyLimit": "1"})
+				const phone = "07911 220001"
+
+				received := tc.fail(t, fixture, sender, phone)
+				require.Len(t, sender.deliveries(), received)
+				sender.answer(http.StatusOK, 0)
+				next := requestPhoneCode(t, fixture.engine, phone, newPhoneCodeAddress())
+
+				if !tc.keeps {
+					assert.True(t, next.Success, "refused with %q", next.Message)
+					assert.Len(t, sender.deliveries(), received+1)
+					return
+				}
+				assert.False(t, next.Success)
+				assert.Equal(t, phoneCodeWaitMessageKey, next.MessageKey, "the wait stands")
+				clock.advance(61 * time.Second)
+				assertPhoneCodeRefusal(t, requestPhoneCode(t, fixture.engine, phone, newPhoneCodeAddress()), phoneCodeNumberLimitMessage, "the count stands")
+				assert.Len(t, sender.deliveries(), received, "no second code went to the number")
+				// What the customer can do next is unchanged: another number's
+				// code, and this number's once its counts run out.
+				clock.advance(24 * time.Hour)
+				assert.True(t, requestPhoneCode(t, fixture.engine, phone, newPhoneCodeAddress()).Success)
+			})
+		}
+	}
+}
+
+// failPhoneCodeWithStatus makes the first request for a number fail with the
+// sender answering status.
+func failPhoneCodeWithStatus(status int) func(*testing.T, *phoneFixture, *phoneCodeSender, string) int {
+	return func(t *testing.T, fixture *phoneFixture, sender *phoneCodeSender, phone string) int {
+		sender.answer(status, 0)
+		assertPhoneCodeRefusal(t, requestPhoneCode(t, fixture.engine, phone, newPhoneCodeAddress()), phoneCodeSendFailedMessage)
+		return 1
+	}
 }
 
 func TestPhoneCodeConcurrentRequestsMakeOneCodeAndTriesStayBounded(t *testing.T) {
@@ -689,7 +791,7 @@ func TestPhoneCodeSignInIsRefusedWhenTheSendFails(t *testing.T) {
 	_, id := createPhoneTestSession(t, "unsent", common.RoleCommonUser)
 	setStoredPhone(t, id, "+447911700001")
 
-	sender.answer(http.StatusInternalServerError, 0)
+	sender.answer(http.StatusBadRequest, 0)
 	result := fixture.request(t, http.MethodPost, "/api/user/login", "", map[string]any{"username": "unsent", "password": phoneTestPassword})
 	assertPhoneCodeRefusal(t, result, phoneCodeSendFailedMessage)
 	assert.Nil(t, result.Data)
@@ -698,7 +800,8 @@ func TestPhoneCodeSignInIsRefusedWhenTheSendFails(t *testing.T) {
 	require.NoError(t, model.DB.Model(&model.AuthFlow{}).Where("user_id = ? AND purpose = ? AND consumed_at IS NULL", id, model.AuthFlowPurposeLoginVerification).Count(&open).Error)
 	assert.Zero(t, open, "the refused sign-in leaves no open flow")
 
-	// The failed send released the wait, so the next sign-in sends at once.
+	// The sender refused the code, which released the wait, so the next
+	// sign-in sends at once.
 	sender.answer(http.StatusOK, 0)
 	result = fixture.request(t, http.MethodPost, "/api/user/login", "", map[string]any{"username": "unsent", "password": phoneTestPassword})
 	require.True(t, result.Success, result.Message)
