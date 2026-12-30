@@ -78,8 +78,12 @@ export function resolveLegacyRoute(rawHref: string): string | null {
   if (pathname === '/forbidden') {
     return buildTargetHref('/403', source)
   }
-  if (pathname === '/wallet' || pathname === '/console/topup') {
-    return buildTargetHref('/credit', source)
+  if (
+    pathname === '/credit' ||
+    pathname === '/wallet' ||
+    pathname === '/console/topup'
+  ) {
+    return buildTargetHref('/billing', source)
   }
   if (pathname === '/console/setting') {
     const tab = source.searchParams.get('tab') ?? ''

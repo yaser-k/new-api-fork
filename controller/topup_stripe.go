@@ -362,7 +362,7 @@ func createStripeTopUpSession(customerId, email string, amount int64, successURL
 		successURL = paymentReturnPath("/usage-logs")
 	}
 	if cancelURL == "" {
-		cancelURL = paymentReturnPath("/credit")
+		cancelURL = paymentReturnPath("/billing")
 	}
 
 	params := &stripe.CheckoutSessionParams{
