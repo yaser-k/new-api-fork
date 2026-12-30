@@ -766,6 +766,7 @@ describe('shared plugin price summaries', () => {
       minValue: 0.4,
       maxValue: 1.2,
       formattedRange: '$0.4 – $1.2',
+      formattedBounds: ['$0.4', '$1.2'],
       unit: 'second',
     })
   })
