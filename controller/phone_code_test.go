@@ -604,7 +604,7 @@ func TestPhoneCodeFailedSendKeepsItsCountsUnlessTheSenderDidNotTakeTheCode(t *te
 				clock.advance(61 * time.Second)
 				assertPhoneCodeRefusal(t, requestPhoneCode(t, fixture.engine, phone, newPhoneCodeAddress()), phoneCodeNumberLimitMessage, "the count stands")
 				assert.Len(t, sender.deliveries(), received, "no second code went to the number")
-				// What the customer can do next is unchanged: another number's
+				// What the client can do next is unchanged: another number's
 				// code, and this number's once its counts run out.
 				clock.advance(24 * time.Hour)
 				assert.True(t, requestPhoneCode(t, fixture.engine, phone, newPhoneCodeAddress()).Success)
