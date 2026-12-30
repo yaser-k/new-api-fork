@@ -110,3 +110,45 @@ func TestPasswordResetTokenIsNotVoidedByWrongTokens(t *testing.T) {
 	assert.True(t, ConsumeCodeWithKey(key, token, PasswordResetPurpose))
 	assert.False(t, ConsumeCodeWithKey(key, token, PasswordResetPurpose), "and it is used once")
 }
+
+// A new request for a code that can still be entered gets that code and the
+// time it has left; a code that is claimed, expired or gone is replaced.
+func TestIssueVerificationCodeKeepsALiveCodeAndItsExpiry(t *testing.T) {
+	const key = "issue@example.com"
+	t.Cleanup(func() { DeleteKey(key, EmailVerificationPurpose) })
+	life := time.Duration(VerificationValidMinutes) * time.Minute
+
+	code, validFor, fresh := IssueVerificationCodeWithKey(key, "111111", EmailVerificationPurpose)
+	assert.Equal(t, "111111", code)
+	assert.Equal(t, life, validFor)
+	assert.True(t, fresh)
+
+	ageVerificationCode(t, key, EmailVerificationPurpose, 4*time.Minute)
+	code, validFor, fresh = IssueVerificationCodeWithKey(key, "222222", EmailVerificationPurpose)
+	assert.Equal(t, "111111", code, "the code its owner may be using stays")
+	assert.InDelta(t, float64(life-4*time.Minute), float64(validFor), float64(time.Second), "and keeps its first expiry")
+	assert.False(t, fresh)
+	assert.False(t, VerifyCodeWithKey(key, "222222", EmailVerificationPurpose))
+
+	// Withdrawing another code leaves it; withdrawing it removes it.
+	WithdrawCodeWithKey(key, "222222", EmailVerificationPurpose)
+	assert.True(t, VerifyCodeWithKey(key, "111111", EmailVerificationPurpose))
+
+	// A claimed code is in use by an attempt, so the next request gets a new
+	// one, which the attempt's restore does not replace.
+	require.True(t, ConsumeCodeWithKey(key, "111111", EmailVerificationPurpose))
+	code, _, fresh = IssueVerificationCodeWithKey(key, "333333", EmailVerificationPurpose)
+	assert.Equal(t, "333333", code)
+	assert.True(t, fresh)
+	RestoreCodeWithKey(key, "111111", EmailVerificationPurpose)
+	assert.True(t, VerifyCodeWithKey(key, "333333", EmailVerificationPurpose))
+
+	ageVerificationCode(t, key, EmailVerificationPurpose, life)
+	code, validFor, fresh = IssueVerificationCodeWithKey(key, "444444", EmailVerificationPurpose)
+	assert.Equal(t, "444444", code, "an expired code is replaced")
+	assert.Equal(t, life, validFor)
+	assert.True(t, fresh)
+
+	WithdrawCodeWithKey(key, "444444", EmailVerificationPurpose)
+	assert.False(t, VerifyCodeWithKey(key, "444444", EmailVerificationPurpose))
+}

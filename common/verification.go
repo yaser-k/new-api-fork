@@ -55,6 +55,27 @@ func RegisterVerificationCodeWithKey(key string, code string, purpose string) {
 	}
 }
 
+// IssueVerificationCodeWithKey returns the code to send for key. While the
+// code kept for key can still be entered it is that code, with the time it
+// has left, so a new request does not void a code its owner is using and does
+// not extend it. Otherwise code is kept as RegisterVerificationCodeWithKey
+// keeps it, and fresh is true.
+func IssueVerificationCodeWithKey(key string, code string, purpose string) (issued string, validFor time.Duration, fresh bool) {
+	verificationMutex.Lock()
+	defer verificationMutex.Unlock()
+	mapKey := purpose + key
+	now := time.Now()
+	life := time.Duration(VerificationValidMinutes) * time.Minute
+	if value, okay := verificationMap[mapKey]; okay && !value.claimed && now.Sub(value.time) < life {
+		return value.code, life - now.Sub(value.time), false
+	}
+	verificationMap[mapKey] = verificationValue{code: code, time: now}
+	if len(verificationMap) > verificationMapMaxSize {
+		removeExpiredPairs()
+	}
+	return code, life, true
+}
+
 func VerifyCodeWithKey(key string, code string, purpose string) bool {
 	verificationMutex.Lock()
 	defer verificationMutex.Unlock()

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"math"
 	"net/http"
 	"net/url"
 	"strings"
@@ -321,10 +322,20 @@ func deliverRegistrationEmail(email, lang, requestID string) {
 	if requireEmail, err := passwordRegistrationPolicy(); err != nil || !requireEmail {
 		return
 	}
+	// One address gets one mail in the resend wait and a few in a day. A
+	// request over that is answered like any other and sends nothing.
+	reservation := model.ReserveAccountMail(context.Background(), common.EmailVerificationPurpose, email)
+	if reservation == nil {
+		common.SysLog(common.LogText("Registration email not sent: the address has had its mails for now (request %s)", requestID))
+		return
+	}
 	common.OptionMapRWMutex.RLock()
 	systemName, serverAddress := common.SystemName, system_setting.ServerAddress
 	common.OptionMapRWMutex.RUnlock()
-	code := common.GenerateVerificationCode(6)
+	// A code that can still be entered is mailed again as it is, with the
+	// time it has left, so a new request does not void the code its owner is
+	// typing in.
+	code, validFor, fresh := common.IssueVerificationCodeWithKey(email, common.GenerateVerificationCode(6), common.EmailVerificationPurpose)
 	// The code only registers an account; the greeting names the site by the
 	// host of the server address, else by the system name.
 	site := html.EscapeString(systemName)
@@ -336,12 +347,15 @@ func deliverRegistrationEmail(email, lang, requestID string) {
 		i18n.Translate(lang, i18n.MsgEmailVerificationGreeting, map[string]any{"Site": site}),
 		i18n.Translate(lang, i18n.MsgEmailVerificationCode),
 		i18n.EmailCode(code),
-		i18n.Translate(lang, i18n.MsgEmailVerificationValidity, map[string]any{"Minutes": common.VerificationValidMinutes}),
+		i18n.Translate(lang, i18n.MsgEmailVerificationValidity, map[string]any{"Minutes": int(math.Ceil(validFor.Minutes()))}),
 		i18n.Translate(lang, i18n.MsgEmailVerificationSecurity, map[string]any{"SystemName": html.EscapeString(systemName)}))
-	common.RegisterVerificationCodeWithKey(email, code, common.EmailVerificationPurpose)
 	if err := common.SendEmail(subject, email, content); err != nil {
-		// A later delivery may already have replaced this code.
-		common.WithdrawCodeWithKey(email, code, common.EmailVerificationPurpose)
+		// The mail does not count, and a code nobody received is not kept. A
+		// code mailed before this one stays.
+		if fresh {
+			common.WithdrawCodeWithKey(email, code, common.EmailVerificationPurpose)
+		}
+		model.ReleaseAccountMail(context.Background(), reservation)
 		common.SysError(common.LogText("Registration email delivery failed (request %s, error %T)", requestID, err))
 	}
 }
@@ -451,18 +465,27 @@ func deliverPasswordResetEmail(email, lang, requestID string) {
 	if preferred := user.GetSetting().Language; preferred != "" {
 		lang = preferred
 	}
-	code := common.GenerateVerificationCode(0)
+	// As for the sign-up code: one mail in the resend wait, a few in a day,
+	// and a link that still works is mailed again as it is.
+	reservation := model.ReserveAccountMail(context.Background(), common.PasswordResetPurpose, storedEmail)
+	if reservation == nil {
+		common.SysLog(common.LogText("Password reset email not sent: the address has had its mails for now (request %s)", requestID))
+		return
+	}
+	code, validFor, fresh := common.IssueVerificationCodeWithKey(storedEmail, common.GenerateVerificationCode(0), common.PasswordResetPurpose)
 	link := fmt.Sprintf("%s/user/reset?email=%s&token=%s", serverAddress, url.QueryEscape(storedEmail), url.QueryEscape(code))
 	subject := i18n.Translate(lang, i18n.MsgEmailPasswordResetSubject, systemName)
 	content := i18n.EmailBody(lang,
 		i18n.Translate(lang, i18n.MsgEmailPasswordResetGreeting, systemName),
 		i18n.Translate(lang, i18n.MsgEmailPasswordResetLink, map[string]any{"Link": link}),
 		i18n.Translate(lang, i18n.MsgEmailPasswordResetLinkFallback, map[string]any{"Link": i18n.EmailLTR(link)}),
-		i18n.Translate(lang, i18n.MsgEmailPasswordResetValidity, map[string]any{"Minutes": common.VerificationValidMinutes}))
+		i18n.Translate(lang, i18n.MsgEmailPasswordResetValidity, map[string]any{"Minutes": int(math.Ceil(validFor.Minutes()))}))
 	// Keep the mailbox spelling on file for delivery, including legacy mixed-case local parts.
-	common.RegisterVerificationCodeWithKey(storedEmail, code, common.PasswordResetPurpose)
 	if err := common.SendEmail(subject, strings.TrimSpace(user.Email), content); err != nil {
-		common.WithdrawCodeWithKey(storedEmail, code, common.PasswordResetPurpose)
+		if fresh {
+			common.WithdrawCodeWithKey(storedEmail, code, common.PasswordResetPurpose)
+		}
+		model.ReleaseAccountMail(context.Background(), reservation)
 		common.SysError(common.LogText("Password reset email delivery failed (request %s, error %T)", requestID, err))
 	}
 }
