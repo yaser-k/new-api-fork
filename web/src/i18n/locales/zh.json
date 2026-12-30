@@ -8031,7 +8031,21 @@
     "Zhipu GLM": "智谱GLM",
     "Zhipu V4": "智谱 V4",
     "Zoom": "缩放",
+    "Bank reference number": "银行参考号",
+    "Card number": "卡号",
+    "Confirming payment": "正在确认付款",
+    "Copy bank reference number": "复制银行参考号",
+    "Copy order number": "复制订单号",
+    "Not paid": "未付款",
+    "Payment details could not be loaded. The orders are listed without them.": "无法加载付款详情，订单列表中未显示这些信息。",
+    "Payment failed": "付款失败",
+    "Payment time": "付款时间",
+    "Refunded": "已退款",
     "The days of order history must be a whole number from 0 to {{max}}, 0 for no limit": "订单历史天数必须是 0 到 {{max}} 的整数，0 表示不限",
-    "The order payment lookup address must be empty or a full http or https address": "订单付款查询地址必须为空，或为完整的 http 或 https 地址"
+    "The order payment lookup address must be empty or a full http or https address": "订单付款查询地址必须为空，或为完整的 http 或 https 地址",
+    "The payment was not completed.": "付款未完成。",
+    "The payment was not completed. Bank answer code: {{code}}": "付款未完成。银行返回代码：{{code}}",
+    "Total paid": "实付总额",
+    "View receipt": "查看收据"
   }
 }

@@ -8031,7 +8031,21 @@
     "Zhipu GLM": "智譜GLM",
     "Zhipu V4": "智譜 V4",
     "Zoom": "縮放",
+    "Bank reference number": "銀行參考號",
+    "Card number": "卡號",
+    "Confirming payment": "正在確認付款",
+    "Copy bank reference number": "複製銀行參考號",
+    "Copy order number": "複製訂單號",
+    "Not paid": "未付款",
+    "Payment details could not be loaded. The orders are listed without them.": "無法載入付款詳情，訂單列表中未顯示這些資訊。",
+    "Payment failed": "付款失敗",
+    "Payment time": "付款時間",
+    "Refunded": "已退款",
     "The days of order history must be a whole number from 0 to {{max}}, 0 for no limit": "訂單歷史天數必須是 0 到 {{max}} 的整數，0 表示不限",
-    "The order payment lookup address must be empty or a full http or https address": "訂單付款查詢位址必須為空，或為完整的 http 或 https 位址"
+    "The order payment lookup address must be empty or a full http or https address": "訂單付款查詢位址必須為空，或為完整的 http 或 https 位址",
+    "The payment was not completed.": "付款未完成。",
+    "The payment was not completed. Bank answer code: {{code}}": "付款未完成。銀行回應代碼：{{code}}",
+    "Total paid": "實付總額",
+    "View receipt": "查看收據"
   }
 }

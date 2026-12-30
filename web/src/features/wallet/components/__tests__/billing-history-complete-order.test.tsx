@@ -20,7 +20,7 @@ import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 
-import { BillingHistoryDialog } from '../dialogs/billing-history-dialog'
+import { OrderHistoryList } from '../order-history-list'
 
 const QUOTA_TEXT =
   'Are you sure you want to manually complete this order? The user will be credited with the corresponding quota.'
@@ -64,7 +64,7 @@ vi.mock('../../hooks/use-billing-history', () => ({
 afterEach(cleanup)
 
 async function askToComplete(tradeNo: string): Promise<HTMLElement> {
-  render(<BillingHistoryDialog open onOpenChange={() => undefined} />)
+  render(<OrderHistoryList />)
   const row = screen.getByText(tradeNo).closest('.rounded-lg')
   expect(row).not.toBeNull()
   await userEvent.click(

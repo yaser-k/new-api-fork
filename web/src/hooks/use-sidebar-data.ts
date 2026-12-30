@@ -29,6 +29,7 @@ import {
   MessageSquare,
   PlugZap,
   Radio,
+  Receipt,
   ServerCog,
   Settings,
   ShieldCheck,
@@ -116,6 +117,11 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             title: t('Wallet_nav', { defaultValue: t('Wallet') }),
             url: '/billing',
             icon: Wallet,
+          },
+          {
+            title: t('Order History'),
+            url: '/orders',
+            icon: Receipt,
           },
           {
             title: t('Profile'),

@@ -33,8 +33,9 @@ import {
   useSystemConfigStore,
 } from '@/stores/system-config-store'
 
+import { OrderHistoryList } from '../components/order-history-list'
 import { useRedemption } from '../hooks/use-redemption'
-import { Wallet } from '../index'
+import { WalletPage } from './wallet-page'
 
 // The site counts balance in quota, 500,000 to a US dollar, sells it for 20,000
 // Coin a US dollar and lets a viewer read usage and remaining quota in US
@@ -126,7 +127,7 @@ async function renderWallet(choice: DisplayCurrency): Promise<void> {
   readIn(choice)
   render(
     <QueryClientProvider client={client}>
-      <Wallet />
+      <WalletPage />
     </QueryClientProvider>
   )
   await screen.findByRole('button', { name: 'Subscribe Now' })
@@ -226,13 +227,13 @@ describe('the purchase page of a viewer who reads usage in US dollars', () => {
   })
 
   test('keeps the quantity of an order in units', async () => {
-    await renderWallet('USD')
-    await userEvent.click(screen.getByRole('button', { name: 'Order History' }))
+    readIn('USD')
+    render(<OrderHistoryList />)
 
     const order = (await screen.findByText('example-order')).closest(
       '.rounded-lg'
     ) as HTMLElement
-    expect(within(order).getByText('2,500,000')).toBeVisible()
+    expect(within(order).getByRole('heading')).toHaveTextContent('2,500,000')
     expect(order.textContent).not.toMatch(/\$|USD/)
   })
 

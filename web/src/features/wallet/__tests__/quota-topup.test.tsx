@@ -29,7 +29,7 @@ import {
   useSystemConfigStore,
 } from '@/stores/system-config-store'
 
-import { Wallet } from '../index'
+import { WalletPage } from './wallet-page'
 
 // The site counts balance in quota, 500,000 to one US dollar of balance, and
 // charges 1,250 for it. The operator's minimum top-up is 5 US dollars of it.
@@ -58,7 +58,7 @@ function renderWallet(): void {
   queryClient.setQueryData(STATUS_QUERY_KEY, { price: PRICE })
   render(
     <QueryClientProvider client={queryClient}>
-      <Wallet />
+      <WalletPage />
     </QueryClientProvider>
   )
 }

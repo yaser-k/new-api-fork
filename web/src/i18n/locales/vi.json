@@ -8031,7 +8031,21 @@
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V4",
     "Zoom": "Zoom",
+    "Bank reference number": "Mã tham chiếu ngân hàng",
+    "Card number": "Số thẻ",
+    "Confirming payment": "Đang xác nhận thanh toán",
+    "Copy bank reference number": "Sao chép mã tham chiếu ngân hàng",
+    "Copy order number": "Sao chép mã đơn hàng",
+    "Not paid": "Chưa thanh toán",
+    "Payment details could not be loaded. The orders are listed without them.": "Không tải được chi tiết thanh toán. Các đơn hàng được hiển thị mà không có chi tiết này.",
+    "Payment failed": "Thanh toán thất bại",
+    "Payment time": "Thời gian thanh toán",
+    "Refunded": "Đã hoàn tiền",
     "The days of order history must be a whole number from 0 to {{max}}, 0 for no limit": "Số ngày của lịch sử đơn hàng phải là số nguyên từ 0 đến {{max}}, 0 là không giới hạn",
-    "The order payment lookup address must be empty or a full http or https address": "Địa chỉ tra cứu thanh toán đơn hàng phải để trống hoặc là địa chỉ http hoặc https đầy đủ"
+    "The order payment lookup address must be empty or a full http or https address": "Địa chỉ tra cứu thanh toán đơn hàng phải để trống hoặc là địa chỉ http hoặc https đầy đủ",
+    "The payment was not completed.": "Thanh toán chưa hoàn tất.",
+    "The payment was not completed. Bank answer code: {{code}}": "Thanh toán chưa hoàn tất. Mã phản hồi của ngân hàng: {{code}}",
+    "Total paid": "Tổng đã thanh toán",
+    "View receipt": "Xem biên lai"
   }
 }

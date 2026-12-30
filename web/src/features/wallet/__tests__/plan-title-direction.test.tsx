@@ -24,7 +24,7 @@ import { api } from '@/lib/api'
 import { STATUS_QUERY_KEY } from '@/lib/status-query'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
-import { Wallet } from '../index'
+import { WalletPage } from './wallet-page'
 
 // A plan title written in a right-to-left script, with a Latin letter at its
 // end, is laid out on its own: in a left-to-right interface the letter stays
@@ -92,7 +92,7 @@ it("isolates a plan's title on its card and in the list of the user's subscripti
   client.setQueryData(STATUS_QUERY_KEY, { price: 1 })
   render(
     <QueryClientProvider client={client}>
-      <Wallet />
+      <WalletPage />
     </QueryClientProvider>
   )
 

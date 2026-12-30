@@ -21,7 +21,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { getUserBillingHistory } from '../../api'
 import type { TopupRecord } from '../../types'
-import { BillingHistoryDialog } from '../dialogs/billing-history-dialog'
+import { OrderHistoryList } from '../order-history-list'
 
 vi.mock('../../api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../api')>()),
@@ -57,38 +57,16 @@ afterEach(() => {
 })
 
 describe('order history contents', () => {
-  it('opened after an order was made on the page behind it, lists that order', async () => {
-    serverHolds([])
-    const view = render(
-      <BillingHistoryDialog open={false} onOpenChange={() => undefined} />
-    )
-
-    serverHolds([order('trade-new')])
-    view.rerender(<BillingHistoryDialog open onOpenChange={() => undefined} />)
-
-    expect(await screen.findByText('trade-new')).toBeVisible()
-  })
-
-  it('opened again, lists an order made since it was closed', async () => {
+  it('opened after an order was made on another page, lists that order', async () => {
     serverHolds([order('trade-old')])
-    const view = render(
-      <BillingHistoryDialog open onOpenChange={() => undefined} />
-    )
+    const view = render(<OrderHistoryList />)
     expect(await screen.findByText('trade-old')).toBeVisible()
 
-    view.rerender(
-      <BillingHistoryDialog open={false} onOpenChange={() => undefined} />
-    )
+    view.unmount()
     serverHolds([order('trade-new')])
-    view.rerender(<BillingHistoryDialog open onOpenChange={() => undefined} />)
+    render(<OrderHistoryList />)
 
     expect(await screen.findByText('trade-new')).toBeVisible()
-  })
-
-  it('while closed, does not ask the server for a list nobody sees', () => {
-    serverHolds([])
-    render(<BillingHistoryDialog open={false} onOpenChange={() => undefined} />)
-
-    expect(getUserBillingHistory).not.toHaveBeenCalled()
+    expect(screen.queryByText('trade-old')).toBeNull()
   })
 })

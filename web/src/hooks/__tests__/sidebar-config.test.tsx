@@ -117,7 +117,7 @@ describe('security sidebar visibility', () => {
       result.current
         .find((group) => group.id === 'personal')
         ?.items.map((item) => item.title)
-    ).toEqual(['Wallet', 'Profile', 'Security & Access'])
+    ).toEqual(['Wallet', 'Order History', 'Profile', 'Security & Access'])
     expect(
       result.current
         .flatMap((group) => group.items)
@@ -162,6 +162,16 @@ describe('credit sidebar entry', () => {
     const items =
       result.current.find((group) => group.id === 'personal')?.items ?? []
     expect(items.find((item) => item.title === 'Wallet')?.url).toBe('/billing')
+  })
+
+  it('links the order history right after it, for as long as it is shown', () => {
+    const personalUrls = (topup: boolean) =>
+      sidebarFor({ personal: { enabled: true, topup } })
+        .result.current.find((group) => group.id === 'personal')
+        ?.items.map((item) => item.url) ?? []
+
+    expect(personalUrls(true).slice(0, 2)).toEqual(['/billing', '/orders'])
+    expect(personalUrls(false)).not.toContain('/orders')
   })
 
   it.each([

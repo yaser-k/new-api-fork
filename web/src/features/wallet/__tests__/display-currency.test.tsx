@@ -34,7 +34,7 @@ import {
 } from '@/stores/system-config-store'
 
 import { PaymentUsdFigure } from '../components/payment-usd-figure'
-import { Wallet } from '../index'
+import { WalletPage } from './wallet-page'
 
 // The site shows CNY at 7 per USD and charges 5 CNY for 1 USD of balance.
 const PRICE = 5
@@ -55,7 +55,7 @@ function renderWallet(): void {
   queryClient.setQueryData(STATUS_QUERY_KEY, { price: PRICE })
   render(
     <QueryClientProvider client={queryClient}>
-      <Wallet />
+      <WalletPage />
     </QueryClientProvider>
   )
 }

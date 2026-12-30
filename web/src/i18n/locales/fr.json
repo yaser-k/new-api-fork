@@ -8031,7 +8031,21 @@
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V4",
     "Zoom": "Zoom",
+    "Bank reference number": "Référence bancaire",
+    "Card number": "Numéro de carte",
+    "Confirming payment": "Confirmation du paiement",
+    "Copy bank reference number": "Copier la référence bancaire",
+    "Copy order number": "Copier le numéro de commande",
+    "Not paid": "Non payée",
+    "Payment details could not be loaded. The orders are listed without them.": "Impossible de charger les détails de paiement. Les commandes sont affichées sans eux.",
+    "Payment failed": "Paiement échoué",
+    "Payment time": "Date du paiement",
+    "Refunded": "Remboursé",
     "The days of order history must be a whole number from 0 to {{max}}, 0 for no limit": "Le nombre de jours de l’historique des commandes doit être un entier de 0 à {{max}}, 0 pour aucune limite",
-    "The order payment lookup address must be empty or a full http or https address": "L’adresse de consultation des paiements doit être vide ou une adresse http ou https complète"
+    "The order payment lookup address must be empty or a full http or https address": "L’adresse de consultation des paiements doit être vide ou une adresse http ou https complète",
+    "The payment was not completed.": "Le paiement n’a pas abouti.",
+    "The payment was not completed. Bank answer code: {{code}}": "Le paiement n’a pas abouti. Code de réponse de la banque : {{code}}",
+    "Total paid": "Total payé",
+    "View receipt": "Voir le reçu"
   }
 }

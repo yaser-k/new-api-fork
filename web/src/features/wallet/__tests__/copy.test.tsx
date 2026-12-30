@@ -21,7 +21,7 @@ import { createInstance } from 'i18next'
 import { I18nextProvider, initReactI18next } from 'react-i18next'
 import { beforeEach, expect, it, vi } from 'vitest'
 
-import { BillingHistoryDialog } from '@/features/wallet/components/dialogs/billing-history-dialog'
+import { OrderHistoryList } from '@/features/wallet/components/order-history-list'
 import en from '@/i18n/locales/en.json'
 import zh from '@/i18n/locales/zh.json'
 import { api } from '@/lib/api'
@@ -60,7 +60,7 @@ it('translates billing history statuses and updates them when the language chang
   })
   render(
     <I18nextProvider i18n={i18n}>
-      <BillingHistoryDialog open onOpenChange={vi.fn()} />
+      <OrderHistoryList />
     </I18nextProvider>
   )
   await screen.findByText('order-0')
