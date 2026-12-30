@@ -41,6 +41,17 @@ const PACK_ROW = {
   create_time: 1_750_000_000,
   status: 'pending',
 }
+// A card payment is charged in the card provider's currency, not the site's.
+const CARD_ROW = {
+  id: 3,
+  user_id: 2,
+  amount: 10,
+  money: 12.5,
+  trade_no: 'card-order',
+  payment_method: 'stripe',
+  create_time: 1_750_000_000,
+  status: 'success',
+}
 const PLAN_ROW = {
   id: 2,
   user_id: 2,
@@ -54,8 +65,8 @@ const PLAN_ROW = {
 
 vi.mock('../../hooks/use-billing-history', () => ({
   useBillingHistory: () => ({
-    records: [PACK_ROW, PLAN_ROW],
-    total: 2,
+    records: [PACK_ROW, PLAN_ROW, CARD_ROW],
+    total: 3,
     page: 1,
     pageSize: 10,
     keyword: '',
@@ -96,6 +107,8 @@ function rowFigures(tradeNo: string): Record<string, string> {
 }
 
 describe('order history rows of packs and plans', () => {
+  // A pack paid through the site's payment gateway is paid in the site's
+  // payment currency, which a plan row is written in too.
   it('on a site that counts quota and prices plans in its payment currency, writes a plan row as the plan card prices it', () => {
     showSite(
       { quotaDisplayType: 'TOKENS', quotaPerUnit: 500_000 },
@@ -109,8 +122,9 @@ describe('order history rows of packs and plans', () => {
 
     expect(rowFigures('pack-order')).toMatchObject({
       Amount: '2,500,000',
-      Payment: '143,750',
+      Payment: '143,750 Coin',
     })
+    expect(rowFigures('card-order')).toMatchObject({ Payment: '12.5' })
     expect(rowFigures('plan-order')).toMatchObject({
       Amount: 'Subscription',
       Payment: '1,437,500 Coin',
@@ -125,6 +139,7 @@ describe('order history rows of packs and plans', () => {
       Amount: '$5',
       Payment: '143,750',
     })
+    expect(rowFigures('card-order')).toMatchObject({ Payment: '12.5' })
     expect(rowFigures('plan-order')).toMatchObject({
       Amount: 'Subscription',
       Payment: '$50.00',
