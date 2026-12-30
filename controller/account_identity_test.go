@@ -154,3 +154,30 @@ func TestAccountWithAtInItsUserNameKeepsSigningInAndSaving(t *testing.T) {
 	assert.Equal(t, usernameHoldsAtMessage, renamed.Message)
 	assert.EqualValues(t, 1, countUsersNamed(t, name))
 }
+
+// A sign-up counts each wrong mailed code, and the fifth voids the code: the
+// right code is then refused as an invalid one, with the same answer.
+func TestSignUpRefusesTheMailedCodeAfterFiveWrongOnes(t *testing.T) {
+	fixture := setupPhoneTest(t)
+	setPhoneOptions(t, map[string]string{"EmailVerificationEnabled": "true"})
+	const email, code, invalidMessage = "guessed@example.com", "a1b2c3", "Verification code is incorrect or has expired"
+	t.Cleanup(func() { common.DeleteKey(email, common.EmailVerificationPurpose) })
+	signUp := func(typed string) phoneResponse {
+		return fixture.register(t, "guessed", map[string]any{"email": email, "verification_code": typed})
+	}
+
+	common.RegisterVerificationCodeWithKey(email, code, common.EmailVerificationPurpose)
+	for range 5 {
+		assertPhoneCodeRefusal(t, signUp("000000"), invalidMessage)
+	}
+	assertPhoneCodeRefusal(t, signUp(code), invalidMessage, "the code is void")
+	assert.Zero(t, countUsersNamed(t, "guessed"))
+
+	// Four wrong codes leave the next code usable.
+	common.RegisterVerificationCodeWithKey(email, code, common.EmailVerificationPurpose)
+	for range 4 {
+		assertPhoneCodeRefusal(t, signUp("000000"), invalidMessage)
+	}
+	result := signUp(code)
+	require.True(t, result.Success, result.Message)
+}
