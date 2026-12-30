@@ -6551,6 +6551,7 @@
     "Use a Passkey from another website": "استفاده از کلید عبور وب‌سایتی دیگر",
     "Use a path to append it to the channel Base URL, or enter a full URL to override the Base URL for this route.": "برای افزودن به نشانی پایۀ کانال یک مسیر وارد کنید، یا برای بازنویسی نشانی پایه در این مسیر یک URL کامل وارد کنید.",
     "Username already exists or has been deleted": "نام کاربری از قبل وجود دارد یا حذف شده است",
+    "Username cannot contain @": "نام کاربری نمی‌تواند @ داشته باشد",
     "Use access tokens to call the dashboard API from scripts. Each token only has the permissions you select.": "با توکن‌های دسترسی می‌توانید API داشبورد را از اسکریپت‌ها فراخوانی کنید. هر توکن فقط مجوزهایی را دارد که انتخاب می‌کنید.",
     "Use an HTTPS domain (or localhost for development) to configure Passkey.": "برای پیکربندی کلید عبور، از یک دامنۀ HTTPS (یا localhost برای توسعه) استفاده کنید.",
     "Username must be {{max}} characters or fewer": "نام کاربری باید حداکثر {{max}} کاراکتر باشد",

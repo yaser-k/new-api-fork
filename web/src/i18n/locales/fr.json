@@ -7656,6 +7656,7 @@
     "User-Agent include (one per line)": "User-Agent inclus (un par ligne)",
     "Username": "Nom d'utilisateur",
     "Username already exists or has been deleted": "Ce nom d’utilisateur existe déjà ou a été supprimé",
+    "Username cannot contain @": "Le nom d’utilisateur ne peut pas contenir @",
     "Username confirmation does not match": "La confirmation du nom d'utilisateur ne correspond pas",
     "Username Field": "Champ nom d'utilisateur",
     "Username must be {{max}} characters or fewer": "Le nom d’utilisateur doit comporter {{max}} caractères au maximum",
