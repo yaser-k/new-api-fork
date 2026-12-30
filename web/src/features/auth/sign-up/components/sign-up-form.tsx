@@ -48,6 +48,7 @@ import { register, wechatLoginByCode } from '@/features/auth/api'
 import { LegalConsent } from '@/features/auth/components/legal-consent'
 import { OAuthProviders } from '@/features/auth/components/oauth-providers'
 import { registerFormSchema } from '@/features/auth/constants'
+import { useAltcha } from '@/features/auth/hooks/use-altcha'
 import { useAuthRedirect } from '@/features/auth/hooks/use-auth-redirect'
 import { useEmailVerification } from '@/features/auth/hooks/use-email-verification'
 import { usePhoneVerification } from '@/features/auth/hooks/use-phone-verification'
@@ -89,13 +90,14 @@ export function SignUpForm({
     turnstileProps,
     consumeTurnstileToken,
   } = useTurnstile()
+  const { prepareAltcha, sendWithAltcha } = useAltcha()
   const { redirectToLogin, handleLoginResult } = useAuthRedirect()
   const {
     isSending: isSendingCode,
     secondsLeft,
     isActive,
     sendCode,
-  } = useEmailVerification(consumeTurnstileToken)
+  } = useEmailVerification(consumeTurnstileToken, sendWithAltcha)
 
   const form = useForm<z.infer<typeof registerFormSchema>>({
     resolver: zodResolver(registerFormSchema),
@@ -148,6 +150,7 @@ export function SignUpForm({
     resendSeconds: status?.phone_code_resend_seconds,
     inviteToken: invitation?.token,
     consumeTurnstileToken,
+    sendWithAltcha,
   })
   const phoneValue = useWatch({ control: form.control, name: 'phone' })
 
@@ -220,19 +223,26 @@ export function SignUpForm({
 
     setIsLoading(true)
     try {
-      const res = await register({
-        username: data.username,
-        password: data.password,
-        email: data.email || undefined,
-        phone: phoneRequired ? data.phone : undefined,
-        verification_code: verificationCode || undefined,
-        phone_verification_code: phoneVerificationRequired
-          ? readPhoneCodeDigits(phoneCode)
-          : undefined,
-        aff_code: getAffiliateCode(),
-        turnstile: turnstileToken,
-        invite_token: invitation?.token,
-      })
+      const res = await sendWithAltcha(
+        (altcha) =>
+          register(
+            {
+              username: data.username,
+              password: data.password,
+              email: data.email || undefined,
+              phone: phoneRequired ? data.phone : undefined,
+              verification_code: verificationCode || undefined,
+              phone_verification_code: phoneVerificationRequired
+                ? readPhoneCodeDigits(phoneCode)
+                : undefined,
+              aff_code: getAffiliateCode(),
+              turnstile: turnstileToken,
+              invite_token: invitation?.token,
+            },
+            altcha
+          ),
+        { closesForm: true }
+      )
 
       if (res?.success) {
         toast.success(t('Account created! Please sign in'))
@@ -539,6 +549,8 @@ export function SignUpForm({
     <Form {...form}>
       <form
         onSubmit={form.handleSubmit(onSubmit)}
+        onFocus={prepareAltcha}
+        onPointerDown={prepareAltcha}
         className={cn('grid gap-4', className)}
         {...props}
       >

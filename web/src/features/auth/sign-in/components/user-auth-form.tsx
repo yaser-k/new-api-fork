@@ -43,7 +43,9 @@ import { login, wechatLoginByCode } from '@/features/auth/api'
 import { LegalConsent } from '@/features/auth/components/legal-consent'
 import { OAuthProviders } from '@/features/auth/components/oauth-providers'
 import { loginFormSchema } from '@/features/auth/constants'
+import { useAltcha } from '@/features/auth/hooks/use-altcha'
 import { useAuthRedirect } from '@/features/auth/hooks/use-auth-redirect'
+import { useNextTurnstileToken } from '@/features/auth/hooks/use-next-turnstile-token'
 import { useTurnstile } from '@/features/auth/hooks/use-turnstile'
 import { beginPasskeyLogin, finishPasskeyLogin } from '@/features/auth/passkey'
 import {
@@ -52,7 +54,7 @@ import {
   type PasskeyDomains,
 } from '@/features/auth/passkey/assertion'
 import { PasskeyDomainSelector } from '@/features/auth/passkey/components/passkey-domain-selector'
-import type { AuthFormProps } from '@/features/auth/types'
+import type { AuthFormProps, LoginResponse } from '@/features/auth/types'
 import { useStatus } from '@/hooks/use-status'
 import { currentInterfaceLanguage } from '@/i18n/languages'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -95,12 +97,15 @@ export function UserAuthForm({
     (status?.password_login_encryption_enabled ??
       status?.data?.password_login_encryption_enabled ??
       false) === true
+  const turnstile = useTurnstile()
   const {
     isTurnstileEnabled,
     turnstileWidgetKey,
     turnstileProps,
     consumeTurnstileToken,
-  } = useTurnstile()
+  } = turnstile
+  const nextTurnstileToken = useNextTurnstileToken(turnstile)
+  const { sendWithAltcha } = useAltcha({ onlyWhenAsked: true })
   const { handleLoginResult } = useAuthRedirect()
 
   const hasUserAgreement = Boolean(status?.user_agreement_enabled)
@@ -187,15 +192,27 @@ export function UserAuthForm({
 
     setIsLoading(true)
     try {
-      const res = await login({
-        username: data.username,
-        password: data.password,
-        turnstile: submittedTurnstileToken,
-        passwordEncryptionEnabled: passwordLoginEncryptionEnabled,
-        language: status?.phone_verification
-          ? currentInterfaceLanguage()
-          : undefined,
-      })
+      const res = await sendWithAltcha<LoginResponse>(
+        async (altcha, refused) => {
+          let token: string | null = submittedTurnstileToken
+          // The refused request has spent its Turnstile token by then.
+          if (refused) token = await nextTurnstileToken()
+          if (refused && token === null) return refused
+          return login(
+            {
+              username: data.username,
+              password: data.password,
+              turnstile: token ?? '',
+              passwordEncryptionEnabled: passwordLoginEncryptionEnabled,
+              language: status?.phone_verification
+                ? currentInterfaceLanguage()
+                : undefined,
+            },
+            altcha
+          )
+        },
+        { closesForm: true }
+      )
 
       if (res.success) {
         form.setValue('password', '')

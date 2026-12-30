@@ -40,6 +40,7 @@ import {
   forgotPasswordFormSchema,
   PASSWORD_RESET_COUNTDOWN,
 } from '@/features/auth/constants'
+import { useAltcha } from '@/features/auth/hooks/use-altcha'
 import { useTurnstile } from '@/features/auth/hooks/use-turnstile'
 import { useCountdown } from '@/hooks/use-countdown'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -61,6 +62,7 @@ export function ForgotPasswordForm({
     turnstileProps,
     consumeTurnstileToken,
   } = useTurnstile()
+  const { prepareAltcha, sendWithAltcha } = useAltcha()
   const {
     secondsLeft,
     isActive,
@@ -79,7 +81,9 @@ export function ForgotPasswordForm({
 
     setIsLoading(true)
     try {
-      const res = await sendPasswordResetEmail(data.email, turnstileToken)
+      const res = await sendWithAltcha((altcha) =>
+        sendPasswordResetEmail(data.email, turnstileToken, altcha)
+      )
       if (res?.success) {
         form.reset()
         startCountdown()
@@ -104,6 +108,8 @@ export function ForgotPasswordForm({
     <Form {...form}>
       <form
         onSubmit={form.handleSubmit(onSubmit)}
+        onFocus={prepareAltcha}
+        onPointerDown={prepareAltcha}
         className={cn('grid gap-2', className)}
         {...props}
       >

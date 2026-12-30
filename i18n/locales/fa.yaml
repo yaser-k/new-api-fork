@@ -12,6 +12,7 @@ auth.token_ip_not_allowed: "نشانی IP شما در فهرست مجاز این
 auth.token_group_forbidden: "اجازۀ دسترسی به گروه ⁨{{.Group}}⁩ را ندارید"
 auth.token_group_deprecated: "گروه ⁨{{.Group}}⁩ منسوخ شده است"
 auth.channel_select_forbidden: "کاربران عادی نمی‌توانند کانال را تعیین کنند"
+altcha.required: "بررسی خودکار ضد ربات کامل نشد. دوباره امتحان کنید؛ اگر تکرار شد، صفحه را دوباره باز کنید."
 rate_limit.reached: "به محدودیت درخواست رسیده‌اید: حداکثر {{.Max}} درخواست در {{.Minutes}} دقیقه"
 rate_limit.total_reached: "به محدودیت کل درخواست‌ها رسیده‌اید: حداکثر {{.Max}} درخواست در {{.Minutes}} دقیقه، با احتساب تلاش‌های ناموفق. درستی درخواست‌های خود را بررسی کنید"
 distributor.invalid_request: "درخواست نامعتبر است: ⁨{{.Error}}⁩"

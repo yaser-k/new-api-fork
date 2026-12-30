@@ -30,6 +30,7 @@ import { useState } from 'react'
 import { I18nextProvider } from 'react-i18next'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import fa from '@/i18n/locales/fa.json'
 import zh from '@/i18n/locales/zh.json'
 import { api } from '@/lib/api'
 
@@ -41,6 +42,9 @@ const defaults = {
   TurnstileCheckEnabled: false,
   TurnstileSiteKey: '',
   TurnstileSecretKey: '',
+  AltchaCheckEnabled: false,
+  AltchaLoginCheckEnabled: false,
+  AltchaLoginFailures: 3,
 }
 
 let testI18n: i18n
@@ -63,7 +67,8 @@ function Fixture() {
   )
 }
 
-async function renderSettings() {
+async function renderSettings(language = 'en') {
+  await testI18n.changeLanguage(language)
   const route = createRootRoute({ component: Fixture })
   const router = createRouter({
     routeTree: route,
@@ -78,7 +83,7 @@ beforeEach(async () => {
   await testI18n.init({
     lng: 'en',
     fallbackLng: 'en',
-    resources: { en: { translation: {} }, zh },
+    resources: { en: { translation: {} }, zh, fa },
     interpolation: { escapeValue: false },
   })
   vi.spyOn(api, 'put').mockResolvedValue({ data: { success: true } })
@@ -116,4 +121,82 @@ describe('Bot Protection settings saves', () => {
       TurnstileCheckEnabled: true,
     })
   })
+
+  it('saves the two ALTCHA checks and the number of failed attempts', async () => {
+    const put = vi.spyOn(api, 'put')
+    const user = userEvent.setup()
+    await renderSettings()
+    await user.click(
+      screen.getByRole('switch', {
+        name: 'Check sign-up and code requests with ALTCHA',
+      })
+    )
+    await user.click(
+      screen.getByRole('switch', {
+        name: 'Check sign-in with ALTCHA after failed attempts',
+      })
+    )
+    const failures = screen.getByRole('spinbutton', {
+      name: 'Failed attempts before the sign-in check',
+    })
+    await user.tripleClick(failures)
+    await user.keyboard('5')
+    await user.click(screen.getByRole('button', { name: 'Save Changes' }))
+
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(3))
+    expect(put.mock.calls.map(([, body]) => body)).toEqual([
+      { key: 'AltchaCheckEnabled', value: true },
+      { key: 'AltchaLoginCheckEnabled', value: true },
+      { key: 'AltchaLoginFailures', value: 5 },
+    ])
+  })
+
+  it.each(['101', '2.5'])(
+    'refuses %s failed attempts under the field and saves nothing',
+    async (typed) => {
+      const put = vi.spyOn(api, 'put')
+      const user = userEvent.setup()
+      await renderSettings()
+      const failures = screen.getByRole('spinbutton', {
+        name: 'Failed attempts before the sign-in check',
+      })
+      await user.tripleClick(failures)
+      await user.keyboard(typed)
+      await user.click(screen.getByRole('button', { name: 'Save Changes' }))
+
+      await waitFor(() =>
+        expect(failures).toHaveAttribute('aria-invalid', 'true')
+      )
+      expect(put).not.toHaveBeenCalled()
+    }
+  )
+})
+
+describe('Bot Protection settings texts', () => {
+  it.each([
+    [
+      'en',
+      'Check sign-up and code requests with ALTCHA',
+      /this server.*no third party.*visitors/i,
+    ],
+    [
+      'fa',
+      'بررسی درخواست‌های ثبت‌نام و کد با ALTCHA',
+      /همین سرور.*شخص ثالث.*بازدیدکنندگان/,
+    ],
+  ])(
+    'in %s, each ALTCHA field says where the check runs and that nobody sees it',
+    async (language, name, says) => {
+      await renderSettings(language)
+
+      const fields = [
+        screen.getByRole('switch', { name }),
+        screen.getAllByRole('switch').at(-1),
+        screen.getByRole('spinbutton'),
+      ]
+      for (const field of fields) {
+        expect(field).toHaveAccessibleDescription(says)
+      }
+    }
+  )
 })
