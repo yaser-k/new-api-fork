@@ -214,6 +214,14 @@ func waitTaskPluginImageTask(c *gin.Context, task *model.Task, deps pluginProtoc
 // same code path as the scheduled task poller, including status CAS and
 // completion settlement.
 func pollTaskPluginImageTask(ctx context.Context, task *model.Task) error {
+	if task.PrivateData.SubmitDeadline != 0 {
+		// The submission still runs and ends the row itself.
+		stored, exists, err := model.GetTaskForProtocolObservation(ctx, task.UserId, task.Platform, task.TaskID)
+		if err == nil && exists {
+			*task = *stored
+		}
+		return err
+	}
 	upstreamID := task.GetUpstreamTaskID()
 	if upstreamID == "" {
 		return errors.New("task has no upstream id")
