@@ -192,3 +192,68 @@ describe('wallet top-up on a site that counts balance in quota', () => {
     )
   })
 })
+
+describe('the unit word beside the number of a pack', () => {
+  const FSI = '⁨'
+  const PDI = '⁩'
+
+  function setPackUnit(text: string | undefined): void {
+    i18next.removeResourceBundle('en', 'translation')
+    i18next.addResourceBundle(
+      'en',
+      'translation',
+      text === undefined ? {} : { Pack_unit: text }
+    )
+  }
+
+  afterEach(() => setPackUnit(undefined))
+
+  test('on a site that counts quota, follows the number when the site names it', async () => {
+    setPackUnit('credits')
+    amountOptions = [2_500_000, 50_000_000]
+    renderWallet()
+
+    const button = await screen.findByRole('button', { name: /^2,500,000/ })
+    expect(button.querySelector('[data-slot=pack-amount]')).toHaveTextContent(
+      '2,500,000 credits'
+    )
+    expect(
+      screen.getByRole('button', { name: /^50,000,000 credits/ })
+    ).toBeVisible()
+  })
+
+  test('is isolated from the number in a right-to-left script', async () => {
+    setPackUnit('واحد')
+    amountOptions = [2_500_000]
+    renderWallet()
+
+    const button = await screen.findByRole('button', { name: /^2,500,000/ })
+    expect(button.querySelector('[data-slot=pack-amount]')).toHaveTextContent(
+      `2,500,000 ${FSI}واحد${PDI}`
+    )
+  })
+
+  test('is not shown while the site gives it no text', async () => {
+    amountOptions = [2_500_000]
+    renderWallet()
+
+    const button = await screen.findByRole('button', { name: /^2,500,000/ })
+    expect(button.querySelector('[data-slot=pack-amount]')?.textContent).toBe(
+      '2,500,000'
+    )
+  })
+
+  test('is not shown on a site that counts balance in money', async () => {
+    setPackUnit('credits')
+    useSystemConfigStore.getState().setConfig({
+      siteCurrency: { ...DEFAULT_CURRENCY_CONFIG, quotaDisplayType: 'USD' },
+      currency: { ...DEFAULT_CURRENCY_CONFIG, quotaDisplayType: 'USD' },
+    })
+    amountOptions = [10]
+    renderWallet()
+
+    expect((await screen.findAllByText(/^Pay /)).length).toBeGreaterThan(0)
+    expect(document.querySelector('[data-slot=pack-amount]')).not.toBeNull()
+    expect(document.body).not.toHaveTextContent('credits')
+  })
+})
