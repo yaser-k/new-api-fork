@@ -174,12 +174,13 @@ func TestOpenAISyncVideoAppliesOnlyWhereSelected(t *testing.T) {
 	binding, claimed := generation.LookupEndpoint("POST", "/v1/videos", "example-video-model")
 	require.True(t, claimed)
 	assert.Equal(t, syncVideoKey, binding.Plugin.Meta.Key)
-	// Only this plugin's submission is never sent twice, and only the
-	// answers its upstream gives before any work are retried; every other
-	// built-in plugin keeps the usual retries.
+	// Only the submissions of this plugin and of vertex-ai are never sent
+	// twice, and only the answers their upstreams give before any work are
+	// retried; every other built-in plugin keeps the usual retries.
 	for _, builtIn := range generation.Plugins() {
-		assert.Equal(t, builtIn.Meta.Key != syncVideoKey, builtIn.Meta.IdempotentSubmit(), builtIn.Meta.Key)
-		if builtIn.Meta.Key != syncVideoKey {
+		once := builtIn.Meta.Key == syncVideoKey || builtIn.Meta.Key == "vertex-ai"
+		assert.Equal(t, !once, builtIn.Meta.IdempotentSubmit(), builtIn.Meta.Key)
+		if !once {
 			assert.Empty(t, builtIn.Meta.SubmitRetryStatuses, builtIn.Meta.Key)
 		}
 	}
@@ -656,7 +657,7 @@ func TestOpenAISyncVideoSubmissionManifest(t *testing.T) {
 	assert.Equal(t, false, manifest["submitIdempotent"])
 	assert.Equal(t, map[string]any{"afterSeconds": float64(10), "timeoutSeconds": float64(900)}, manifest["submitDetach"])
 	assert.Equal(t, true, manifest["submitOversizedReply"])
-	assert.Equal(t, "2.1.0", manifest["version"])
+	assert.Equal(t, "2.1.1", manifest["version"])
 }
 
 // TestOpenAISyncVideoChannelModelTable reads each model's price keys from the

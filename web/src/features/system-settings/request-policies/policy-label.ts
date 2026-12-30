@@ -25,6 +25,8 @@ export function policyLabel(t: TFunction, value: string): string {
       return t('Fixed channel constraint')
     case 'local_rejection':
       return t('Request rejected locally')
+    case 'plugin_refused':
+      return t('The plugin refused the request')
     case 'non_retryable_error':
     case 'system_retry_exclusion':
       return t('System retry exclusion')
@@ -50,6 +52,8 @@ export function policyLabel(t: TFunction, value: string): string {
       return t('Global and channel settings')
     case 'session_rule':
       return t('Session rule')
+    case 'plugin':
+      return t('Plugin')
     case 'system':
       return t('System constraint')
     case 'routing':

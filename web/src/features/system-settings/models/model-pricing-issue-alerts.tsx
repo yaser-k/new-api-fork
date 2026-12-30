@@ -91,6 +91,9 @@ export function ModelPricingIssueDetails(props: {
       'Select this plugin below and reconfigure its price using the current billing fields, then save.'
     ),
     stale: t('Select this plugin below, remove its saved price, then save.'),
+    inherited: t(
+      'Check that the model price is right for this plugin. If it is not, select the plugin below, set its own price, then save.'
+    ),
   }
 
   return (

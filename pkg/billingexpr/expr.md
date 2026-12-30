@@ -526,8 +526,12 @@ request can be charged.
 
 - **Who sees which expression.** `GET /api/pricing` returns a model's public
   expression in `billing_expr` to every caller who is not an administrator,
-  signed out or signed in, and derives from it the provider variants that
-  inherit the model-level expression and `ordinary_pricing`. Administrators
+  signed out or signed in, and derives `ordinary_pricing` from it. It is the
+  whole price of the row: `billing_plugin_variants` is left out, so neither the
+  providers of a shared model nor what each charges is shown. The usage schema
+  that labels the price is that of the provider whose schema reads the most
+  tiers of the expression, else of the first provider, in ascending key order,
+  that declares every usage key it reads, else of the first. Administrators
   receive the billing expression in `billing_expr` as before and the public
   expression in `public_expr`. `GET /api/ratio_config`, which anyone may read
   while the ratio configuration is exposed, carries the public expression in
@@ -574,7 +578,8 @@ request can be charged.
   keeps the saved public expression, and drops it from a model whose draft no
   longer has a billing expression.
 - Plugin provider overrides (`billing_setting.plugin_billing_expr`) have no
-  public counterpart and are shown as stored.
+  public counterpart: they are shown as stored for a model without a public
+  expression, and only to administrators for a model with one.
 
 ### 3. Pre-consume (Quota Estimation)
 
