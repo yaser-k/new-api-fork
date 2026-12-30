@@ -52,6 +52,7 @@ async function renderSection(language: string) {
             PayMethods: '[]',
             AmountOptions: '[]',
             AmountDiscount: '{}',
+            SubscriptionPlanTabs: '[]',
             StripeApiSecret: '',
             StripeWebhookSecret: '',
             StripePriceId: '',
