@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { ChevronRight, KeyRound, ScrollText, Sigma, Zap } from 'lucide-react'
 import { useMemo, useState } from 'react'
-import { useTranslation } from 'react-i18next'
+import { Trans, useTranslation } from 'react-i18next'
 import type { BundledLanguage } from 'shiki/bundle/web'
 
 import {
@@ -625,9 +625,12 @@ function CodeSamplesSection(props: {
     return null
   }
 
+  // Every Python sample holds a placeholder for the key; the other languages
+  // read this environment variable.
+  const apiKeyEnv = 'NEW_API_KEY'
   const code = buildSample(lang, activeEndpoint.type, {
     baseUrl,
-    apiKeyEnv: 'NEW_API_KEY',
+    apiKeyEnv,
     modelName: props.model.model_name || '',
     endpointType: activeEndpoint.type,
     endpointPath: activeEndpoint.path,
@@ -678,11 +681,20 @@ function CodeSamplesSection(props: {
       </div>
 
       <p className='text-muted-foreground mt-2 text-xs'>
-        {t('Replace')}{' '}
-        <code className='bg-muted rounded px-1 py-0.5 font-mono text-[11px]'>
-          {'<YOUR_API_KEY>'}
-        </code>{' '}
-        {t('with the API key from your token settings.')}
+        <Trans
+          t={t}
+          i18nKey='Put your own API key in place of <placeholder/>.'
+          components={{
+            placeholder: (
+              <code
+                dir='ltr'
+                className='bg-muted rounded px-1 py-0.5 font-mono text-[11px]'
+              >
+                {lang === 'python' ? '<YOUR_API_KEY>' : apiKeyEnv}
+              </code>
+            ),
+          }}
+        />
       </p>
     </section>
   )

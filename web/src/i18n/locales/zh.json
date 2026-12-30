@@ -8043,6 +8043,7 @@
     "The payment was not completed.": "付款未完成。",
     "The payment was not completed. Bank answer code: {{code}}": "付款未完成。银行返回代码：{{code}}",
     "Total paid": "实付总额",
-    "View receipt": "查看收据"
+    "View receipt": "查看收据",
+    "Put your own API key in place of <placeholder/>.": "请将 <placeholder/> 替换为您自己的 API 密钥。"
   }
 }

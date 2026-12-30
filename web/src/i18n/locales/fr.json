@@ -8043,6 +8043,7 @@
     "The payment was not completed.": "Le paiement n’a pas abouti.",
     "The payment was not completed. Bank answer code: {{code}}": "Le paiement n’a pas abouti. Code de réponse de la banque : {{code}}",
     "Total paid": "Total payé",
-    "View receipt": "Voir le reçu"
+    "View receipt": "Voir le reçu",
+    "Put your own API key in place of <placeholder/>.": "Remplacez <placeholder/> par votre propre clé API."
   }
 }

@@ -8043,6 +8043,7 @@
     "The payment was not completed.": "Оплата не завершена.",
     "The payment was not completed. Bank answer code: {{code}}": "Оплата не завершена. Код ответа банка: {{code}}",
     "Total paid": "Итого оплачено",
-    "View receipt": "Открыть квитанцию"
+    "View receipt": "Открыть квитанцию",
+    "Put your own API key in place of <placeholder/>.": "Подставьте свой ключ API вместо <placeholder/>."
   }
 }

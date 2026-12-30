@@ -8043,6 +8043,7 @@
     "The payment was not completed.": "Thanh toán chưa hoàn tất.",
     "The payment was not completed. Bank answer code: {{code}}": "Thanh toán chưa hoàn tất. Mã phản hồi của ngân hàng: {{code}}",
     "Total paid": "Tổng đã thanh toán",
-    "View receipt": "Xem biên lai"
+    "View receipt": "Xem biên lai",
+    "Put your own API key in place of <placeholder/>.": "Thay <placeholder/> bằng khóa API của riêng bạn."
   }
 }
