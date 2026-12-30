@@ -511,7 +511,7 @@ func TestOaiResponsesHandlersKeepCacheWriteTTLSplit(t *testing.T) {
 			case "stream":
 				usage, apiErr = OaiResponsesStreamHandler(c, info, resp)
 			default:
-				usage, apiErr = OaiResponsesCompactionHandler(c, resp)
+				usage, apiErr = OaiResponsesCompactionHandler(c, info, resp)
 			}
 			require.Nil(t, apiErr)
 			require.NotNil(t, usage)
