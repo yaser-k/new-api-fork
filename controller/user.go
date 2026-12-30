@@ -324,6 +324,11 @@ func Register(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid input {{error}}", map[string]any{"error": err.Error()})
 		return
 	}
+	// Refused before any code is checked, so the refusal spends none.
+	if err := model.CheckNewUsername(user.Username); err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	// With the option off the field is ignored. The insert refuses a number
 	// another account holds.
 	phone := ""
@@ -825,6 +830,12 @@ func UpdateUser(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	if updatedUser.Username != originUser.Username {
+		if err := model.CheckNewUsername(updatedUser.Username); err != nil {
+			common.ApiError(c, err)
+			return
+		}
+	}
 	if updatedUser.Role != common.RoleGuestUser && updatedUser.Role != originUser.Role {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
@@ -1089,6 +1100,21 @@ func UpdateSelf(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid input")
 		return
 	}
+	// The name the account has may be sent back as it is; another name is
+	// checked as a new one, before any proof is asked for.
+	if user.Username != "" {
+		current, err := model.GetUserById(c.GetInt("id"), false)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		if user.Username != current.Username {
+			if err := model.CheckNewUsername(user.Username); err != nil {
+				common.ApiError(c, err)
+				return
+			}
+		}
+	}
 
 	cleanUser := model.User{
 		Id:          c.GetInt("id"),
@@ -1235,6 +1261,10 @@ func CreateUser(c *gin.Context) {
 	}
 	if !common.IsValidateRole(user.Role) {
 		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if err := model.CheckNewUsername(user.Username); err != nil {
+		common.ApiError(c, err)
 		return
 	}
 	if user.DisplayName == "" {

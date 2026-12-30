@@ -1222,6 +1222,36 @@ func TestOAuthWithRequiredPhoneNumberCreatesNoAccountButSignsInBoundOnes(t *test
 	assert.EqualValues(t, 1, countGitHub("github-new"))
 }
 
+// A provider's name that holds "@" is not taken as the user name of the new
+// account, which keeps the name made from the provider and a number.
+func TestOAuthSignUpDoesNotTakeAProviderNameWithAt(t *testing.T) {
+	db, dialect := openTaskDialectDatabase(t, &model.User{}, &model.Log{})
+	oldDB, oldLogDB := model.DB, model.LOG_DB
+	oldMain, oldLog := common.MainDatabaseType(), common.LogDatabaseType()
+	oldRedis, oldNew := common.RedisEnabled, common.QuotaForNewUser
+	oldRegister, oldPhone := common.RegisterEnabled, common.RegisterPhoneRequiredEnabled
+	model.DB, model.LOG_DB = db, db
+	common.SetDatabaseTypes(dialect, dialect)
+	common.RedisEnabled, common.QuotaForNewUser = false, 0
+	common.RegisterEnabled, common.RegisterPhoneRequiredEnabled = true, false
+	t.Cleanup(func() {
+		model.DB, model.LOG_DB = oldDB, oldLogDB
+		common.SetDatabaseTypes(oldMain, oldLog)
+		common.RedisEnabled, common.QuotaForNewUser = oldRedis, oldNew
+		common.RegisterEnabled, common.RegisterPhoneRequiredEnabled = oldRegister, oldPhone
+	})
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	provider := &oauth.GitHubProvider{}
+
+	created, _, err := findOrCreateOAuthUser(ctx, provider, &oauth.OAuthUser{ProviderUserID: "github-at", Username: "ali@example.com"}, &oauth.OAuthToken{}, "")
+	require.NoError(t, err)
+	assert.Equal(t, fmt.Sprintf("%s%d", provider.GetProviderPrefix(), created.Id), created.Username)
+
+	plain, _, err := findOrCreateOAuthUser(ctx, provider, &oauth.OAuthUser{ProviderUserID: "github-plain", Username: "plain-name"}, &oauth.OAuthToken{}, "")
+	require.NoError(t, err)
+	assert.Equal(t, "plain-name", plain.Username, "a name without @ is taken as before")
+}
+
 func TestOAuthLoginWithRequiredPhoneNumberAnswersRegisterFirst(t *testing.T) {
 	setupAuthFlowControllerTest(t)
 	withRequiredPhoneNumber(t)

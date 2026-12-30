@@ -67,6 +67,10 @@ func PostSetup(c *gin.Context) {
 			common.ApiErrorT(c, "Username must be {{max}} characters or fewer", map[string]any{"max": 12})
 			return
 		}
+		if err := model.CheckNewUsername(req.Username); err != nil {
+			common.ApiError(c, err)
+			return
+		}
 		// Validate password
 		if req.Password != req.ConfirmPassword {
 			common.ApiErrorT(c, "Passwords do not match")
