@@ -16,8 +16,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { isCurrencyDisplayEnabled } from '@/lib/currency'
-
 import { TOKEN_UNIT_DIVISORS } from '../constants'
 import type {
   BillingUsageSchema,
@@ -54,7 +52,7 @@ import {
 } from './group-prices'
 import { getDisplayGroupRatio } from './model-helpers'
 import { withPluginPricing } from './plugin-pricing'
-import { formatListedPrice } from './price'
+import { applyRechargeRate, formatListedPrice } from './price'
 import {
   evaluateTaskVisualConfig,
   getTaskNumberFields,
@@ -247,17 +245,6 @@ export function getDynamicDisplayGroupRatio(
   selectedGroup?: string
 ): number {
   return getDisplayGroupRatio(model, selectedGroup)
-}
-
-function applyRechargeRate(
-  price: number,
-  showWithRecharge: boolean,
-  priceRate: number,
-  usdExchangeRate: number
-): number {
-  // Quota use does not depend on what a top-up costs.
-  if (!showWithRecharge || !isCurrencyDisplayEnabled()) return price
-  return (price * priceRate) / usdExchangeRate
 }
 
 export function formatDynamicUnitPrice(

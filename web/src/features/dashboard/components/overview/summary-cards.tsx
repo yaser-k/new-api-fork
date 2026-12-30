@@ -23,6 +23,7 @@ import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { StaggerContainer, StaggerItem } from '@/components/page-transition'
+import { QuotaEquivalent } from '@/components/quota-equivalent'
 import { Button } from '@/components/ui/button'
 import { getUserQuotaDates } from '@/features/dashboard/api'
 import { useSummaryCardsConfig } from '@/features/dashboard/hooks/use-dashboard-config'
@@ -35,6 +36,7 @@ import { requireServerSuccess } from '@/lib/server-error-message'
 import { computeTimeRange } from '@/lib/time'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
+import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { StatCard } from '../ui/stat-card'
 
@@ -143,6 +145,9 @@ export function SummaryCards() {
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const user = useAuthStore((state) => state.auth.user)
   const { status, loading } = useStatus()
+  // The formatters read the currency from the store; subscribe so that a
+  // changed choice writes the figures anew.
+  useSystemConfigStore((state) => state.config.currency)
 
   const summaryTimeRange = useMemo(() => computeTimeRange(1), [])
   const remainQuota = Number(user?.quota ?? 0)
@@ -168,22 +173,18 @@ export function SummaryCards() {
     staleTime: 60 * 1000,
   })
 
-  const summaryValues = useMemo(() => {
-    return {
-      usedDisplay: formatQuota(usedQuota, locale),
-      requestCountDisplay: formatNumber(requestCount, locale),
-    }
-  }, [locale, requestCount, usedQuota])
+  const summaryValues = {
+    usedDisplay: formatQuota(usedQuota, locale),
+    requestCountDisplay: formatNumber(requestCount, locale),
+  }
 
   const currencyEnabledFromStore = isCurrencyDisplayEnabled()
   const statusCurrencyFlag =
     typeof status?.display_in_currency === 'boolean'
       ? Boolean(status.display_in_currency)
       : undefined
-  const currencyEnabled =
-    statusCurrencyFlag !== undefined
-      ? statusCurrencyFlag
-      : currencyEnabledFromStore
+  // The status speaks for the site; its viewer may still read US dollars.
+  const currencyEnabled = statusCurrencyFlag || currencyEnabledFromStore
   const currencyLabel = currencyEnabled ? getCurrencyLabel() : 'Tokens'
 
   const sparklineData = useMemo(
@@ -243,6 +244,9 @@ export function SummaryCards() {
       key: config.key,
       title: config.title,
       value: config.value,
+      equivalent: config.key === 'usage' && (
+        <QuotaEquivalent quota={usedQuota} />
+      ),
       desc: config.description,
       icon: config.icon,
       tone: tones[index] ?? 'accent-3',
@@ -277,6 +281,7 @@ export function SummaryCards() {
                 <StatCard
                   title={it.title}
                   value={it.value}
+                  equivalent={it.equivalent}
                   description={it.desc}
                   icon={it.icon}
                   tone={it.tone}
@@ -310,6 +315,7 @@ export function SummaryCards() {
             <div className='font-mono text-xl font-semibold tracking-tight sm:text-2xl'>
               {formatQuota(remainQuota, locale)}
             </div>
+            <QuotaEquivalent quota={remainQuota} className='-mt-1 sm:-mt-2' />
 
             <div className='grid grid-cols-2 gap-2'>
               <div className='bg-background/60 rounded-lg px-2.5 py-2'>

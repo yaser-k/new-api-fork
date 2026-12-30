@@ -19,10 +19,13 @@ For commercial licensing, please contact support@quantumnous.com
 import { Activity, BarChart3, WalletCards } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
+import { QuotaEquivalent } from '@/components/quota-equivalent'
 import { IconBadge, type IconBadgeTone } from '@/components/ui/icon-badge'
 import { Skeleton } from '@/components/ui/skeleton'
+import { useQuotaViewOptions } from '@/hooks/use-display-currency'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber, formatQuota } from '@/lib/format'
+import { cn } from '@/lib/utils'
 
 import type { UserWalletData } from '../types'
 
@@ -34,6 +37,7 @@ interface WalletStatsCardProps {
 export function WalletStatsCard(props: WalletStatsCardProps) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const quotaViews = useQuotaViewOptions()
   if (props.loading) {
     return (
       <div className='grid grid-cols-3 divide-x rounded-lg border'>
@@ -51,6 +55,8 @@ export function WalletStatsCard(props: WalletStatsCardProps) {
   const stats: {
     label: string
     value: string
+    /** The figure as quota, where it is one */
+    quota?: number
     description: string
     icon: typeof WalletCards
     tone: IconBadgeTone
@@ -58,6 +64,7 @@ export function WalletStatsCard(props: WalletStatsCardProps) {
     {
       label: t('Current Balance'),
       value: formatQuota(props.user?.quota ?? 0, locale),
+      quota: props.user?.quota ?? 0,
       description: t('Remaining quota'),
       icon: WalletCards,
       tone: 'success',
@@ -65,6 +72,7 @@ export function WalletStatsCard(props: WalletStatsCardProps) {
     {
       label: t('Total Usage'),
       value: formatQuota(props.user?.used_quota ?? 0, locale),
+      quota: props.user?.used_quota ?? 0,
       description: t('Total consumed quota'),
       icon: BarChart3,
       tone: 'info',
@@ -83,7 +91,12 @@ export function WalletStatsCard(props: WalletStatsCardProps) {
       {stats.map((item) => (
         <div
           key={item.label}
-          className='flex min-w-0 flex-col justify-between px-2.5 py-2.5 sm:px-5 sm:py-4'
+          className={cn(
+            'flex min-w-0 flex-col justify-between px-2.5 py-2.5 sm:px-5 sm:py-4',
+            // The requests have no second figure: shared rows keep the three
+            // figures on one line.
+            quotaViews && 'row-span-2 grid grid-rows-subgrid'
+          )}
         >
           <div className='flex items-center gap-1.5 sm:gap-2.5'>
             <IconBadge tone={item.tone} size='stat'>
@@ -98,6 +111,9 @@ export function WalletStatsCard(props: WalletStatsCardProps) {
             <div className='text-foreground mt-1.5 font-mono text-sm font-bold tracking-tight break-normal tabular-nums sm:mt-2.5 sm:text-2xl'>
               {item.value}
             </div>
+            {item.quota !== undefined && (
+              <QuotaEquivalent quota={item.quota} className='mt-1' />
+            )}
             <div className='text-muted-foreground/60 mt-1 hidden text-xs md:block'>
               {item.description}
             </div>

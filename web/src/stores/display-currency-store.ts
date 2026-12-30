@@ -27,6 +27,13 @@ import { useAuthStore, type AuthUser } from '@/stores/auth-store'
  */
 export type DisplayCurrency = 'site' | 'USD'
 
+/**
+ * What a pricing page may show its prices in: a viewer's choice, or the site's
+ * custom currency. The custom currency is a page's view only and never a
+ * choice, because a past use or a balance is not shown at a rate that moves.
+ */
+export type PricingCurrencyView = DisplayCurrency | 'CUSTOM'
+
 export const DEFAULT_DISPLAY_CURRENCY: DisplayCurrency = 'site'
 
 export function parseDisplayCurrency(value: unknown): DisplayCurrency | null {
@@ -56,15 +63,10 @@ type DisplayCurrencyState = {
    * The currency the page on screen shows instead of the viewer's choice, as
    * the pricing pages do from their link. Never stored.
    */
-  viewDisplayCurrency: DisplayCurrency | null
-  setViewDisplayCurrency: (viewDisplayCurrency: DisplayCurrency | null) => void
-}
-
-/** The currency figures are shown in: the page's view, else the choice. */
-export function shownDisplayCurrency(
-  state: Pick<DisplayCurrencyState, 'displayCurrency' | 'viewDisplayCurrency'>
-): DisplayCurrency {
-  return state.viewDisplayCurrency ?? state.displayCurrency
+  viewDisplayCurrency: PricingCurrencyView | null
+  setViewDisplayCurrency: (
+    viewDisplayCurrency: PricingCurrencyView | null
+  ) => void
 }
 
 /**

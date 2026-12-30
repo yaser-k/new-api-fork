@@ -21,7 +21,9 @@ import { useTranslation } from 'react-i18next'
 
 import { BuyerNameDialog } from '@/components/buyer-name-dialog'
 import { SectionPageLayout } from '@/components/layout'
+import { QuotaViewSwitch } from '@/components/quota-view-switch'
 import { useBuyerNameGate } from '@/hooks/use-buyer-name'
+import { useQuotaViewOptions } from '@/hooks/use-display-currency'
 import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { getSelf } from '@/lib/api'
@@ -86,6 +88,7 @@ export function Wallet(props: WalletProps) {
   const { status } = useStatus()
   // The top-up is charged in the site's currency whatever the viewer reads.
   const { siteCurrency: currency } = useSystemConfig()
+  const quotaViews = useQuotaViewOptions()
   const { topupInfo, presetAmounts, loading: topupLoading } = useTopupInfo()
 
   // Calculate effective exchange rate - when display type is USD, use rate of 1
@@ -297,10 +300,15 @@ export function Wallet(props: WalletProps) {
 
   return (
     <>
-      <SectionPageLayout>
+      <SectionPageLayout stackActionsOnMobile={quotaViews !== null}>
         <SectionPageLayout.Title>
           {t('Wallet_title', { defaultValue: t('Wallet') })}
         </SectionPageLayout.Title>
+        {quotaViews && (
+          <SectionPageLayout.Actions>
+            <QuotaViewSwitch />
+          </SectionPageLayout.Actions>
+        )}
         <SectionPageLayout.Content>
           <div className='mx-auto flex w-full max-w-7xl flex-col gap-4 sm:gap-5'>
             <WalletStatsCard user={user} loading={userLoading} />

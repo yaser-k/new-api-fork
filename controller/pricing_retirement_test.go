@@ -51,6 +51,7 @@ func basePricingBody(t *testing.T) []byte {
 		"own_groups":         slices.Sorted(maps.Keys(usableGroup)),
 		"viewer_group":       model.NewUserGroup,
 		"group_labels":       map[string]map[string]string{},
+		"group_notes":        map[string]map[string]string{},
 		"supported_endpoint": model.GetSupportedEndpointMap(),
 		"auto_groups":        service.GetUserAutoGroup(""),
 		"model_order":        service.BuildModelSquareOrder(pricing),

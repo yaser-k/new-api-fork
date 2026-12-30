@@ -66,6 +66,10 @@ import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { DEFAULT_TOKEN_UNIT } from '../constants'
 import { useBillingTime } from '../hooks/use-billing-time'
+import {
+  useOfferedCurrencyView,
+  type CurrencyView,
+} from '../hooks/use-currency-view'
 import { usePricingData } from '../hooks/use-pricing-data'
 import type { ParsedTaskTier, ParsedTier } from '../lib/billing-expr'
 import { formatTierCondition } from '../lib/billing-expression/condition-display'
@@ -115,11 +119,13 @@ import type {
   PricingModel,
   TokenUnit,
 } from '../types'
+import { CurrencyViewSwitch } from './currency-view-switch'
 import { DynamicPricingBreakdown } from './dynamic-pricing-breakdown'
 import { GroupImagePrices } from './group-image-prices'
 import { ModelBillingModeBadge } from './model-billing-mode-badge'
 import { ModelDetailsApi } from './model-details-api'
 import { ModelDetailsPerformance } from './model-details-performance'
+import { CustomCurrencyNote } from './pricing-note'
 import { RetiredModelNotice } from './retired-models'
 
 // ----------------------------------------------------------------------------
@@ -1633,6 +1639,8 @@ export interface ModelDetailsContentProps {
   usdExchangeRate: number
   tokenUnit: TokenUnit
   showRechargePrice?: boolean
+  /** The switch between the operator's currency views, where any are set */
+  currencyView?: CurrencyView | null
 }
 
 export function ModelDetailsContent(props: ModelDetailsContentProps) {
@@ -1693,7 +1701,15 @@ export function ModelDetailsContent(props: ModelDetailsContentProps) {
           <OverviewSummaryGrid model={props.model} />
 
           <section className='bg-card/60 space-y-5 rounded-xl border p-4 shadow-sm'>
-            <SectionTitle>{t('Pricing')}</SectionTitle>
+            {props.currencyView ? (
+              <div className='flex flex-wrap items-start justify-between gap-x-3'>
+                <SectionTitle>{t('Pricing')}</SectionTitle>
+                <CurrencyViewSwitch view={props.currencyView} />
+              </div>
+            ) : (
+              <SectionTitle>{t('Pricing')}</SectionTitle>
+            )}
+            <CustomCurrencyNote view={props.currencyView} />
             {/* Base prices before any group ratio are for administrators. */}
             {showBasePrices && isAdmin && (
               <PriceSection
@@ -1786,6 +1802,7 @@ export function ModelDetails() {
   const { modelId } = useParams({ from: '/pricing/$modelId/' })
   const search = useSearch({ from: '/pricing/$modelId/' })
   const navigate = useNavigate()
+  const currencyView = useOfferedCurrencyView()
 
   const {
     models,
@@ -1900,6 +1917,7 @@ export function ModelDetails() {
           usdExchangeRate={usdExchangeRate ?? 1}
           tokenUnit={tokenUnit}
           showRechargePrice={search.rechargePrice ?? false}
+          currencyView={currencyView}
           endpointMap={
             (endpointMap as Record<
               string,

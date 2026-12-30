@@ -118,11 +118,18 @@ func GetPricing(c *gin.Context) {
 		viewerGroup = ""
 	}
 
-	// Labels only for the listed groups, so a hidden group's name stays hidden.
+	// Labels and notes only for the listed groups, so a hidden group's name
+	// stays hidden.
 	groupLabels := make(map[string]map[string]string)
 	for group, labels := range operation_setting.GetPricingGroupLabels() {
 		if _, ok := usableGroup[group]; ok {
 			groupLabels[group] = labels
+		}
+	}
+	groupNotes := make(map[string]map[string]string)
+	for group, notes := range operation_setting.GetPricingGroupNotes() {
+		if _, ok := usableGroup[group]; ok {
+			groupNotes[group] = notes
 		}
 	}
 
@@ -134,6 +141,7 @@ func GetPricing(c *gin.Context) {
 		"own_groups":         ownGroups,
 		"viewer_group":       viewerGroup,
 		"group_labels":       groupLabels,
+		"group_notes":        groupNotes,
 		"supported_endpoint": model.GetSupportedEndpointMap(),
 		"auto_groups":        service.GetUserAutoGroup(userGroup),
 		"model_order":        service.BuildModelSquareOrder(pricing),

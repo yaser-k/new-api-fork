@@ -51,7 +51,7 @@ export function getConfiguredGroupRatio(
 }
 
 /**
- * Resolve the group ratio used by model square summary prices.
+ * Resolve the group whose prices head a model in the model square.
  *
  * When no specific group is selected, the model square shows the price of the
  * viewer's own user group when the model is in it, as the viewer's requests
@@ -60,12 +60,13 @@ export function getConfiguredGroupRatio(
  * page may list groups the viewer cannot use, so those are left out; a model
  * in none of the viewer's groups, or a server that does not send own groups,
  * uses every group of the model. When a group filter is active, it shows that
- * group's price instead.
+ * group's price instead. A row priced per group names its headline group, as it
+ * carries no ratios.
  */
-export function getDisplayGroupRatio(
+export function getDisplayGroup(
   model: PricingModel,
   selectedGroup?: string
-): number {
+): string | undefined {
   const modelEnableGroups = Array.isArray(model.enable_groups)
     ? model.enable_groups
     : []
@@ -76,22 +77,21 @@ export function getDisplayGroupRatio(
     selectedGroup !== FILTER_ALL &&
     modelEnableGroups.includes(selectedGroup)
   ) {
-    return getConfiguredGroupRatio(groupRatio, selectedGroup)
-  }
-
-  if (modelEnableGroups.length === 0) {
-    return 1
+    return selectedGroup
   }
 
   if (model.viewer_group && modelEnableGroups.includes(model.viewer_group)) {
-    return getConfiguredGroupRatio(groupRatio, model.viewer_group)
+    return model.viewer_group
   }
+
+  if (model.headline_group) return model.headline_group
 
   const ownGroups = model.own_groups ?? []
   const ownEnableGroups = modelEnableGroups.filter((g) => ownGroups.includes(g))
   const headlineGroups =
     ownEnableGroups.length > 0 ? ownEnableGroups : modelEnableGroups
 
+  let displayGroup = headlineGroups[0]
   let minRatio = Number.POSITIVE_INFINITY
 
   for (const group of headlineGroups) {
@@ -102,10 +102,20 @@ export function getDisplayGroupRatio(
       ratio < minRatio
     ) {
       minRatio = ratio
+      displayGroup = group
     }
   }
 
-  return minRatio === Number.POSITIVE_INFINITY ? 1 : minRatio
+  return displayGroup
+}
+
+/** The ratio of the group whose prices head a model in the model square. */
+export function getDisplayGroupRatio(
+  model: PricingModel,
+  selectedGroup?: string
+): number {
+  const group = getDisplayGroup(model, selectedGroup)
+  return group ? getConfiguredGroupRatio(model.group_ratio || {}, group) : 1
 }
 
 /**

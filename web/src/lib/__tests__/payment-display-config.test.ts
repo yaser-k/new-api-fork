@@ -160,6 +160,27 @@ describe('payment display settings from /api/status', () => {
   )
 })
 
+describe('pricing views from /api/status', () => {
+  test('keeps the known views in their order', () => {
+    const config = mapStatusDataToConfig({
+      pricing_currency_views: ['site', 'CUSTOM', 'USD'],
+    })
+
+    expect(config.pricingCurrencyViews).toEqual(['site', 'CUSTOM', 'USD'])
+  })
+
+  test.each([
+    ['is missing', undefined],
+    ['is not a list', 'USD'],
+    ['is empty', []],
+    ['holds no known view', ['EUR', 7, null]],
+  ])('a value that %s offers no view', (_name, views) => {
+    const config = mapStatusDataToConfig({ pricing_currency_views: views })
+
+    expect(config.pricingCurrencyViews).toEqual([])
+  })
+})
+
 describe('withPaymentCurrencyName', () => {
   test('follows the amount with the name', () => {
     expect(withPaymentCurrencyName('6,250', 'Coin')).toBe('6,250 Coin')

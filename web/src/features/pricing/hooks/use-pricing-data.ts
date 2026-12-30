@@ -77,6 +77,8 @@ export function usePricingData(enabled = true) {
     vendors: data?.vendors ?? [],
     groupRatio: data?.group_ratio ?? {},
     groupLabels: data?.group_labels,
+    groupNotes: data?.group_notes,
+    viewerGroup: data?.viewer_group,
     usableGroup: data?.usable_group ?? {},
     endpointMap: data?.supported_endpoint ?? {},
     autoGroups: data?.auto_groups ?? [],

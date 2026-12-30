@@ -23,6 +23,7 @@ import {
 } from '@/components/page-transition'
 import { useStatus } from '@/hooks/use-status'
 import { useAuthStore } from '@/stores/auth-store'
+import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { BuyerNameCard } from './components/buyer-name-card'
 import { CheckinCalendarCard } from './components/checkin-calendar-card'
@@ -36,6 +37,9 @@ export function Profile() {
   const { profile, loading, refreshProfile } = useProfile()
   const { status } = useStatus()
   const permissions = useAuthStore((s) => s.auth.user?.permissions)
+  // The currency choice is made on this page: subscribe so that its figures
+  // follow at once.
+  useSystemConfigStore((s) => s.config.currency)
 
   const checkinEnabled = status?.checkin_enabled === true
   const turnstileEnabled = !!(

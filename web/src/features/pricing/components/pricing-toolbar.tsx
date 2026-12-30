@@ -57,6 +57,7 @@ import {
 } from '../constants'
 import type { CurrencyView } from '../hooks/use-currency-view'
 import type { PricingModel, PricingVendor, TokenUnit } from '../types'
+import { CurrencyViewSwitch } from './currency-view-switch'
 import { PricingSidebar } from './pricing-sidebar'
 
 export interface PricingToolbarProps {
@@ -98,9 +99,9 @@ export function PricingToolbar(props: PricingToolbarProps) {
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false)
   // A site that counts balance in quota lists quota use, which has no top-up
-  // price view.
+  // price view, whatever currency the page shows it in.
   const pricedInCurrency = useSystemConfigStore(
-    (state) => state.config.currency.quotaDisplayType !== 'TOKENS'
+    (state) => state.config.siteCurrency.quotaDisplayType !== 'TOKENS'
   )
   const sortLabels = getSortLabels(t)
   const sortEntries = Object.entries(sortLabels)
@@ -171,19 +172,7 @@ export function PricingToolbar(props: PricingToolbarProps) {
             </ToggleGroup>
           )}
           {props.currencyView && (
-            <ToggleGroup
-              value={[props.currencyView.value]}
-              onValueChange={(values) => props.currencyView?.select(values[0])}
-              variant='outline'
-              size='sm'
-              aria-label={t('Currency')}
-            >
-              {props.currencyView.items.map((item) => (
-                <ToggleGroupItem key={item.value} value={item.value}>
-                  {item.label}
-                </ToggleGroupItem>
-              ))}
-            </ToggleGroup>
+            <CurrencyViewSwitch view={props.currencyView} />
           )}
           <ToggleGroup
             value={[props.tokenUnit]}
