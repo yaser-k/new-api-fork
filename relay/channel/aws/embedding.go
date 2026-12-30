@@ -287,7 +287,7 @@ func awsEmbeddingHandler(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor
 	response := dto.FlexibleEmbeddingResponse{
 		Object: "list",
 		Data:   make([]dto.FlexibleEmbeddingResponseItem, 0, len(vectors)),
-		Model:  info.UpstreamModelName,
+		Model:  info.AnswerModel(info.UpstreamModelName),
 		Usage:  *usage,
 	}
 	for i, vector := range vectors {

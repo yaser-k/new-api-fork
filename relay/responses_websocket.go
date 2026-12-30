@@ -417,9 +417,14 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 	// The request plugins' reply check reads the text of the response before
 	// the client gets it; without a reply or report instance the events go
 	// out untouched. Every frame the client gets loses the members the
-	// channel's response_drop_fields name, after the gateway read it.
+	// channel's response_drop_fields name, after the gateway read it, and an
+	// event of this request that carries the response names the model the
+	// client asked for when global.answer_requested_model_name is on.
+	clientBody := func(body []byte) []byte {
+		return relaycommon.AnswerModelInSocketEvent(c, info.DropResponseFieldsFromBody(body))
+	}
 	socket := requestplugin.ResponsesSocket(c, info, func(message []byte) {
-		if err := s.writeClient(websocket.TextMessage, info.DropResponseFieldsFromBody(message)); err != nil {
+		if err := s.writeClient(websocket.TextMessage, clientBody(message)); err != nil {
 			s.shutdown(websocket.CloseInternalServerErr, "")
 		}
 	})
@@ -435,7 +440,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 			stopErr = socket.Stopped()
 		}
 		if stopErr == nil {
-			incoming.body = info.DropResponseFieldsFromBody(incoming.body)
+			incoming.body = clientBody(incoming.body)
 			return &incoming
 		}
 		openAIErr := stopErr.ToOpenAIError(common.UpstreamAddresses(c)...)
@@ -591,7 +596,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				if socket != nil && incoming.kind == websocket.TextMessage {
 					socket.Event(incoming.body)
 					stopErr = socket.Stopped()
-				} else if err := s.writeClient(incoming.kind, info.DropResponseFieldsFromBody(incoming.body)); err != nil {
+				} else if err := s.writeClient(incoming.kind, clientBody(incoming.body)); err != nil {
 					s.shutdown(websocket.CloseInternalServerErr, "")
 				}
 			}
