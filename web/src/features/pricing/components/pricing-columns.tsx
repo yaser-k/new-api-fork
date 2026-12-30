@@ -26,6 +26,7 @@ import {
 } from '@/components/data-table'
 import { GroupBadge } from '@/components/group-badge'
 import { StatusBadge } from '@/components/status-badge'
+import { Button } from '@/components/ui/button'
 import { ModelLink } from '@/features/rankings/components/entity-links'
 import { getLobeIcon } from '@/lib/lobe-icon'
 
@@ -45,6 +46,8 @@ import { RetiredModelBadge, RetiredModelSuccessor } from './retired-models'
 export type PricingColumnsOptions = ModelPriceCellOptions & {
   /** The group the note above the list speaks of, when there is a note. */
   notedGroup?: string
+  /** Opens a live model from its name, for a reader without a pointer. */
+  onModelClick?: (modelName: string) => void
 }
 
 export function usePricingColumns(
@@ -81,9 +84,17 @@ export function usePricingColumns(
         return (
           <div className='flex max-w-full min-w-0 items-center gap-2'>
             {modelIcon}
-            <span className='truncate font-mono text-sm font-medium'>
-              {model.model_name}
-            </span>
+            <Button
+              variant='ghost'
+              className='h-auto min-w-0 shrink justify-start rounded-sm p-0 font-mono text-sm font-medium select-text hover:bg-transparent dark:hover:bg-transparent'
+              onClick={(event) => {
+                // The row opens the model on a click of its own.
+                event.stopPropagation()
+                options.onModelClick?.(model.model_name)
+              }}
+            >
+              <span className='truncate'>{model.model_name}</span>
+            </Button>
           </div>
         )
       },

@@ -69,6 +69,7 @@ export function PricingTable(props: PricingTableProps) {
     showRechargePrice,
     selectedGroup,
     notedGroup,
+    onModelClick,
   })
 
   const { table } = useDataTable({
