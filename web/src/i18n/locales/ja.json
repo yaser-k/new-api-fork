@@ -5596,7 +5596,7 @@
     "Remove string prefix": "文字列のプレフィックスを除去",
     "Remove string suffix": "文字列のサフィックスを除去",
     "Remove the target field": "ターゲットフィールドを削除",
-    "Remove these JSON paths, such as billing or usage.some_field, from Claude-format answers forwarded to clients as they came": "そのままクライアントに転送される Claude 形式のレスポンスから、billing や usage.some_field などの JSON パスを削除します",
+    "Remove these JSON paths from Messages, Responses and Chat Completions answers forwarded to clients as they came. A path is relative to the body, or to each event or chunk of a stream: billing, usage.some_field, or response.billing in a Responses stream.": "そのままクライアントに転送される Messages、Responses、Chat Completions 形式のレスポンスから、これらの JSON パスを削除します。パスはレスポンス本文、またはストリームの各イベントやチャンクを基準にします（例: billing、usage.some_field、Responses ストリームでは response.billing）。",
     "Remove this model’s custom pricing and use the built-in defaults. A model without a default may become unpriced.": "このモデルのカスタム料金を削除し、組み込みの既定値に戻します。既定値がないモデルは料金未設定になる場合があります。",
     "Remove tier": "ティアを削除",
     "Removed": "削除済み",
