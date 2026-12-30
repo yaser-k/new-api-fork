@@ -102,7 +102,10 @@ it('shows a conditional notice and cooldown for an accepted registration email r
     'user@example.org'
   )
   await user.click(screen.getByRole('button', { name: 'Send code' }))
-  expect(await screen.findByRole('button', { name: /Resend/ })).toBeDisabled()
+  // The wait is the server's wait between two mails to one address.
+  expect(
+    await screen.findByRole('button', { name: /^Resend \((60|59)s\)$/ })
+  ).toBeDisabled()
   expect(
     await screen.findByText(/If this email is available for registration/)
   ).toBeVisible()
@@ -123,7 +126,9 @@ it('lets existing users request a reset when registration and Turnstile are off'
     screen.getByRole('textbox', { name: /email/i }),
     'user@example.org{Enter}'
   )
-  expect(await screen.findByRole('button', { name: /Resend/ })).toBeDisabled()
+  expect(
+    await screen.findByRole('button', { name: /^Resend \((60|59)s\)$/ })
+  ).toBeDisabled()
   expect(await screen.findByText(/If this email is registered/)).toBeVisible()
   expect(get).toHaveBeenCalledExactlyOnceWith('/api/reset_password', {
     params: { email: 'user@example.org', turnstile: '' },

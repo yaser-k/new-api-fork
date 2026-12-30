@@ -7660,6 +7660,7 @@
     "User-Agent include (one per line)": "User-Agent include (one per line)",
     "Username": "Username",
     "Username already exists or has been deleted": "Username already exists or has been deleted",
+    "Username cannot contain @": "Username cannot contain @",
     "Username confirmation does not match": "Username confirmation does not match",
     "Username Field": "Username Field",
     "Username must be {{max}} characters or fewer": "Username must be {{max}} characters or fewer",

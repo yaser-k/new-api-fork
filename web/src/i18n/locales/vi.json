@@ -7660,6 +7660,7 @@
     "User-Agent include (one per line)": "User-Agent include (mỗi dòng một mục)",
     "Username": "Tên người dùng",
     "Username already exists or has been deleted": "Tên người dùng đã tồn tại hoặc đã bị xóa",
+    "Username cannot contain @": "Tên người dùng không được chứa @",
     "Username confirmation does not match": "Xác nhận tên người dùng không khớp",
     "Username Field": "Trường Tên người dùng",
     "Username must be {{max}} characters or fewer": "Tên người dùng tối đa {{max}} ký tự",
