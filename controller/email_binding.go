@@ -16,6 +16,9 @@ type emailBindRequest struct {
 	FlowToken string `json:"flow_token"`
 	NewCode   string `json:"new_code"`
 	OldCode   string `json:"old_code"`
+	// Language is the interface language of the page; the mail follows it
+	// when the user saved none.
+	Language string `json:"language"`
 }
 
 func EmailBindStart(c *gin.Context) {
@@ -33,6 +36,7 @@ func EmailBindStart(c *gin.Context) {
 		writeSecurityOperationError(c, service.ErrVerificationContextInvalid)
 		return
 	}
+	i18n.StatePageLang(c, request.Language)
 	email, err := service.ValidateAccountEmail(request.Email)
 	if err != nil {
 		writeSecurityOperationError(c, err)
@@ -71,6 +75,7 @@ func EmailBindResend(c *gin.Context) {
 		writeSecurityOperationError(c, model.ErrAuthFlowInvalid)
 		return
 	}
+	i18n.StatePageLang(c, request.Language)
 	data, err := service.ResendAccountEmailBinding(identity, request.FlowToken, service.AccountMailLanguage(c, identity.UserID))
 	if err != nil {
 		writeSecurityOperationError(c, err)
@@ -95,6 +100,7 @@ func EmailBind(c *gin.Context) {
 		writeSecurityOperationError(c, model.ErrAuthFlowInvalid)
 		return
 	}
+	i18n.StatePageLang(c, request.Language)
 	state, err := service.FinishEmailBinding(identity, request.FlowToken, request.NewCode, request.OldCode)
 	if err != nil {
 		writeSecurityOperationError(c, err)
