@@ -79,6 +79,7 @@ import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import type { PaymentMethod, TopupInfo } from '../types'
 import { PurchaseHelpLink } from './purchase-help-link'
+import { SubscriptionPlanLayout } from './subscription-plan-layout'
 
 interface SubscriptionPlansCardProps {
   topupInfo: TopupInfo | null
@@ -612,8 +613,8 @@ export function SubscriptionPlansCard({
 
         {/* Available plans grid */}
         {plans.length > 0 ? (
-          <div className='grid grid-cols-1 gap-3 @2xl:grid-cols-2 @2xl:gap-4 @4xl:grid-cols-3'>
-            {plans.map((p, index) => {
+          <SubscriptionPlanLayout plans={plans}>
+            {(p, index) => {
               const plan = p?.plan
               if (!plan) return null
               const totalAmount = Number(plan.total_amount || 0)
@@ -745,8 +746,8 @@ export function SubscriptionPlansCard({
                   </CardContent>
                 </Card>
               )
-            })}
-          </div>
+            }}
+          </SubscriptionPlanLayout>
         ) : (
           <p className='text-muted-foreground py-4 text-center text-sm'>
             {t('No plans available')}

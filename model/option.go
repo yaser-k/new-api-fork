@@ -309,6 +309,9 @@ func validateOptionValue(key string, value string) error {
 	if key == operation_setting.SubscriptionGroupOrderOptionKey {
 		return operation_setting.ValidateSubscriptionGroupOrderJSON(value)
 	}
+	if key == operation_setting.SubscriptionPlanTabsOptionKey {
+		return operation_setting.ValidateSubscriptionPlanTabsJSON(value)
+	}
 	if key == operation_setting.ChannelTestConcurrencyOptionKey {
 		return operation_setting.ValidateChannelTestConcurrency(value)
 	}

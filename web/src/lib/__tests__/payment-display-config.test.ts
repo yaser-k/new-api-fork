@@ -34,6 +34,7 @@ describe('payment display settings from /api/status', () => {
       taxPercent: 0,
       helpLink: '',
       noticeLink: '',
+      planTabs: [],
     })
   })
 
@@ -58,6 +59,7 @@ describe('payment display settings from /api/status', () => {
       taxPercent: 10,
       helpLink: '',
       noticeLink: '',
+      planTabs: [],
     })
   })
 
@@ -76,6 +78,7 @@ describe('payment display settings from /api/status', () => {
       taxPercent: 0,
       helpLink: '',
       noticeLink: '',
+      planTabs: [],
     })
   })
   test.each([
@@ -116,6 +119,35 @@ describe('payment display settings from /api/status', () => {
     })
 
     expect(config.payment?.noticeLink).toBe('')
+  })
+
+  test('keeps the plan tabs in their order, with their texts', () => {
+    const config = mapStatusDataToConfig({
+      subscription_plan_tabs: [
+        { group: ' pro ', label: { en: 'Pro' }, tagline: { en: 'Heavy use' } },
+        { group: '' },
+      ],
+    })
+
+    expect(config.payment?.planTabs).toEqual([
+      { group: 'pro', label: { en: 'Pro' }, tagline: { en: 'Heavy use' } },
+      { group: '' },
+    ])
+  })
+
+  test.each([
+    ['is not a list', { group: 'pro' }],
+    ['holds a tab without a group', [{ label: { en: 'Pro' } }]],
+    ['names a group twice', [{ group: 'pro' }, { group: 'pro ' }]],
+    ['has a label that is one text', [{ group: 'pro', label: 'Pro' }]],
+    [
+      'has a tagline text that is no text',
+      [{ group: 'pro', tagline: { en: 7 } }],
+    ],
+  ])('a plan tabs value that %s is no tabs', (_name, tabs) => {
+    const config = mapStatusDataToConfig({ subscription_plan_tabs: tabs })
+
+    expect(config.payment?.planTabs).toEqual([])
   })
 
   test.each([-5, Number.POSITIVE_INFINITY])(
