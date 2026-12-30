@@ -27,9 +27,10 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { toIntlLocale } from '@/i18n/languages'
 import { getUserAvatarFallback, getUserAvatarStyle } from '@/lib/avatar'
 import { formatCompactNumber, formatQuota } from '@/lib/format'
-import { getRoleLabel } from '@/lib/roles'
+import { getRoleLabel, ROLE } from '@/lib/roles'
+import { cn } from '@/lib/utils'
 
-import { getDisplayName } from '../lib'
+import { getDisplayName, getGroupName } from '../lib'
 import type { UserProfile } from '../types'
 
 // ============================================================================
@@ -86,6 +87,34 @@ export function ProfileHeader({ profile, loading }: ProfileHeaderProps) {
   const avatarFallback = getUserAvatarFallback(avatarName)
   const avatarFallbackStyle = getUserAvatarStyle(avatarName)
   const roleLabel = getRoleLabel(profile.role)
+  const isAdmin = profile.role >= ROLE.ADMIN
+  const details: {
+    label: string
+    value: string
+    dir?: 'auto' | 'ltr'
+    className?: string
+    title?: string
+  }[] = [
+    { label: t('Username'), value: profile.username, dir: 'auto' },
+    ...(profile.group
+      ? [{ label: t('Group'), value: getGroupName(profile, i18n.language) }]
+      : []),
+    { label: t('Role'), value: roleLabel },
+    ...(profile.email
+      ? [{ label: t('Email'), value: profile.email, dir: 'ltr' as const }]
+      : []),
+    ...(profile.phone
+      ? [
+          {
+            label: t('Phone number'),
+            value: profile.phone_display || profile.phone,
+            dir: 'ltr' as const,
+            className: 'tabular-nums',
+            title: t('Phone number'),
+          },
+        ]
+      : []),
+  ]
   const stats: {
     label: string
     value: string
@@ -134,47 +163,39 @@ export function ProfileHeader({ profile, loading }: ProfileHeaderProps) {
               <h1 className='truncate text-xl font-semibold tracking-tight sm:text-2xl'>
                 {displayName}
               </h1>
-              <StatusBadge
-                label={roleLabel}
-                variant='neutral'
-                copyable={false}
-              />
-              <StatusBadge
-                label={`${t('User ID')} ${profile.id}`}
-                variant='info'
-                copyText={String(profile.id)}
-              />
+              {/* A user has no use for the numeric ID; an administrator looks
+                  accounts up by it. */}
+              {isAdmin && (
+                <StatusBadge
+                  label={`${t('User ID')} ${profile.id}`}
+                  variant='info'
+                  copyText={String(profile.id)}
+                />
+              )}
             </div>
 
-            <div className='text-muted-foreground flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs sm:gap-x-4 sm:text-sm'>
-              <span className='truncate' dir='auto'>
-                @{profile.username}
-              </span>
-              {profile.email && (
-                <>
-                  <span>•</span>
-                  <span className='truncate'>{profile.email}</span>
-                </>
-              )}
-              {profile.phone && (
-                <>
-                  <span>•</span>
-                  <span
-                    className='truncate tabular-nums'
-                    dir='ltr'
-                    title={t('Phone number')}
+            <dl className='grid grid-cols-1 gap-x-6 gap-y-1 text-xs sm:grid-cols-2 sm:text-sm xl:grid-cols-3'>
+              {details.map((item) => (
+                <div
+                  key={item.label}
+                  className='flex min-w-0 items-baseline gap-1.5'
+                >
+                  <dt className="text-muted-foreground shrink-0 after:content-[':']">
+                    {item.label}
+                  </dt>
+                  <dd
+                    className={cn(
+                      'text-foreground min-w-0 truncate font-medium',
+                      item.className
+                    )}
+                    dir={item.dir}
+                    title={item.title}
                   >
-                    {profile.phone_display || profile.phone}
-                  </span>
-                </>
-              )}
-              {profile.group && (
-                <>
-                  <span>•</span>
-                  <span className='truncate'>{profile.group}</span>
-                </>
-              )}
-            </div>
+                    {item.value}
+                  </dd>
+                </div>
+              ))}
+            </dl>
           </div>
         </div>
       </CardContent>
