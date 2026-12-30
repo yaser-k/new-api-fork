@@ -8051,6 +8051,7 @@
     "{{label}} from {{value}}": "{{label}} từ {{value}} trở lên",
     "{{label}} over {{value}}": "{{label}} trên {{value}}",
     "{{label}} equal to {{value}}": "{{label}} bằng {{value}}",
-    "{{label}} other than {{value}}": "{{label}} khác {{value}}"
+    "{{label}} other than {{value}}": "{{label}} khác {{value}}",
+    "The order history could not be loaded.": "Không tải được lịch sử đơn hàng."
   }
 }

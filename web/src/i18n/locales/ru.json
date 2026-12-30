@@ -8051,6 +8051,7 @@
     "{{label}} from {{value}}": "{{label}} от {{value}}",
     "{{label}} over {{value}}": "{{label}} более {{value}}",
     "{{label}} equal to {{value}}": "{{label}} равно {{value}}",
-    "{{label}} other than {{value}}": "{{label}} не равно {{value}}"
+    "{{label}} other than {{value}}": "{{label}} не равно {{value}}",
+    "The order history could not be loaded.": "Не удалось загрузить историю заказов."
   }
 }

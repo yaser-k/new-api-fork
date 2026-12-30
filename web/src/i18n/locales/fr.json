@@ -8051,6 +8051,7 @@
     "{{label}} from {{value}}": "{{label}} à partir de {{value}}",
     "{{label}} over {{value}}": "{{label}} supérieur à {{value}}",
     "{{label}} equal to {{value}}": "{{label}} égal à {{value}}",
-    "{{label}} other than {{value}}": "{{label}} différent de {{value}}"
+    "{{label}} other than {{value}}": "{{label}} différent de {{value}}",
+    "The order history could not be loaded.": "Impossible de charger l'historique des commandes."
   }
 }

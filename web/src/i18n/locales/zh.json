@@ -8051,6 +8051,7 @@
     "{{label}} from {{value}}": "{{label}}不低于 {{value}}",
     "{{label}} over {{value}}": "{{label}}超过 {{value}}",
     "{{label}} equal to {{value}}": "{{label}}等于 {{value}}",
-    "{{label}} other than {{value}}": "{{label}}不等于 {{value}}"
+    "{{label}} other than {{value}}": "{{label}}不等于 {{value}}",
+    "The order history could not be loaded.": "无法加载订单记录。"
   }
 }

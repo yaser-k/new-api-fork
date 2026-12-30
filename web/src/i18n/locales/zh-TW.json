@@ -8051,6 +8051,7 @@
     "{{label}} from {{value}}": "{{label}}不低於 {{value}}",
     "{{label}} over {{value}}": "{{label}}超過 {{value}}",
     "{{label}} equal to {{value}}": "{{label}}等於 {{value}}",
-    "{{label}} other than {{value}}": "{{label}}不等於 {{value}}"
+    "{{label}} other than {{value}}": "{{label}}不等於 {{value}}",
+    "The order history could not be loaded.": "無法載入訂單記錄。"
   }
 }

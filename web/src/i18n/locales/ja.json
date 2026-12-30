@@ -8051,6 +8051,7 @@
     "{{label}} from {{value}}": "{{label}}が {{value}} 以上",
     "{{label}} over {{value}}": "{{label}}が {{value}} 超",
     "{{label}} equal to {{value}}": "{{label}}が {{value}} に等しい",
-    "{{label}} other than {{value}}": "{{label}}が {{value}} 以外"
+    "{{label}} other than {{value}}": "{{label}}が {{value}} 以外",
+    "The order history could not be loaded.": "注文履歴を読み込めませんでした。"
   }
 }

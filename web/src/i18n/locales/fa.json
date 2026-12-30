@@ -6977,6 +6977,7 @@
     "{{label}} from {{value}}": "{{label}} از {{value}} به بالا",
     "{{label}} over {{value}}": "{{label}} بیشتر از {{value}}",
     "{{label}} equal to {{value}}": "{{label}} برابر {{value}}",
-    "{{label}} other than {{value}}": "{{label}} جز {{value}}"
+    "{{label}} other than {{value}}": "{{label}} جز {{value}}",
+    "The order history could not be loaded.": "دریافت سابقۀ سفارش‌ها ناموفق بود."
   }
 }
