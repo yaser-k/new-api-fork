@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
@@ -146,6 +147,7 @@ type GroupPricing struct {
 	OwnerBy                string                       `json:"owner_by"`
 	EnableGroup            []string                     `json:"enable_groups"`
 	SupportedEndpointTypes []constant.EndpointType      `json:"supported_endpoint_types"`
+	EndpointExamples       map[string]common.RawMessage `json:"endpoint_examples,omitempty"`
 	BillingMode            string                       `json:"billing_mode,omitempty"`
 	PricingVersion         string                       `json:"pricing_version,omitempty"`
 	HeadlineGroup          string                       `json:"headline_group,omitempty"`
@@ -182,6 +184,7 @@ func GroupPricingFor(pricing []Pricing, groupRatio map[string]float64, ownGroups
 			OwnerBy:                item.OwnerBy,
 			EnableGroup:            item.EnableGroup,
 			SupportedEndpointTypes: item.SupportedEndpointTypes,
+			EndpointExamples:       item.EndpointExamples,
 			BillingMode:            item.BillingMode,
 			PricingVersion:         item.PricingVersion,
 			HeadlineGroup:          headlineGroup(item.EnableGroup, viewerGroup, ownGroups, groupRatio),
@@ -288,14 +291,18 @@ func keyedImagePrices(modelPrices map[string]float64) map[string][]PricingImageP
 	return byModel
 }
 
-// readTaskTiers reads the tiers of a price by plugin task usage, and its
-// request multipliers when it has tiers; schema labels the tiers.
-func (s *priceShape) readTaskTiers(expression string, schema map[string]jsplugin.UsageFieldSchema) {
+func taskDisplayFields(schema map[string]jsplugin.UsageFieldSchema) map[string]billingexpr.TaskDisplayField {
 	fields := make(map[string]billingexpr.TaskDisplayField, len(schema))
 	for name, field := range schema {
 		fields[name] = billingexpr.TaskDisplayField{Type: field.Type, Unit: field.Unit, Enum: field.Enum}
 	}
-	s.taskTiers = billingexpr.ReadTaskDisplay(expression, fields)
+	return fields
+}
+
+// readTaskTiers reads the tiers of a price by plugin task usage, and its
+// request multipliers when it has tiers; schema labels the tiers.
+func (s *priceShape) readTaskTiers(expression string, schema map[string]jsplugin.UsageFieldSchema) {
+	s.taskTiers = billingexpr.ReadTaskDisplay(expression, taskDisplayFields(schema))
 	if len(s.taskTiers) > 0 {
 		s.taskSchema = schema
 		s.rules = billingexpr.ReadDisplay(expression).RequestRules

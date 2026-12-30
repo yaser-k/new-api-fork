@@ -220,6 +220,36 @@ describe('UploadDialog declaration preview', () => {
     ).not.toBeInTheDocument()
   })
 
+  test('lists the hosts of a channel without an address among the request domains', async () => {
+    const user = userEvent.setup()
+    renderDialog()
+
+    const connections = await selectSource(
+      user,
+      'export const meta = {models: ["m"], allowedHosts: ["files.example.com"], defaultHosts: ["api.example.com", "*-api.example.com"]};'
+    )
+
+    expect(
+      within(connections).getByText(
+        'files.example.com, api.example.com, *-api.example.com'
+      )
+    ).toBeVisible()
+  })
+
+  test('does not say that no domains are declared when the default hosts cannot be read', async () => {
+    const user = userEvent.setup()
+    renderDialog()
+
+    const connections = await selectSource(
+      user,
+      'export const meta = {models: ["m"], defaultHosts: hosts()};'
+    )
+
+    expect(
+      within(connections).queryByText('No extra domains declared')
+    ).not.toBeInTheDocument()
+  })
+
   test('says no extra domains are declared when the plugin lists none', async () => {
     const user = userEvent.setup()
     renderDialog()

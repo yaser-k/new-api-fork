@@ -118,11 +118,18 @@ type TaskContentRequest struct {
 	Headers        map[string]string
 	Body           []byte
 	Credentialless bool
+	// DefaultHost reports that the channel has no base URL and the URL is on
+	// a default host of the plugin, where its submissions and polls go too.
+	DefaultHost bool
 	// ContentPath, when set, locates the artifact's bytes as a base64 string
 	// in the JSON reply instead of the reply being the artifact; MimeType is
 	// then its media type.
 	ContentPath []any
 	MimeType    string
+	// Unavailable, when set, says there is nothing to fetch: the artifact is
+	// gone ("gone") or cannot be fetched for now ("temporary"). No other field
+	// is set with it.
+	Unavailable string
 }
 
 type TaskContentRequestProvider interface {
@@ -158,4 +165,12 @@ type TaskSubmitIdempotency interface {
 // submission that is not idempotent is still retried after such an answer.
 type TaskSubmitRetryStatuses interface {
 	RetriesSubmitStatus(status int) bool
+}
+
+// TaskSubmitDetachment is implemented by task adaptors whose submission can be
+// the generation itself. SubmitDetach returns after how many seconds the
+// client is answered with the unfinished task, and how long the submission
+// may take in all; zero keeps the client waiting for the upstream.
+type TaskSubmitDetachment interface {
+	SubmitDetach() (afterSeconds, timeoutSeconds int)
 }

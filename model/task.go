@@ -137,6 +137,10 @@ type TaskPrivateData struct {
 	// ResultDiscarded marks an immediate result delivered inline by openai_image
 	// or a route with retainResult: false. Retrieval treats the task as missing.
 	ResultDiscarded bool `json:"result_discarded,omitempty"`
+	// SubmitDeadline is set while the task's submission itself still runs: the
+	// Unix time after which nobody can be working on it any more. The poller
+	// queries no such task, and fails one it finds unfinished after that time.
+	SubmitDeadline int64 `json:"submit_deadline,omitempty"`
 	// CredentialAccount is the account of the plugin credential that
 	// submitted the task, which polls the task and fetches its content.
 	CredentialAccount string `json:"credential_account,omitempty"`
@@ -277,7 +281,7 @@ func (p TaskPrivateData) Value() (driver.Value, error) {
 		p.Execution == nil && p.BillingSource == "" && p.SubscriptionId == 0 &&
 		p.TokenId == 0 && p.NodeName == "" && p.BillingContext == nil &&
 		!p.ResponsesBackground && len(p.PluginState) == 0 && p.PollFailures == 0 &&
-		!p.ResultDiscarded && p.RequestPlugins == nil {
+		!p.ResultDiscarded && p.SubmitDeadline == 0 && p.RequestPlugins == nil {
 		return nil, nil
 	}
 	// 同 Properties.Value:string 避免 PG simple protocol 的 bytea 编码。
@@ -348,6 +352,30 @@ func InitTask(platform constant.TaskPlatform, relayInfo *commonRelay.RelayInfo) 
 	return t
 }
 
+// PublicPlatform is the platform of the task as a customer reads it: Suno's
+// own, whose stored tracks the console renders, and one word for every other.
+func (t *Task) PublicPlatform() constant.TaskPlatform {
+	if t.Platform == constant.TaskPlatformSuno {
+		return t.Platform
+	}
+	return constant.TaskPlatformPublic
+}
+
+// wherePublicPlatform filters by the platform PublicPlatform returns. Any
+// other name matches nothing, so that a filter does not tell which provider
+// served a task.
+func wherePublicPlatform(query *gorm.DB, platform constant.TaskPlatform) *gorm.DB {
+	switch platform {
+	case "":
+		return query
+	case constant.TaskPlatformSuno:
+		return query.Where("platform = ?", platform)
+	case constant.TaskPlatformPublic:
+		return query.Where("platform <> ?", constant.TaskPlatformSuno)
+	}
+	return query.Where("1 = 0")
+}
+
 func TaskGetAllUserTask(userId int, startIdx int, num int, queryParams SyncTaskQueryParams) []*Task {
 	var tasks []*Task
 	var err error
@@ -364,9 +392,7 @@ func TaskGetAllUserTask(userId int, startIdx int, num int, queryParams SyncTaskQ
 	if queryParams.Status != "" {
 		query = query.Where("status = ?", queryParams.Status)
 	}
-	if queryParams.Platform != "" {
-		query = query.Where("platform = ?", queryParams.Platform)
-	}
+	query = wherePublicPlatform(query, queryParams.Platform)
 	if queryParams.StartTimestamp != 0 {
 		// 假设您已将前端传来的时间戳转换为数据库所需的时间格式，并处理了时间戳的验证和解析
 		query = query.Where("submit_time >= ?", queryParams.StartTimestamp)
@@ -703,9 +729,7 @@ func TaskCountAllUserTask(userId int, queryParams SyncTaskQueryParams) int64 {
 	if queryParams.Status != "" {
 		query = query.Where("status = ?", queryParams.Status)
 	}
-	if queryParams.Platform != "" {
-		query = query.Where("platform = ?", queryParams.Platform)
-	}
+	query = wherePublicPlatform(query, queryParams.Platform)
 	if queryParams.StartTimestamp != 0 {
 		query = query.Where("submit_time >= ?", queryParams.StartTimestamp)
 	}

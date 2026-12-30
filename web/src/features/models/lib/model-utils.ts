@@ -99,7 +99,8 @@ export function parseEndpoints(
 }
 
 /**
- * Format endpoints to display
+ * Format endpoints to display. A type set to null is one the model row takes
+ * off, so it is not listed.
  */
 export function formatEndpointsDisplay(
   endpoints: string | undefined
@@ -108,7 +109,9 @@ export function formatEndpointsDisplay(
   if (!parsed) return []
 
   if (typeof parsed === 'object' && !Array.isArray(parsed)) {
-    return Object.keys(parsed)
+    return Object.entries(parsed)
+      .filter(([, value]) => value !== null)
+      .map(([type]) => type)
   }
 
   if (Array.isArray(parsed)) {

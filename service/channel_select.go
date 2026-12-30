@@ -81,6 +81,16 @@ func (p *RetryParam) ResetRetryNextTry() {
 	p.resetNextTry = true
 }
 
+// KeepPriority makes the next draw fall on the priority of the attempt that
+// just ended: the channels of its plugin left the draw, so the ones below may
+// have moved up to that priority.
+func (p *RetryParam) KeepPriority() {
+	if !p.resetNextTry {
+		offset := min(p.Ctx.GetInt(ginKeyChannelAffinityRetryOffset), p.GetRetry())
+		p.Ctx.Set(ginKeyChannelAffinityRetryOffset, offset+1)
+	}
+}
+
 // CacheGetRandomSatisfiedChannel tries to get a random channel that satisfies the requirements.
 // 尝试获取一个满足要求的随机渠道。
 //
@@ -242,8 +252,9 @@ func pinnedTaskPluginIdentities(c *gin.Context, expected string) ([]int, []strin
 		channelTypes := make([]int, 0, len(candidates))
 		pluginKeys := make([]string, 0, len(candidates))
 		seen := make(map[int]struct{}, len(candidates))
+		refusals, _ := common.GetContextKeyType[*jsplugin.PluginRefusals](c, jsplugin.ContextKeyPluginRefusals)
 		for _, candidate := range candidates {
-			if candidate == nil {
+			if candidate == nil || refusals.Has(candidate.Meta.Key) {
 				continue
 			}
 			if candidate.Meta.Key == expected {

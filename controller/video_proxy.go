@@ -139,6 +139,12 @@ func proxyTaskMedia(c *gin.Context, task *model.Task, descriptor *relaychannel.T
 			message: "Artifact content plugin returned no request",
 		}
 	}
+	if descriptor.Unavailable == jsplugin.UnavailableTemporary {
+		return &taskMediaProxyError{
+			status: http.StatusBadGateway, code: "artifact_upstream_error",
+			message: "Failed to fetch artifact content",
+		}
+	}
 	rawURL := strings.TrimSpace(descriptor.URL)
 	if rawURL == "" {
 		return &taskMediaProxyError{
@@ -231,6 +237,9 @@ func proxyTaskMedia(c *gin.Context, task *model.Task, descriptor *relaychannel.T
 			// the same private upstream transport as submission and polling.
 			trustedOrigin = channelURL
 		}
+	}
+	if descriptor.DefaultHost {
+		trustedOrigin = parsedURL
 	}
 	if trustedOrigin == nil {
 		if err := validateTaskMediaURL(rawURL, proxy); err != nil {

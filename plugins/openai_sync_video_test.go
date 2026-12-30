@@ -1,7 +1,10 @@
 package plugins_test
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -171,12 +174,13 @@ func TestOpenAISyncVideoAppliesOnlyWhereSelected(t *testing.T) {
 	binding, claimed := generation.LookupEndpoint("POST", "/v1/videos", "example-video-model")
 	require.True(t, claimed)
 	assert.Equal(t, syncVideoKey, binding.Plugin.Meta.Key)
-	// Only this plugin's submission is never sent twice, and only the
-	// answers its upstream gives before any work are retried; every other
-	// built-in plugin keeps the usual retries.
+	// Only the submissions of this plugin and of vertex-ai are never sent
+	// twice, and only the answers their upstreams give before any work are
+	// retried; every other built-in plugin keeps the usual retries.
 	for _, builtIn := range generation.Plugins() {
-		assert.Equal(t, builtIn.Meta.Key != syncVideoKey, builtIn.Meta.IdempotentSubmit(), builtIn.Meta.Key)
-		if builtIn.Meta.Key != syncVideoKey {
+		once := builtIn.Meta.Key == syncVideoKey || builtIn.Meta.Key == "vertex-ai"
+		assert.Equal(t, !once, builtIn.Meta.IdempotentSubmit(), builtIn.Meta.Key)
+		if !once {
 			assert.Empty(t, builtIn.Meta.SubmitRetryStatuses, builtIn.Meta.Key)
 		}
 	}
@@ -344,6 +348,7 @@ func TestOpenAISyncVideoRefusesWhatItCannotBill(t *testing.T) {
 			{map[string]any{"id": "job-2", "status": "completed", "videos": []any{}}, "the upstream returned no finished video"},
 			{map[string]any{"id": "job-3", "status": "failed", "error": map[string]any{"message": "prompt rejected"}}, "prompt rejected"},
 			{map[string]any{"id": "job-4", "status": "failed", "error": map[string]any{"message": "fetch https://objects.upstream.example/in.png failed at API.Upstream.Example"}}, "fetch [link removed] failed at [upstream]"},
+			{map[string]any{"id": "job-5", "request_id": "req-5a", "status": "failed", "error": map[string]any{"message": "job-5 (request req-5a): prompt rejected"}}, "[id removed] (request [id removed]): prompt rejected"},
 		} {
 			parsed, err := callJSON(t, plugin, []string{"parseSubmitResponse"}, driver, map[string]any{"statusCode": 200, "headers": map[string]any{}, "body": tc.body})
 			require.NoError(t, err, "a parse error would retry the generation on another channel")
@@ -354,6 +359,305 @@ func TestOpenAISyncVideoRefusesWhatItCannotBill(t *testing.T) {
 			assert.NotContains(t, parsed, "state")
 		}
 	})
+}
+
+// The upstream names the request in a response header of its own and keeps
+// each finished file for some days behind a lookup by that name.
+const (
+	syncVideoLookupPath   = "/v1/generations/{request_id}"
+	syncVideoRequestID    = "0f1e2d3c-4b5a-4968-8776-5a4b3c2d1e0f"
+	syncVideoLink         = "https://objects.upstream.example/a.mp4?Signature=cut"
+	syncVideoInlineBase64 = "AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDE="
+)
+
+// syncVideoAnswer runs parseSubmitResponse on a 2xx answer, on a channel with
+// or without the lookup of stored files.
+func syncVideoAnswer(t *testing.T, plugin *jsplugin.LoadedPlugin, lookup bool, headerID string, response map[string]any) map[string]any {
+	t.Helper()
+	const model = "upstream-video-model"
+	driver := syncVideoDriver(model, model, map[string]any{"model": model, "prompt": "p", "resolution": "480P", "duration": 5}, syncVideoModels)
+	if lookup {
+		config := driver["config"].(map[string]any)
+		config["file_lookup_path"] = syncVideoLookupPath
+		config["request_id_header"] = "x-upstream-request"
+	}
+	headers := map[string][]string{"Content-Type": {"application/json"}}
+	if headerID != "" {
+		headers["X-Upstream-Request"] = []string{headerID}
+	}
+	response["statusCode"], response["headers"] = 200, headers
+	parsed, err := callJSON(t, plugin, []string{"parseSubmitResponse"}, driver, response)
+	require.NoError(t, err, "a parse error would lose the reason or generate the video again")
+	return parsed
+}
+
+// TestOpenAISyncVideoAcceptsAFileNotAWord tells a finished video by the file
+// the answer carries: the upstream names the same outcome with several words,
+// and some models answer with the file itself.
+func TestOpenAISyncVideoAcceptsAFileNotAWord(t *testing.T) {
+	plugin := loadSyncVideoPlugin(t, syncVideoSource(t))
+	link := map[string]any{"url": syncVideoLink}
+	inline := map[string]any{"b64_video": syncVideoInlineBase64}
+	unknownMember := map[string]any{"file_reference": "files/a.mp4"}
+	const noVideo, notKept = "the upstream returned no finished video", "the generated video file could not be kept"
+
+	type answer struct {
+		name     string
+		lookup   bool
+		headerID string
+		body     map[string]any
+		reason   string
+	}
+	var refused []answer
+	for _, word := range []string{"completed", "succeeded", "", "archived"} {
+		for _, lookup := range []bool{false, true} {
+			refused = append(refused,
+				answer{fmt.Sprintf("no videos under %q, lookup %t", word, lookup), lookup, "", map[string]any{"status": word, "request_id": syncVideoRequestID}, noVideo},
+				answer{fmt.Sprintf("empty videos under %q, lookup %t", word, lookup), lookup, "", map[string]any{"status": word, "request_id": syncVideoRequestID, "videos": []any{}}, noVideo},
+				answer{fmt.Sprintf("an entry without a file under %q, lookup %t", word, lookup), lookup, "", map[string]any{"status": word, "request_id": syncVideoRequestID, "videos": []any{map[string]any{"url": "", "b64_video": nil, "duration_seconds": 5}}}, noVideo})
+		}
+		if word != "completed" && word != "succeeded" {
+			refused = append(refused, answer{fmt.Sprintf("an unknown member under %q", word), true, "", map[string]any{"status": word, "request_id": syncVideoRequestID, "videos": []any{unknownMember}}, noVideo})
+			continue
+		}
+		refused = append(refused,
+			answer{"an unknown member without the lookup under " + word, false, "", map[string]any{"status": word, "request_id": syncVideoRequestID, "videos": []any{unknownMember}}, noVideo},
+			answer{"an unknown member without a request id under " + word, true, "", map[string]any{"status": word, "videos": []any{unknownMember}}, noVideo})
+	}
+	for _, word := range []string{"failed", "ERROR", "cancelled", "Canceled", "expired", "rejected"} {
+		for name, video := range map[string]map[string]any{"a link": link, "an inline file": inline, "an unknown member": unknownMember} {
+			refused = append(refused, answer{name + " under " + word, true, syncVideoRequestID, map[string]any{"status": word, "request_id": syncVideoRequestID, "videos": []any{video}}, noVideo})
+		}
+	}
+	dataURL := map[string]any{"url": "data:video/mp4;base64," + syncVideoInlineBase64}
+	for name, video := range map[string]map[string]any{"b64_video": inline, "b64_json": {"b64_json": syncVideoInlineBase64}, "a data URL": dataURL} {
+		refused = append(refused,
+			answer{name + " without the lookup", false, syncVideoRequestID, map[string]any{"status": "succeeded", "request_id": syncVideoRequestID, "videos": []any{video}, "usage": map[string]any{}}, notKept},
+			answer{name + " without a request id", true, "", map[string]any{"status": "succeeded", "videos": []any{video}, "usage": map[string]any{}}, notKept})
+	}
+	for _, id := range []string{"..", "a\nb", strings.Repeat("a", 257)} {
+		refused = append(refused, answer{fmt.Sprintf("an unusable request id %.8q", id), true, id, map[string]any{"status": "succeeded", "videos": []any{inline}}, notKept})
+	}
+	for _, tc := range refused {
+		t.Run(tc.name, func(t *testing.T) {
+			parsed := syncVideoAnswer(t, plugin, tc.lookup, tc.headerID, map[string]any{"body": tc.body})
+			assert.Equal(t, map[string]any{"status": "FAILURE", "reason": tc.reason}, parsed["immediate"])
+			assert.NotContains(t, parsed, "state")
+			assert.NotEmpty(t, parsed["taskId"])
+			encoded, err := common.Marshal(parsed)
+			require.NoError(t, err)
+			assert.NotContains(t, string(encoded), syncVideoInlineBase64)
+		})
+	}
+
+	for _, tc := range []struct {
+		name       string
+		lookup     bool
+		headerID   string
+		body       map[string]any
+		wantTaskID string
+		wantState  map[string]any
+	}{
+		{"a link under succeeded", false, "", map[string]any{"id": "job", "status": "succeeded", "videos": []any{link}}, "job", map[string]any{"video_url": syncVideoLink}},
+		{"a link without a word", false, "", map[string]any{"id": "job", "videos": []any{link}}, "job", map[string]any{"video_url": syncVideoLink}},
+		{"a link under an unknown word", false, "", map[string]any{"id": "job", "status": "Archived", "videos": []any{link}}, "job", map[string]any{"video_url": syncVideoLink}},
+		{"a link with the lookup and no request id", true, "", map[string]any{"id": "job", "status": "completed", "videos": []any{link}}, "job", map[string]any{"video_url": syncVideoLink}},
+		{"a link with the lookup", true, "", map[string]any{"id": "job", "status": "completed", "request_id": syncVideoRequestID, "videos": []any{link}}, "job", map[string]any{"request_id": syncVideoRequestID, "video_url": syncVideoLink}},
+		{"an inline file, id in the body", true, "header-id", map[string]any{"status": "succeeded", "request_id": syncVideoRequestID, "videos": []any{inline}, "usage": map[string]any{}}, syncVideoRequestID, map[string]any{"request_id": syncVideoRequestID}},
+		{"an inline file, id in the header alone", true, syncVideoRequestID, map[string]any{"status": "succeeded", "videos": []any{map[string]any{"b64_json": syncVideoInlineBase64}}}, syncVideoRequestID, map[string]any{"request_id": syncVideoRequestID}},
+		{"a data URL is an inline file", true, "", map[string]any{"status": "completed", "request_id": syncVideoRequestID, "videos": []any{dataURL}}, syncVideoRequestID, map[string]any{"request_id": syncVideoRequestID}},
+		{"an unknown member under completed", true, "", map[string]any{"status": "completed", "request_id": syncVideoRequestID, "videos": []any{unknownMember}}, syncVideoRequestID, map[string]any{"request_id": syncVideoRequestID}},
+		{"an unknown member under succeeded, id in the header alone", true, syncVideoRequestID, map[string]any{"status": "Succeeded", "videos": []any{map[string]any{"source": map[string]any{"handle": "a"}}}}, syncVideoRequestID, map[string]any{"request_id": syncVideoRequestID}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parsed := syncVideoAnswer(t, plugin, tc.lookup, tc.headerID, map[string]any{"body": tc.body})
+			assert.Equal(t, map[string]any{"status": "SUCCESS", "progress": "100%"}, parsed["immediate"])
+			assert.Equal(t, tc.wantTaskID, parsed["taskId"])
+			assert.Equal(t, tc.wantState, parsed["state"])
+			assert.Equal(t, map[string]any{"status": "completed", "seconds": float64(5), "resolution": "480P"}, parsed["taskData"], "an answer without duration_seconds settles on the requested duration")
+			encoded, err := common.Marshal(parsed)
+			require.NoError(t, err)
+			assert.NotContains(t, string(encoded), syncVideoInlineBase64, "the file itself is never stored")
+		})
+	}
+}
+
+// TestOpenAISyncVideoAnswerAboveTheReplyLimit covers an inline file larger
+// than the host reads: only the headers say which stored file it is.
+func TestOpenAISyncVideoAnswerAboveTheReplyLimit(t *testing.T) {
+	plugin := loadSyncVideoPlugin(t, syncVideoSource(t))
+	for _, tc := range []struct {
+		name     string
+		lookup   bool
+		headerID string
+	}{
+		{"without the lookup", false, syncVideoRequestID},
+		{"without a request id", true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parsed := syncVideoAnswer(t, plugin, tc.lookup, tc.headerID, map[string]any{"body": nil, "bodyTooLarge": true})
+			assert.Equal(t, map[string]any{"status": "FAILURE", "reason": "the generated video file could not be kept"}, parsed["immediate"])
+			assert.NotContains(t, parsed, "state")
+		})
+	}
+	parsed := syncVideoAnswer(t, plugin, true, syncVideoRequestID, map[string]any{"body": nil, "bodyTooLarge": true})
+	assert.Equal(t, map[string]any{"status": "SUCCESS", "progress": "100%"}, parsed["immediate"])
+	assert.Equal(t, syncVideoRequestID, parsed["taskId"])
+	assert.Equal(t, map[string]any{"request_id": syncVideoRequestID}, parsed["state"])
+	assert.Equal(t, map[string]any{"status": "completed", "seconds": float64(5), "resolution": "480P"}, parsed["taskData"])
+}
+
+// TestOpenAISyncVideoFetchesAFreshLink serves a stored file through the
+// upstream's lookup, whose links live for an hour.
+func TestOpenAISyncVideoFetchesAFreshLink(t *testing.T) {
+	plugin := loadSyncVideoPlugin(t, syncVideoSource(t))
+	const freshLink = "https://files.upstream.example/a.mp4?Signature=fresh"
+	stored := func(files ...any) string {
+		encoded, err := common.Marshal(map[string]any{"id": syncVideoRequestID, "files": files})
+		require.NoError(t, err)
+		return string(encoded)
+	}
+	content := func(t *testing.T, config, state map[string]any, method string, fetch jsplugin.Fetcher) (map[string]any, error) {
+		t.Helper()
+		value, err := plugin.Engine.Call(jsplugin.WithFetcher(t.Context(), fetch), "buildContentRequest", map[string]any{
+			"artifactKey": "video", "data": map[string]any{}, "state": state, "upstreamTaskId": "job", "config": config,
+			"baseUrl": "https://api.upstream.example", "apiKey": "sk-channel", "clientRequest": map[string]any{"method": method, "headers": map[string]any{}},
+		})
+		if err != nil {
+			return nil, err
+		}
+		encoded, err := common.Marshal(value)
+		require.NoError(t, err)
+		var descriptor map[string]any
+		require.NoError(t, common.Unmarshal(encoded, &descriptor))
+		return descriptor, nil
+	}
+	lookup := map[string]any{"file_lookup_path": syncVideoLookupPath, "request_id_header": "x-upstream-request"}
+	const requestID = "req/1 ?#%"
+
+	for _, tc := range []struct {
+		name        string
+		status      int
+		body        string
+		err         error
+		unavailable string
+	}{
+		{"unknown or failed request", 404, `{"error":{"message":"not found"}}`, nil, "gone"},
+		{"expired files", 410, `{"error":{"message":"expired"}}`, nil, "gone"},
+		{"upstream error", 500, "oops", nil, "temporary"},
+		{"redirect", 302, "", nil, "temporary"},
+		{"no files", 200, stored(), nil, "temporary"},
+		{"no video among the files", 200, stored(map[string]any{"type": "image", "url": "https://files.upstream.example/a.png"}), nil, "temporary"},
+		{"a video without a link", 200, stored(map[string]any{"type": "video", "url": ""}), nil, "temporary"},
+		{"not JSON", 200, "<html>", nil, "temporary"},
+		{"no answer", 0, "", errors.New("dial tcp: i/o timeout"), "temporary"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			fetch := func(_ context.Context, request jsplugin.FetchRequest) (jsplugin.FetchResponse, error) {
+				calls++
+				return jsplugin.FetchResponse{Status: tc.status, Headers: map[string]string{"Content-Type": "application/json"}, Body: []byte(tc.body)}, tc.err
+			}
+			descriptor, err := content(t, lookup, map[string]any{"request_id": requestID}, "GET", fetch)
+			require.NoError(t, err)
+			assert.Equal(t, map[string]any{"unavailable": tc.unavailable}, descriptor)
+			descriptor, err = content(t, lookup, map[string]any{"request_id": requestID, "video_url": syncVideoLink}, "HEAD", fetch)
+			require.NoError(t, err)
+			assert.Equal(t, map[string]any{"url": syncVideoLink, "method": "HEAD", "credentialless": true}, descriptor, "the submit answer's own link still serves")
+			assert.Equal(t, 2, calls)
+		})
+	}
+
+	for _, method := range []string{"GET", "HEAD"} {
+		t.Run("a fresh link for "+method, func(t *testing.T) {
+			var requests []jsplugin.FetchRequest
+			descriptor, err := content(t, lookup, map[string]any{"request_id": requestID, "video_url": syncVideoLink}, method, func(_ context.Context, request jsplugin.FetchRequest) (jsplugin.FetchResponse, error) {
+				requests = append(requests, request)
+				return jsplugin.FetchResponse{Status: 200, Headers: map[string]string{"Content-Type": "application/json"}, Body: []byte(stored(
+					map[string]any{"index": 0, "type": "image", "url": "https://files.upstream.example/a.png"},
+					map[string]any{"index": 1, "type": "video", "url": freshLink},
+				))}, nil
+			})
+			require.NoError(t, err)
+			require.Len(t, requests, 1)
+			assert.Equal(t, "https://api.upstream.example/v1/generations/req%2F1%20%3F%23%25", requests[0].URL)
+			assert.Equal(t, "GET", requests[0].Method)
+			assert.Equal(t, "Bearer sk-channel", requests[0].Headers["Authorization"])
+			assert.Equal(t, map[string]any{"url": freshLink, "method": "GET", "credentialless": true}, descriptor, "a signed link serves the method it was signed for")
+		})
+	}
+
+	noFetch := func(context.Context, jsplugin.FetchRequest) (jsplugin.FetchResponse, error) {
+		t.Error("the upstream must not be asked")
+		return jsplugin.FetchResponse{}, errors.New("unexpected")
+	}
+	t.Run("the lookup was removed from the channel", func(t *testing.T) {
+		descriptor, err := content(t, map[string]any{}, map[string]any{"request_id": requestID}, "GET", noFetch)
+		require.NoError(t, err)
+		assert.Equal(t, map[string]any{"unavailable": "temporary"}, descriptor)
+	})
+	t.Run("a task stored with a link alone", func(t *testing.T) {
+		descriptor, err := content(t, lookup, map[string]any{"video_url": syncVideoLink}, "HEAD", noFetch)
+		require.NoError(t, err)
+		assert.Equal(t, map[string]any{"url": syncVideoLink, "method": "HEAD", "credentialless": true}, descriptor)
+		_, err = content(t, lookup, nil, "GET", noFetch)
+		require.ErrorContains(t, err, "artifact_not_found")
+	})
+}
+
+// TestOpenAISyncVideoLookupSetting checks the two channel settings of the
+// lookup where an administrator saves them, and again before the upstream is
+// called for a value that was stored without that check.
+func TestOpenAISyncVideoLookupSetting(t *testing.T) {
+	plugin := loadSyncVideoPlugin(t, syncVideoSource(t))
+	const model = "upstream-video-model"
+	for _, tc := range []struct {
+		name, path, header string
+		valid              bool
+	}{
+		{"no leading slash", "v1/generations/{request_id}", "", false},
+		{"no request id", "/v1/generations", "", false},
+		{"the request id twice", "/v1/{request_id}/{request_id}", "", false},
+		{"another placeholder", "/v1/{model}/{request_id}", "", false},
+		{"another host", "//files.upstream.example/{request_id}", "", false},
+		{"a fragment", "/v1/{request_id}#a", "", false},
+		{"a space", "/v1/ {request_id}", "", false},
+		{"a header name with a space", syncVideoLookupPath, "X Request", false},
+		{"empty", "", "", true},
+		{"a path and a header", syncVideoLookupPath, "X-Request-Id", true},
+		{"a path with a query", "/v1/files?request={request_id}", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := map[string]any{"models": syncVideoModels, "file_lookup_path": tc.path, "request_id_header": tc.header}
+			encoded, err := common.Marshal(config)
+			require.NoError(t, err)
+			saved, saveErr := plugin.ValidateChannelConfig(encoded)
+			driver := syncVideoDriver(model, model, map[string]any{"model": model, "prompt": "p", "resolution": "480P", "duration": 2}, syncVideoModels)
+			driver["config"] = config
+			_, submitErr := callJSON(t, plugin, []string{"buildSubmitRequest"}, driver)
+			if !tc.valid {
+				require.Error(t, saveErr)
+				require.ErrorContains(t, submitErr, "file lookup")
+				return
+			}
+			require.NoError(t, saveErr)
+			assert.JSONEq(t, string(encoded), string(saved))
+			require.NoError(t, submitErr)
+		})
+	}
+}
+
+// TestOpenAISyncVideoSubmissionManifest pins what the host does with a
+// submission that is the generation itself.
+func TestOpenAISyncVideoSubmissionManifest(t *testing.T) {
+	encoded, err := common.Marshal(loadSyncVideoPlugin(t, syncVideoSource(t)).Meta)
+	require.NoError(t, err)
+	var manifest map[string]any
+	require.NoError(t, common.Unmarshal(encoded, &manifest))
+	assert.Equal(t, false, manifest["submitIdempotent"])
+	assert.Equal(t, map[string]any{"afterSeconds": float64(10), "timeoutSeconds": float64(900)}, manifest["submitDetach"])
+	assert.Equal(t, true, manifest["submitOversizedReply"])
+	assert.Equal(t, "2.1.1", manifest["version"])
 }
 
 // TestOpenAISyncVideoChannelModelTable reads each model's price keys from the

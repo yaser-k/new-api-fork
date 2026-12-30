@@ -160,6 +160,18 @@ func resolveTaskPluginForProtocolRetrieve(platform constant.TaskPlatform) (*plug
 	return plugin, generation, ok
 }
 
+// protocolRequestBackground reports whether the JSON body asks for
+// background: true.
+func protocolRequestBackground(request pluginruntime.ProtocolRequestContext) bool {
+	body, _ := request.Body.(map[string]any)
+	if body["kind"] != string(pluginruntime.BodyJSON) {
+		return false
+	}
+	value, _ := body["value"].(map[string]any)
+	background, _ := value["background"].(bool)
+	return background
+}
+
 func serveTaskPluginProtocol(
 	c *gin.Context,
 	pinned pluginruntime.PinnedEndpoint,
@@ -195,12 +207,7 @@ func serveTaskPluginProtocol(
 		return
 	}
 	if definition, known := pluginruntime.HostProtocol(pinned.Protocol); known && len(definition.DefinedModes()) > 0 && pinned.Plugin != nil {
-		background := false
-		if body, ok := protocolRequest.Body.(map[string]any); ok && body["kind"] == string(pluginruntime.BodyJSON) {
-			if requestBody, ok := body["value"].(map[string]any); ok {
-				background, _ = requestBody["background"].(bool)
-			}
-		}
+		background := protocolRequestBackground(protocolRequest)
 		missing := false
 		if protocolRequest.Stream && !pinned.Plugin.Meta.ProtocolSupports(pinned.Protocol, "stream") {
 			missing = true
@@ -360,15 +367,10 @@ func serveTaskPluginProtocol(
 		createdAt,
 		deps.protocolLimits,
 	)
-	background := false
-	if body, ok := protocolRequest.Body.(map[string]any); ok && body["kind"] == string(pluginruntime.BodyJSON) {
-		if requestBody, ok := body["value"].(map[string]any); ok {
-			background, _ = requestBody["background"].(bool)
-		}
-	}
-	if background {
-		outcome.Task.PrivateData.ResponsesBackground = true
-		if outcome.Task.ID != 0 {
+	if protocolRequestBackground(protocolRequest) {
+		// A detached submission stored the flag with its row, which it owns.
+		if outcome.Task.ID != 0 && !outcome.Task.PrivateData.ResponsesBackground {
+			outcome.Task.PrivateData.ResponsesBackground = true
 			if err := model.DB.Model(outcome.Task).Update("private_data", outcome.Task.PrivateData).Error; err != nil {
 				logger.LogError(c, common.LogText("persist task background flag failed: %s", err.Error()))
 			}
@@ -1250,21 +1252,27 @@ func respondPluginProtocolSubmissionError(c *gin.Context, taskErr *dto.TaskError
 		respondPluginProtocolError(c, status, taskErr.Code, common.MessageWithRequestId(taskErr.Message, c.GetString(common.RequestIdKey)))
 		return
 	}
+	code, message := publicPluginProtocolError(taskErr, status)
+	respondPluginProtocolError(c, status, code, message)
+}
+
+// publicPluginProtocolError is what a Responses client is told of a submission
+// that failed with status.
+func publicPluginProtocolError(taskErr *dto.TaskError, status int) (code, message string) {
 	switch status {
 	case http.StatusBadRequest:
-		message := "Invalid task protocol request"
-		if taskErr != nil && taskErr.Message != "" && (taskErr.Code == "invalid_request" || strings.HasPrefix(taskErr.Code, "invalid_request")) {
-			message = taskErr.Message
+		if taskErr != nil && taskErr.Message != "" && strings.HasPrefix(taskErr.Code, "invalid_request") {
+			return "invalid_request_error", taskErr.Message
 		}
-		respondPluginProtocolError(c, status, "invalid_request_error", message)
+		return "invalid_request_error", "Invalid task protocol request"
 	case http.StatusUnauthorized:
-		respondPluginProtocolError(c, status, "authentication_error", "Authentication failed")
+		return "authentication_error", "Authentication failed"
 	case http.StatusForbidden:
-		respondPluginProtocolError(c, status, "permission_denied", "Task protocol request was denied")
+		return "permission_denied", "Task protocol request was denied"
 	case http.StatusTooManyRequests:
-		respondPluginProtocolError(c, status, "rate_limit_exceeded", "Too many requests")
+		return "rate_limit_exceeded", "Too many requests"
 	default:
-		respondPluginProtocolError(c, status, "task_protocol_error", "Task protocol request failed")
+		return "task_protocol_error", "Task protocol request failed"
 	}
 }
 

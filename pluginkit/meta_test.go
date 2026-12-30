@@ -495,6 +495,40 @@ func TestRegistryNormalizesAllowedHosts(t *testing.T) {
 	}
 }
 
+func TestRegistryValidatesDefaultHosts(t *testing.T) {
+	tests := []struct {
+		name      string
+		hosts     string
+		wantError string
+	}{
+		{name: "a host and its regions", hosts: `["api.example.com", "*-api.example.com"]`},
+		{name: "a port", hosts: `["api.example.com:8443"]`, wantError: "lower case"},
+		{name: "a scheme", hosts: `["https://api.example.com"]`, wantError: "lower case"},
+		{name: "a path", hosts: `["api.example.com/v1"]`, wantError: "lower case"},
+		{name: "upper case", hosts: `["API.example.com"]`, wantError: "lower case"},
+		{name: "a name without a domain", hosts: `["localhost"]`, wantError: "lower case"},
+		{name: "any subdomain", hosts: `["*.example.com"]`, wantError: "lower case"},
+		{name: "a star at the end of a label", hosts: `["api-*.example.com"]`, wantError: "lower case"},
+		{name: "a star in a later label", hosts: `["api.*-example.com"]`, wantError: "lower case"},
+		{name: "a repeated host", hosts: `["api.example.com", "api.example.com"]`, wantError: "unique"},
+		{name: "not a list", hosts: `"api.example.com"`, wantError: "defaultHosts"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			loaded, err := CompilePlugin(routingTestPluginSource("hosts", 0, `["model"]`, "defaultHosts: "+test.hosts+",", ""), Options{})
+			if test.wantError != "" {
+				require.ErrorContains(t, err, test.wantError)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, []string{"api.example.com", "*-api.example.com"}, loaded.Meta.DefaultHosts)
+			clone := loaded.Meta.Clone()
+			clone.DefaultHosts[0] = "changed.example"
+			assert.Equal(t, "api.example.com", loaded.Meta.DefaultHosts[0])
+		})
+	}
+}
+
 func TestRegistryRejectsImageReferencesInMetaIcon(t *testing.T) {
 	for _, icon := range []string{"data:image/png;base64,iVBORw0KGgo=", "https://example.com/icon.png"} {
 		_, err := CompilePlugin(routingTestPluginSource("icon-ref", 0, `["model"]`, fmt.Sprintf("icon: %q,", icon), ""), Options{})
@@ -691,6 +725,76 @@ func TestSubmitRetryStatusesManifestContract(t *testing.T) {
 				clone.SubmitRetryStatuses[0] = 599
 				assert.Equal(t, tc.retried, plugin.Meta.SubmitRetryStatuses, "a clone owns its statuses")
 			}
+		})
+	}
+}
+
+func TestSubmitDetachManifestContract(t *testing.T) {
+	for _, tc := range []struct {
+		name, metadata string
+		want           map[string]any
+		wantError      string
+	}{
+		{"null", `submitDetach:null,`, nil, "submitDetach must be an object"},
+		{"not an object", `submitDetach:[10,900],`, nil, "submitDetach must be an object"},
+		{"no afterSeconds", `submitDetach:{timeoutSeconds:900},`, nil, "submitDetach.afterSeconds"},
+		{"no timeoutSeconds", `submitDetach:{afterSeconds:10},`, nil, "submitDetach.timeoutSeconds"},
+		{"zero afterSeconds", `submitDetach:{afterSeconds:0,timeoutSeconds:900},`, nil, "submitDetach.afterSeconds"},
+		{"afterSeconds beyond 120", `submitDetach:{afterSeconds:121,timeoutSeconds:900},`, nil, "submitDetach.afterSeconds"},
+		{"a fraction of a second", `submitDetach:{afterSeconds:1.5,timeoutSeconds:900},`, nil, "submitDetach.afterSeconds"},
+		{"a number as text", `submitDetach:{afterSeconds:"10",timeoutSeconds:900},`, nil, "submitDetach.afterSeconds"},
+		{"a timeout no longer than the answer", `submitDetach:{afterSeconds:10,timeoutSeconds:10},`, nil, "submitDetach.timeoutSeconds"},
+		{"timeoutSeconds beyond 1800", `submitDetach:{afterSeconds:10,timeoutSeconds:1801},`, nil, "submitDetach.timeoutSeconds"},
+		{"an unknown member", `submitDetach:{afterSeconds:10,timeoutSeconds:900,retries:1},`, nil, "retries"},
+		{"omitted", "", nil, ""},
+		{"smallest", `submitDetach:{afterSeconds:1,timeoutSeconds:2},`, map[string]any{"afterSeconds": 1.0, "timeoutSeconds": 2.0}, ""},
+		{"largest", `submitDetach:{afterSeconds:120,timeoutSeconds:1800},`, map[string]any{"afterSeconds": 120.0, "timeoutSeconds": 1800.0}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plugin, err := CompilePlugin(routingTestPluginSource("submit-detach", 0, `["model"]`, tc.metadata, ""), Options{})
+			if tc.wantError != "" {
+				require.ErrorContains(t, err, tc.wantError)
+				return
+			}
+			require.NoError(t, err)
+			require.NoError(t, ValidateV1Meta(plugin.Meta))
+			encoded, err := json.Marshal(plugin.Meta.Clone())
+			require.NoError(t, err)
+			var manifest map[string]any
+			require.NoError(t, json.Unmarshal(encoded, &manifest))
+			if tc.want == nil {
+				assert.NotContains(t, manifest, "submitDetach")
+			} else {
+				assert.Equal(t, tc.want, manifest["submitDetach"])
+			}
+		})
+	}
+}
+
+func TestSubmitOversizedReplyManifestContract(t *testing.T) {
+	for _, tc := range []struct {
+		metadata string
+		want     any
+		valid    bool
+	}{
+		{`submitOversizedReply:"true",`, nil, false},
+		{`submitOversizedReply:null,`, nil, false},
+		{"", nil, true},
+		{`submitOversizedReply:false,`, nil, true},
+		{`submitOversizedReply:true,`, true, true},
+	} {
+		t.Run(tc.metadata, func(t *testing.T) {
+			plugin, err := CompilePlugin(routingTestPluginSource("oversized-reply", 0, `["model"]`, tc.metadata, ""), Options{})
+			if !tc.valid {
+				require.ErrorContains(t, err, "submitOversizedReply must be a boolean")
+				return
+			}
+			require.NoError(t, err)
+			encoded, err := json.Marshal(plugin.Meta)
+			require.NoError(t, err)
+			var manifest map[string]any
+			require.NoError(t, json.Unmarshal(encoded, &manifest))
+			assert.Equal(t, tc.want, manifest["submitOversizedReply"])
 		})
 	}
 }

@@ -55,12 +55,13 @@ func PluginOfChannel(channel *model.Channel) (*jsplugin.LoadedPlugin, bool) {
 }
 
 // PluginFetcher returns the utils.fetch of a plugin's hooks on a channel: the
-// base URL host and the plugin's allowedHosts only, through the channel proxy,
-// with a redirect returned to the plugin as it is. setting decides TLS
-// verification; credential hooks pass none, so they always verify TLS.
+// base URL host, or the plugin's defaultHosts without a base URL, and the
+// plugin's allowedHosts only, through the channel proxy, with a redirect
+// returned to the plugin as it is. setting decides TLS verification;
+// credential hooks pass none, so they always verify TLS.
 func PluginFetcher(plugin *jsplugin.LoadedPlugin, baseURL, proxy string, setting dto.ChannelSettings) jsplugin.Fetcher {
 	return func(ctx context.Context, request jsplugin.FetchRequest) (jsplugin.FetchResponse, error) {
-		if err := jsplugin.ValidateRequestURL(request.URL, baseURL, plugin.Meta.AllowedHosts); err != nil {
+		if err := plugin.Meta.ValidateRequestURL(request.URL, baseURL); err != nil {
 			return jsplugin.FetchResponse{}, err
 		}
 		client, err := GetHttpClientWithProxySettings(proxy, setting)

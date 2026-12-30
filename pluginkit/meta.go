@@ -96,9 +96,12 @@ type Meta struct {
 	Models               []string                    `json:"models"`
 	FetchMode            string                      `json:"fetchMode"`
 	AllowedHosts         []string                    `json:"allowedHosts"`
+	DefaultHosts         []string                    `json:"defaultHosts,omitempty"`
 	Upstreams            []string                    `json:"upstreams,omitempty"`
 	SubmitIdempotent     *bool                       `json:"submitIdempotent,omitempty"`
 	SubmitRetryStatuses  []int                       `json:"submitRetryStatuses,omitempty"`
+	SubmitDetach         *SubmitDetach               `json:"submitDetach,omitempty"`
+	SubmitOversizedReply bool                        `json:"submitOversizedReply,omitempty"`
 	EarlyNativeError     bool                        `json:"earlyNativeError,omitempty"`
 	Routes               []Route                     `json:"routes"`
 	Protocols            []ProtocolClaim             `json:"protocols"`
@@ -403,6 +406,14 @@ func (m Meta) IdempotentSubmit() bool {
 // another channel after that answer as after any other failed attempt.
 func (m Meta) RetriesSubmitStatus(status int) bool {
 	return slices.Contains(m.SubmitRetryStatuses, status)
+}
+
+// SubmitDetach is meta.submitDetach: when the host answers the client of a
+// submission that is the generation itself, and how long that submission may
+// take in all. Both are in seconds, counted from the moment it is sent.
+type SubmitDetach struct {
+	AfterSeconds   int `json:"afterSeconds"`
+	TimeoutSeconds int `json:"timeoutSeconds"`
 }
 
 // PreservesJSONOrder reports whether the plugin declared json-order@1: its
@@ -809,7 +820,7 @@ func CompilePlugin(source string, options Options) (*LoadedPlugin, error) {
 
 // taskOnlyMetaFields are the manifest fields only a task part reads. A
 // provider without a task part may declare routes only for reads.
-var taskOnlyMetaFields = []string{"routes", "protocols", "fetchMode", "submitResponseTypes", "usageSchema", "usageExamples", "usageProfiles", "auth", "channelTypes", "upstreams", "earlyNativeError", "submitIdempotent", "submitRetryStatuses"}
+var taskOnlyMetaFields = []string{"routes", "protocols", "fetchMode", "submitResponseTypes", "usageSchema", "usageExamples", "usageProfiles", "auth", "channelTypes", "upstreams", "earlyNativeError", "submitIdempotent", "submitRetryStatuses", "submitDetach", "submitOversizedReply"}
 
 // ProviderHooks are the optional credential, relay and channel exports of a
 // plugin.
@@ -874,12 +885,17 @@ func cloneMeta(meta Meta) Meta {
 	meta.ChannelTypes = append([]int(nil), meta.ChannelTypes...)
 	meta.Models = append([]string(nil), meta.Models...)
 	meta.AllowedHosts = append([]string(nil), meta.AllowedHosts...)
+	meta.DefaultHosts = slices.Clone(meta.DefaultHosts)
 	meta.Upstreams = slices.Clone(meta.Upstreams)
 	if meta.SubmitIdempotent != nil {
 		idempotent := *meta.SubmitIdempotent
 		meta.SubmitIdempotent = &idempotent
 	}
 	meta.SubmitRetryStatuses = slices.Clone(meta.SubmitRetryStatuses)
+	if meta.SubmitDetach != nil {
+		detach := *meta.SubmitDetach
+		meta.SubmitDetach = &detach
+	}
 	meta.Routes = append([]Route(nil), meta.Routes...)
 	for index := range meta.Routes {
 		meta.Routes[index].Models = append([]string(nil), meta.Routes[index].Models...)
@@ -977,8 +993,8 @@ func (e *UnknownMetaFieldError) Error() string {
 // v1.schema.json.
 var metaFields = []string{
 	"requiredCapabilities", "submitResponseTypes", "sortPriority", "website", "apiVersion", "key", "name", "icon",
-	"description", "version", "author", "baseUrl", "channelTypes", "models", "fetchMode", "allowedHosts", "upstreams", "earlyNativeError",
-	"submitIdempotent", "submitRetryStatuses", "routes", "protocols", "usageSchema", "usageExamples", "usageProfiles", "auth", "relay", "configSchema", "optional",
+	"description", "version", "author", "baseUrl", "channelTypes", "models", "fetchMode", "allowedHosts", "defaultHosts", "upstreams", "earlyNativeError",
+	"submitIdempotent", "submitRetryStatuses", "submitDetach", "submitOversizedReply", "routes", "protocols", "usageSchema", "usageExamples", "usageProfiles", "auth", "relay", "configSchema", "optional",
 	"scope", "samples", "channelConfig", "keyHint",
 }
 
@@ -1095,6 +1111,10 @@ func decodeMeta(value any) (Meta, error) {
 	if err != nil {
 		return Meta{}, err
 	}
+	meta.DefaultHosts, err = strictStringSlice(object, "defaultHosts")
+	if err != nil {
+		return Meta{}, err
+	}
 	meta.Upstreams, err = strictStringSlice(object, "upstreams")
 	if err != nil {
 		return Meta{}, err
@@ -1113,6 +1133,14 @@ func decodeMeta(value any) (Meta, error) {
 	}
 	if meta.SubmitRetryStatuses, err = submitRetryStatusesMetaField(object); err != nil {
 		return Meta{}, err
+	}
+	if meta.SubmitDetach, err = submitDetachMetaField(object); err != nil {
+		return Meta{}, err
+	}
+	if value, exists := object["submitOversizedReply"]; exists {
+		if meta.SubmitOversizedReply, ok = value.(bool); !ok {
+			return Meta{}, fmt.Errorf("plugin meta submitOversizedReply must be a boolean")
+		}
 	}
 	meta.Routes, err = decodeRoutes(object["routes"])
 	if err != nil {
@@ -1370,6 +1398,14 @@ func normalizeV1Meta(meta *Meta) error {
 		}
 		hosts[normalized] = struct{}{}
 		meta.AllowedHosts[index] = normalized
+	}
+	for index, host := range meta.DefaultHosts {
+		if !defaultHostPattern.MatchString(host) {
+			return fmt.Errorf("plugin meta defaultHosts must contain full host names in lower case without schemes, ports, or paths; a name may start with \"*-\" for a region")
+		}
+		if slices.Contains(meta.DefaultHosts[:index], host) {
+			return fmt.Errorf("plugin meta defaultHosts must be unique")
+		}
 	}
 	routeKeys := make(map[string]struct{}, len(meta.Routes))
 	for index := range meta.Routes {
@@ -2140,6 +2176,40 @@ func submitRetryStatusesMetaField(object map[string]any) ([]int, error) {
 		}
 	}
 	return statuses, nil
+}
+
+// maxSubmitDetachAfterSeconds and maxSubmitDetachTimeoutSeconds bound
+// meta.submitDetach.
+const (
+	maxSubmitDetachAfterSeconds   = 120
+	maxSubmitDetachTimeoutSeconds = 1800
+)
+
+// submitDetachMetaField reads meta.submitDetach: both times are required, and
+// the submission may take longer than the client waits.
+func submitDetachMetaField(object map[string]any) (*SubmitDetach, error) {
+	value, exists := object["submitDetach"]
+	if !exists {
+		return nil, nil
+	}
+	fields, ok := value.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("plugin meta submitDetach must be an object")
+	}
+	for _, field := range slices.Sorted(maps.Keys(fields)) {
+		if field != "afterSeconds" && field != "timeoutSeconds" {
+			return nil, fmt.Errorf("plugin meta submitDetach has unknown field %q", field)
+		}
+	}
+	after, err := integerMetaField(fields, "afterSeconds")
+	if err != nil || after < 1 || after > maxSubmitDetachAfterSeconds {
+		return nil, fmt.Errorf("plugin meta submitDetach.afterSeconds must be an integer from 1 to %d", maxSubmitDetachAfterSeconds)
+	}
+	timeout, err := integerMetaField(fields, "timeoutSeconds")
+	if err != nil || timeout <= after || timeout > maxSubmitDetachTimeoutSeconds {
+		return nil, fmt.Errorf("plugin meta submitDetach.timeoutSeconds must be an integer above afterSeconds, at most %d", maxSubmitDetachTimeoutSeconds)
+	}
+	return &SubmitDetach{AfterSeconds: after, TimeoutSeconds: timeout}, nil
 }
 
 // MaxMetaBaseURLLength bounds a normalized plugin default base URL. The value
