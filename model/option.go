@@ -323,6 +323,12 @@ func validateOptionValue(key string, value string) error {
 	if key == operation_setting.SubscriptionPlanTabsOptionKey {
 		return operation_setting.ValidateSubscriptionPlanTabsJSON(value)
 	}
+	if key == operation_setting.OrderPaymentLookupURLOptionKey {
+		return operation_setting.ValidateOrderPaymentLookupURL(value)
+	}
+	if key == operation_setting.OrderHistoryDaysOptionKey {
+		return operation_setting.ValidateOrderHistoryDays(value)
+	}
 	if key == operation_setting.ChannelTestConcurrencyOptionKey {
 		return operation_setting.ValidateChannelTestConcurrency(value)
 	}

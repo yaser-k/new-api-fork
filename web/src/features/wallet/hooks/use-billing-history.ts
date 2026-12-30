@@ -41,19 +41,15 @@ interface UseBillingHistoryOptions {
   initialPage?: number
   /** Initial page size */
   initialPageSize?: number
-  /**
-   * Whether the list is on screen. It is read again each time this turns
-   * true, and not at all while false.
-   */
-  enabled?: boolean
 }
 
 export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
-  const { initialPage = 1, initialPageSize = 10, enabled = true } = options
+  const { initialPage = 1, initialPageSize = 10 } = options
   const isAdmin = useIsAdmin()
 
   const [records, setRecords] = useState<TopupRecord[]>([])
   const [total, setTotal] = useState(0)
+  const [paymentsUnavailable, setPaymentsUnavailable] = useState(false)
   const [page, setPage] = useState(initialPage)
   const [pageSize, setPageSize] = useState(initialPageSize)
   const [keyword, setKeyword] = useState('')
@@ -75,6 +71,7 @@ export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
 
       if (requestId !== requestIdRef.current) return
 
+      setPaymentsUnavailable(response.data?.payments_unavailable === true)
       if (isApiSuccess(response) && response.data) {
         setRecords(response.data.items || [])
         setTotal(response.data.total || 0)
@@ -153,11 +150,10 @@ export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
 
   // Fetch data after the search draft has settled.
   useEffect(() => {
-    if (!enabled) return
     if (keyword !== debouncedKeyword) return
 
     fetchBillingHistory()
-  }, [debouncedKeyword, enabled, fetchBillingHistory, keyword])
+  }, [debouncedKeyword, fetchBillingHistory, keyword])
 
   return {
     records,
@@ -167,6 +163,7 @@ export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
     keyword,
     loading,
     completing,
+    paymentsUnavailable,
     isAdmin,
     handlePageChange,
     handlePageSizeChange,

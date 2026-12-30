@@ -19,7 +19,12 @@ For commercial licensing, please contact support@quantumnous.com
 import type { StatusBadgeProps } from '@/components/status-badge'
 import { formatTimestampToDate } from '@/lib/format'
 
-import type { TopupStatus } from '../types'
+import type {
+  OrderPayment,
+  OrderPaymentState,
+  TopupRecord,
+  TopupStatus,
+} from '../types'
 
 // ============================================================================
 // Billing Utility Functions
@@ -46,13 +51,53 @@ export const STATUS_CONFIG: Record<TopupStatus, StatusConfig> = {
     variant: 'danger',
     label: 'Expired',
   },
+  failed: {
+    variant: 'danger',
+    label: 'Payment failed',
+  },
+}
+
+/**
+ * Badges of an order that is not completed here, by how its payment stands at
+ * the payment provider. A payment the provider holds as paid is confirmed here
+ * a moment later.
+ */
+const PENDING_ORDER_STATUS_CONFIG: Record<OrderPaymentState, StatusConfig> = {
+  paid: { variant: 'info', label: 'Confirming payment' },
+  processing: { variant: 'info', label: 'Confirming payment' },
+  failed: { variant: 'danger', label: 'Payment failed' },
+  unpaid: { variant: 'neutral', label: 'Not paid' },
+  refunded: { variant: 'neutral', label: 'Refunded' },
 }
 
 /**
  * Get status badge configuration
  */
-export function getStatusConfig(status: TopupStatus): StatusConfig {
+function getStatusConfig(status: TopupStatus): StatusConfig {
   return STATUS_CONFIG[status] || STATUS_CONFIG.pending
+}
+
+/**
+ * Get the status badge of an order from what this site and the payment
+ * provider know about it
+ */
+export function getOrderStatusConfig(record: TopupRecord): StatusConfig {
+  const state = record.payment?.state
+  if (state && (record.status === 'pending' || state === 'refunded')) {
+    return PENDING_ORDER_STATUS_CONFIG[state]
+  }
+  return getStatusConfig(record.status)
+}
+
+/**
+ * Whether the buyer's money reached the payment provider
+ */
+export function isPaymentReceived(payment?: OrderPayment): boolean {
+  return (
+    payment?.state === 'paid' ||
+    payment?.state === 'processing' ||
+    payment?.state === 'refunded'
+  )
 }
 
 /**
@@ -66,13 +111,15 @@ export const PAYMENT_METHOD_NAMES: Record<string, string> = {
 }
 
 /**
- * Get payment method display name
+ * Get payment method display name: the built-in one, else the site's
  */
 export function getPaymentMethodName(
   method: string,
-  t?: (key: string) => string
+  t?: (key: string) => string,
+  siteName?: string
 ): string {
-  const name = PAYMENT_METHOD_NAMES[method] || method
+  const name = PAYMENT_METHOD_NAMES[method]
+  if (!name) return siteName || (t ? t(method) : method)
   return t ? t(name) : name
 }
 

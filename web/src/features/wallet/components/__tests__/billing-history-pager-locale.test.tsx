@@ -20,7 +20,7 @@ import { cleanup, render, screen } from '@testing-library/react'
 import i18next from 'i18next'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { BillingHistoryDialog } from '../dialogs/billing-history-dialog'
+import { OrderHistoryList } from '../order-history-list'
 
 // Third page of 1234 records, ten per page.
 vi.mock('../../hooks/use-billing-history', () => ({
@@ -74,7 +74,7 @@ describe('billing history pager', () => {
     'in $language, writes the shown range and the page counter in the interface digits',
     async ({ lng, range, pages }) => {
       await i18next.changeLanguage(lng)
-      render(<BillingHistoryDialog open onOpenChange={() => undefined} />)
+      render(<OrderHistoryList />)
       expect(screen.getByText(range)).toBeInTheDocument()
       for (const page of pages) {
         expect(screen.getByText(page)).toBeInTheDocument()

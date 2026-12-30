@@ -57,3 +57,14 @@ func ContainsPayMethod(method string) bool {
 	}
 	return false
 }
+
+// PayMethodName returns the name the purchase page shows for a payment method,
+// empty for a method the site does not offer.
+func PayMethodName(method string) string {
+	for _, payMethod := range PayMethods {
+		if payMethod["type"] == method {
+			return payMethod["name"]
+		}
+	}
+	return ""
+}

@@ -584,8 +584,7 @@ func GetUserTopUps(c *gin.Context) {
 	}
 
 	pageInfo.SetTotal(int(total))
-	pageInfo.SetItems(topups)
-	common.ApiSuccess(c, pageInfo)
+	common.ApiSuccess(c, newOrderHistoryPage(c, pageInfo, topups))
 }
 
 // GetAllTopUps 管理员获取全平台充值记录
@@ -609,8 +608,7 @@ func GetAllTopUps(c *gin.Context) {
 	}
 
 	pageInfo.SetTotal(int(total))
-	pageInfo.SetItems(topups)
-	common.ApiSuccess(c, pageInfo)
+	common.ApiSuccess(c, newOrderHistoryPage(c, pageInfo, topups))
 }
 
 type AdminCompleteTopupRequest struct {

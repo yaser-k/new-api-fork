@@ -8056,6 +8056,22 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V 4",
-    "Zoom": "ズーム"
+    "Zoom": "ズーム",
+    "Bank reference number": "銀行照会番号",
+    "Card number": "カード番号",
+    "Confirming payment": "支払いを確認中",
+    "Copy bank reference number": "銀行照会番号をコピー",
+    "Copy order number": "注文番号をコピー",
+    "Not paid": "未払い",
+    "Payment details could not be loaded. The orders are listed without them.": "支払いの詳細を読み込めませんでした。注文は詳細なしで表示しています。",
+    "Payment failed": "支払い失敗",
+    "Payment time": "支払い日時",
+    "Refunded": "返金済み",
+    "The days of order history must be a whole number from 0 to {{max}}, 0 for no limit": "注文履歴の日数は 0 から {{max}} までの整数で指定してください。0 は無制限です",
+    "The order payment lookup address must be empty or a full http or https address": "注文の支払い照会アドレスは空にするか、http または https の完全なアドレスを指定してください",
+    "The payment was not completed.": "支払いは完了しませんでした。",
+    "The payment was not completed. Bank answer code: {{code}}": "支払いは完了しませんでした。銀行の応答コード：{{code}}",
+    "Total paid": "支払総額",
+    "View receipt": "領収書を表示"
   }
 }
