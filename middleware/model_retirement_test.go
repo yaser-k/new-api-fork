@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -120,18 +121,32 @@ func TestDistributeAnswersRetiredModelWithGone(t *testing.T) {
 		{"no successor, gemini generate", "/v1beta/models/last-model:generateContent", `{"contents":[]}`, google, testNoSuccessorMessage},
 		{"no successor, gemini stream", "/v1beta/models/last-model:streamGenerateContent", `{"contents":[]}`, google, testNoSuccessorMessage},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			selections := countChannelSelections(t)
-			recorder, relayed := serveDistribute(t, http.MethodPost, tc.path, tc.body, nil)
+		// The refusal names the retired model as the client wrote it and no
+		// channel answers, so answering under the asked name changes nothing
+		// of it.
+		for _, answerAsked := range []bool{false, true} {
+			name := tc.name
+			if answerAsked {
+				name += ", answering under the asked name"
+			}
+			t.Run(name, func(t *testing.T) {
+				settings := model_setting.GetGlobalSettings()
+				previous := settings.AnswerRequestedModelName
+				settings.AnswerRequestedModelName = answerAsked
+				t.Cleanup(func() { settings.AnswerRequestedModelName = previous })
 
-			require.Equal(t, http.StatusGone, recorder.Code)
-			assert.Equal(t, 0, *selections, "no channel may be selected for a retired model")
-			assert.False(t, relayed, "a retired model must stop before the relay, its billing and its retries")
-			assert.True(t, strings.HasPrefix(recorder.Header().Get("Content-Type"), "application/json"))
-			requestID := recorder.Header().Get(common.RequestIdKey)
-			require.NotEmpty(t, requestID)
-			assert.Equal(t, tc.shape(tc.message+" (request id: "+requestID+")"), recorder.Body.String())
-		})
+				selections := countChannelSelections(t)
+				recorder, relayed := serveDistribute(t, http.MethodPost, tc.path, tc.body, nil)
+
+				require.Equal(t, http.StatusGone, recorder.Code)
+				assert.Equal(t, 0, *selections, "no channel may be selected for a retired model")
+				assert.False(t, relayed, "a retired model must stop before the relay, its billing and its retries")
+				assert.True(t, strings.HasPrefix(recorder.Header().Get("Content-Type"), "application/json"))
+				requestID := recorder.Header().Get(common.RequestIdKey)
+				require.NotEmpty(t, requestID)
+				assert.Equal(t, tc.shape(tc.message+" (request id: "+requestID+")"), recorder.Body.String())
+			})
+		}
 	}
 }
 

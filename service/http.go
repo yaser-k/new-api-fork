@@ -70,6 +70,10 @@ func IOCopyBytesGracefully(c *gin.Context, src *http.Response, data []byte) {
 		return
 	}
 
+	// With global.answer_requested_model_name on, a successful answer declares
+	// the model the client asked for; nothing else of the body changes.
+	data = answerModelInBody(c, src, data)
+
 	body := io.NopCloser(bytes.NewBuffer(data))
 
 	// We shouldn't set the header before we parse the response body, because the parse part may fail.
