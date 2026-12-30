@@ -28,6 +28,8 @@ import {
   CollapsibleTrigger,
 } from '@/components/ui/collapsible'
 import { useIsAdmin } from '@/hooks/use-admin'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber } from '@/lib/format'
 import { getLobeIcon } from '@/lib/lobe-icon'
 import { cn } from '@/lib/utils'
 
@@ -93,6 +95,8 @@ function FilterChip(props: {
   active: boolean
   onClick: () => void
 }) {
+  const { i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   return (
     <Button
       type='button'
@@ -116,7 +120,7 @@ function FilterChip(props: {
               : 'bg-muted text-muted-foreground'
           )}
         >
-          {props.option.suffix ?? props.option.count}
+          {props.option.suffix ?? formatNumber(props.option.count, locale)}
         </span>
       )}
     </Button>
@@ -211,7 +215,9 @@ export const PricingSidebar = memo(function PricingSidebar(
         count: counts.vendors.get(vendor.name) ?? 0,
         icon: vendor.icon ? getLobeIcon(vendor.icon, 14) : undefined,
       }))
-      .filter((vendor) => vendor.count > 0),
+      .filter((vendor) => vendor.count > 0)
+      // The makers with the most models first, whatever the list's order.
+      .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label)),
   ]
 
   const groupOptions: FilterOption[] = [
