@@ -29,6 +29,12 @@ type PaymentSetting struct {
 	// Epay order and sends them to the payment provider with the order.
 	BuyerNameRequired bool `json:"buyer_name_required"`
 
+	// VerifiedEmailRequired and VerifiedPhoneRequired make a verified email
+	// address and a verified phone number, each on its own, a condition of
+	// starting a payment for a top-up or a plan.
+	VerifiedEmailRequired bool `json:"verified_email_required"`
+	VerifiedPhoneRequired bool `json:"verified_phone_required"`
+
 	// SubscriptionGroupOrder lists groups from the lowest to the highest. A
 	// subscription never moves a user from one of them to a lower one. Empty,
 	// and for a group it does not name, subscriptions move groups as they did.
