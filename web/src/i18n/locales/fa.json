@@ -2648,6 +2648,7 @@
     "footer.defaultCopyright": "همۀ حقوق محفوظ است.",
     "For a stronger password": "برای رمز عبور قوی‌تر",
     "For advanced custom channels this applies only to /v1/responses routes without protocol conversion.": "در کانال‌های سفارشی پیشرفته، این گزینه فقط برای مسیرهای /v1/responses بدون تبدیل پروتکل اعمال می‌شود.",
+    "For an upstream that reports no cost, give table_share in place of readers: the cost is then that share of the table price at a group ratio of 1, such as 0.25 for a quarter. A setting holds readers or table_share, never both.": "اگر بالادستی هزینه‌ای گزارش نمی‌کند، به‌جای readers عضو table_share را بنویسید: در این حالت هزینه برابر همان سهم از قیمت جدول با ضریب گروه ۱ است، مثلاً 0.25 برای یک‌چهارم. هر تنظیم یا readers دارد یا table_share، نه هر دو.",
     "GitHub ID is empty!": "شناسۀ GitHub خالی است!",
     "For channels added after May 10, 2025, no need to remove \".\" from model names during deployment": "برای کانال‌هایی که پس از ۱۰ مه ۲۰۲۵ افزوده شده‌اند، لازم نیست هنگام استقرار «.» را از نام مدل‌ها حذف کنید",
     "For GPT models that report cache writes, set separate prices for 30-minute and 12-hour writes.": "برای مدل‌های GPT که نوشتن در کش را گزارش می‌کنند، قیمت نوشتن ۳۰ دقیقه‌ای و ۱۲ ساعته را جداگانه تعیین کنید.",
