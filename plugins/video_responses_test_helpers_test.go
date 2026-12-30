@@ -21,6 +21,8 @@ type videoResponsesTestCase struct {
 	wantUsageKeys       []string
 	wantSubmitUsageKeys []string
 	wantVendorName      string
+	// driverConfig, when set, is the channel config the driver hooks read.
+	driverConfig map[string]any
 }
 
 func testVideoResponsesProtocol(t *testing.T, testCase videoResponsesTestCase) {
@@ -90,12 +92,16 @@ func testVideoResponsesProtocol(t *testing.T, testCase videoResponsesTestCase) {
 	t.Run("extracts exactly the declared submit facts", func(t *testing.T) {
 		requestBody, ok := resolved["requestBody"].(map[string]any)
 		require.True(t, ok)
-		value, callErr := plugin.Engine.Call(t.Context(), "extractUsage", map[string]any{
+		usageContext := map[string]any{
 			"model":         testCase.model,
 			"upstreamModel": testCase.model,
 			"action":        testCase.wantAction,
 			"requestBody":   requestBody,
-		})
+		}
+		if testCase.driverConfig != nil {
+			usageContext["config"] = testCase.driverConfig
+		}
+		value, callErr := plugin.Engine.Call(t.Context(), "extractUsage", usageContext)
 		require.NoError(t, callErr)
 		encoded, marshalErr := common.Marshal(value)
 		require.NoError(t, marshalErr)
