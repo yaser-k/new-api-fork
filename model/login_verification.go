@@ -18,6 +18,10 @@ type UserVerificationState struct {
 	HasTwoFA    bool
 	TwoFALocked bool
 	HasPasskey  bool
+	// Phone is the account's number in the normal form, empty when it has
+	// none; PhoneVerifiedAt is 0 while the number is not proved.
+	Phone           string
+	PhoneVerifiedAt int64
 }
 
 func GetUserVerificationState(userID int) (*UserVerificationState, error) {
@@ -31,7 +35,8 @@ func getUserVerificationState(tx *gorm.DB, userID int, forUpdate bool) (*UserVer
 	var state UserVerificationState
 	query := tx.Model(&User{}).Select(
 		"id AS user_id, status, role, auth_version, CASE WHEN password <> '' THEN 1 ELSE 0 END AS has_password, "+
-			"EXISTS (?) AS has_two_fa, EXISTS (?) AS two_fa_locked, EXISTS (?) AS has_passkey",
+			"EXISTS (?) AS has_two_fa, EXISTS (?) AS two_fa_locked, EXISTS (?) AS has_passkey, "+
+			"COALESCE(phone, '') AS phone, phone_verified_at",
 		tx.Model(&TwoFA{}).Select("1").Where("user_id = ? AND is_enabled = ?", userID, true),
 		tx.Model(&TwoFA{}).Select("1").Where("user_id = ? AND is_enabled = ? AND locked_until > ?", userID, true, time.Now()),
 		tx.Model(&PasskeyCredential{}).Select("1").Where("user_id = ?", userID),
@@ -87,4 +92,39 @@ func CreateUserSessionFromLoginFlow(token string, session *UserSession, validate
 		return err
 	}
 	return publishCreatedUserSession(session, cacheDeadline)
+}
+
+// AdvanceLoginFlow consumes a login verification flow and opens the next stage
+// of the same sign-in in one transaction, so one completed step opens at most
+// one next stage. next sees the flow and the locked account state and returns
+// the next stage's payload.
+func AdvanceLoginFlow(token string, userID int, expiresAt time.Time, next func(*AuthFlow, *UserVerificationState) (string, error)) (string, error) {
+	if next == nil {
+		return "", ErrAuthFlowInvalid
+	}
+	var nextToken string
+	_, err := ConsumeAuthFlowWithAction(token, AuthFlowMatch{
+		Purpose: AuthFlowPurposeLoginVerification, UserId: userID,
+	}, func(tx *gorm.DB, flow *AuthFlow) error {
+		state, err := getUserVerificationState(tx, userID, true)
+		if err != nil {
+			return err
+		}
+		if state.Status != common.UserStatusEnabled {
+			return ErrUserSessionInactive
+		}
+		payload, err := next(flow, state)
+		if err != nil {
+			return err
+		}
+		nextToken, _, err = createAuthFlowWithTx(tx, AuthFlowCreate{
+			Purpose: AuthFlowPurposeLoginVerification, UserId: userID,
+			Payload: payload, ExpiresAt: expiresAt,
+		})
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	return nextToken, nil
 }
