@@ -18,6 +18,7 @@ Transitive dependencies should be audited before a final external release.
 | backend  | production  | Go        | `github.com/MoeForge/moejs`                             | `v0.1.0`                             | Apache-2.0              |
 | backend  | production  | Go        | `github.com/abema/go-mp4`                               | `v1.4.1`                             | MIT                     |
 | backend  | test        | Go        | `github.com/alicebob/miniredis/v2`                      | `v2.38.0`                            | MIT                     |
+| backend  | production  | Go        | `github.com/altcha-org/altcha-lib-go/v2`                | `v2.5.0`                             | MIT                     |
 | backend  | production  | Go        | `github.com/andybalholm/brotli`                         | `v1.2.7`                             | MIT                     |
 | backend  | production  | Go        | `github.com/anknown/ahocorasick`                        | `v0.0.0-20190904063843-d75dbd5169c0` | MIT                     |
 | backend  | production  | Go        | `github.com/aws/aws-sdk-go-v2`                          | `v1.41.5`                            | Apache-2.0              |
@@ -104,6 +105,7 @@ Transitive dependencies should be audited before a final external release.
 | web      | production  | npm       | `@visactor/react-vchart`                                | `2.1.4`                              | MIT                     |
 | web      | production  | npm       | `@visactor/vchart`                                      | `2.1.4`                              | MIT                     |
 | web      | production  | npm       | `ai`                                                    | `7.0.136`                            | Apache-2.0              |
+| web      | production  | npm       | `altcha`                                                | `3.9.2`                              | MIT                     |
 | web      | production  | npm       | `auto-skeleton-react`                                   | `1.0.5`                              | MIT                     |
 | web      | production  | npm       | `axios`                                                 | `1.18.1`                             | MIT                     |
 | web      | production  | npm       | `class-variance-authority`                              | `0.7.1`                              | Apache-2.0              |
