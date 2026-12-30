@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -24,20 +25,26 @@ const (
 	BillingExprField        = "billing_expr"
 	PluginBillingExprOption = "billing_setting.plugin_billing_expr"
 	PublicExprOption        = "billing_setting.public_expr"
+	// ImagePriceMembersOption names, per model, the request member that
+	// selects an image price key part the gateway has no rule of its own for:
+	// {"<model>":{"FAST":"<member>=<value>"}}. See GetImagePriceMembers.
+	ImagePriceMembersOption = "billing_setting.image_price_members"
 	maxTaskExprSmokeTests   = 64
 )
 
 // BillingSetting is managed by config.GlobalConfig.Register.
 // DB keys: billing_setting.billing_mode, billing_setting.billing_expr,
-// billing_setting.plugin_billing_expr, billing_setting.public_expr
+// billing_setting.plugin_billing_expr, billing_setting.public_expr,
+// billing_setting.image_price_members
 //
 // PublicExpr maps a model to the price shown in place of its billing
 // expression to everyone who is not an administrator. Billing never reads it.
 type BillingSetting struct {
-	BillingMode       map[string]string `json:"billing_mode"`
-	BillingExpr       map[string]string `json:"billing_expr"`
-	PluginBillingExpr map[string]string `json:"plugin_billing_expr"`
-	PublicExpr        map[string]string `json:"public_expr"`
+	BillingMode       map[string]string            `json:"billing_mode"`
+	BillingExpr       map[string]string            `json:"billing_expr"`
+	PluginBillingExpr map[string]string            `json:"plugin_billing_expr"`
+	PublicExpr        map[string]string            `json:"public_expr"`
+	ImagePriceMembers map[string]map[string]string `json:"image_price_members"`
 }
 
 var billingSetting = BillingSetting{
@@ -45,6 +52,7 @@ var billingSetting = BillingSetting{
 	BillingExpr:       make(map[string]string),
 	PluginBillingExpr: make(map[string]string),
 	PublicExpr:        make(map[string]string),
+	ImagePriceMembers: make(map[string]map[string]string),
 }
 
 func init() {
@@ -106,6 +114,57 @@ func SplitPluginBillingExprKey(key string) (plugin, model string, ok bool) {
 		return "", "", false
 	}
 	return plugin, model, true
+}
+
+// ImagePriceMember is the request member, and its value, that selects one
+// image price key part.
+type ImagePriceMember struct {
+	Member, Value string
+}
+
+// imagePriceKeyPart is the spelling of an image price key part: upper case
+// letters, digits, "_" and ".".
+var imagePriceKeyPart = regexp.MustCompile(`^[A-Z0-9_.]+$`)
+
+// GetImagePriceMembers returns, for model, the request member that selects
+// each image price key part listed in ImagePriceMembersOption. A part is
+// selected when the request sends the member with the value, letter case
+// aside.
+func GetImagePriceMembers(model string) map[string]ImagePriceMember {
+	configured := billingSetting.ImagePriceMembers[model]
+	if len(configured) == 0 {
+		return nil
+	}
+	members := make(map[string]ImagePriceMember, len(configured))
+	for part, spec := range configured {
+		member, value, _ := strings.Cut(spec, "=")
+		members[part] = ImagePriceMember{Member: strings.TrimSpace(member), Value: strings.TrimSpace(value)}
+	}
+	return members
+}
+
+// ValidateImagePriceMembers checks a value of ImagePriceMembersOption: every
+// model maps upper-case key parts to "<member>=<value>", both non-empty.
+func ValidateImagePriceMembers(value string) error {
+	var configured map[string]map[string]string
+	if err := common.UnmarshalJsonStr(value, &configured); err != nil {
+		return fmt.Errorf("%s must be an object of models: %w", ImagePriceMembersOption, err)
+	}
+	for model, parts := range configured {
+		if strings.TrimSpace(model) == "" {
+			return fmt.Errorf("%s has an empty model name", ImagePriceMembersOption)
+		}
+		for part, spec := range parts {
+			if !imagePriceKeyPart.MatchString(part) {
+				return fmt.Errorf("%s: model %s: key part %q must be upper case letters, digits, _ or .", ImagePriceMembersOption, model, part)
+			}
+			member, value, found := strings.Cut(spec, "=")
+			if !found || strings.TrimSpace(member) == "" || strings.TrimSpace(value) == "" {
+				return fmt.Errorf("%s: model %s: key part %s must name <member>=<value>, not %q", ImagePriceMembersOption, model, part, spec)
+			}
+		}
+	}
+	return nil
 }
 
 func GetPluginBillingExprCopy() map[string]string {
