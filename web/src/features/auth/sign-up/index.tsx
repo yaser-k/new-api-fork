@@ -20,15 +20,12 @@ import { Link, useSearch } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 
 import { InvitationSignUp } from '@/features/invitations/components/invitation-sign-up'
-import { useStatus } from '@/hooks/use-status'
 
 import { AuthLayout } from '../auth-layout'
-import { TermsFooter } from '../components/terms-footer'
 import { SignUpForm } from './components/sign-up-form'
 
 export function SignUp() {
   const { t } = useTranslation()
-  const { status } = useStatus()
   // Not strict: the page also renders outside the sign-up route match.
   const { invite } = useSearch({ strict: false })
 
@@ -51,13 +48,8 @@ export function SignUp() {
           </p>
         </div>
 
+        {/* The form holds the consent tick: the consent is said once. */}
         {invite ? <InvitationSignUp token={invite} /> : <SignUpForm />}
-
-        <TermsFooter
-          variant='sign-up'
-          status={status}
-          className='text-center'
-        />
       </div>
     </AuthLayout>
   )
