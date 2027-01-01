@@ -30,6 +30,7 @@ import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
+import { applyTextOverrides } from '@/i18n/text-overrides'
 import { api } from '@/lib/api'
 import { formatQuotaWithCurrency } from '@/lib/currency'
 import { Route as ModelDetailsRoute } from '@/routes/pricing/$modelId/index'
@@ -45,7 +46,7 @@ import {
   type CurrencyDisplayType,
 } from '@/stores/system-config-store'
 
-import type { PricingData, PricingModel } from '../types'
+import type { BillingUsageSchema, PricingData, PricingModel } from '../types'
 
 vi.mock('@/components/layout', () => ({
   PublicLayout: (props: { children: ReactNode }) => <div>{props.children}</div>,
@@ -428,4 +429,221 @@ describe('pricing on a site that displays a currency', () => {
       expect(screen.queryByText(perThousand)).not.toBeInTheDocument()
     }
   )
+})
+
+// One second costs a price of its own at each of three resolutions.
+const videoSchema: BillingUsageSchema = {
+  seconds: {
+    type: 'number',
+    unit: 'second',
+    description: { en: 'Video generation unit price' },
+  },
+  resolution: {
+    enum: ['720p', '1080p', '4k'],
+    description: { en: 'Output video resolution' },
+  },
+}
+
+function videoByRatio(low: number, middle: number, high: number): PricingModel {
+  return {
+    ...model,
+    billing_mode: 'tiered_expr',
+    billing_expr: `u("resolution") == "4k" ? tier("4k", u("seconds") * ${high}) : u("resolution") == "1080p" ? tier("1080p", u("seconds") * ${middle}) : tier("720p", u("seconds") * ${low})`,
+    billing_usage_schema: videoSchema,
+  }
+}
+
+function videoByGroupPrices(
+  low: number,
+  middle: number,
+  high: number
+): PricingModel {
+  const tier = (price: number, resolution?: string) => ({
+    ...(resolution && {
+      conditions: [
+        {
+          field: 'resolution',
+          value: resolution,
+          field_label: { en: 'Output video resolution' },
+        },
+      ],
+    }),
+    unit_prices: [
+      {
+        field: 'seconds',
+        price,
+        unit: 'second' as const,
+        label: { en: 'Video generation unit price' },
+      },
+    ],
+  })
+  return {
+    id: 1,
+    model_name: 'example-model',
+    quota_type: 0,
+    enable_groups: ['default'],
+    headline_group: 'default',
+    billing_mode: 'tiered_expr',
+    group_prices: {
+      default: {
+        task_usage: true,
+        task_tiers: [tier(high, '4k'), tier(middle, '1080p'), tier(low)],
+      },
+    },
+  } as unknown as PricingModel
+}
+
+describe('the price range of a model with three task tiers on its card', () => {
+  afterEach(() => applyTextOverrides({ interface_text_overrides: {} }))
+
+  test.each([
+    { by: 'ratio', video: videoByRatio },
+    { by: 'group prices', video: videoByGroupPrices },
+  ])(
+    'by $by, in quota with a unit of several words, may break between its two prices and nowhere else',
+    async ({ video }) => {
+      showSite('TOKENS')
+      applyTextOverrides({
+        interface_text_overrides: { en: { units: 'sample compute units' } },
+      })
+
+      await renderAt('/pricing', {
+        ...pricingData,
+        data: [video(0.1, 0.24, 0.6)],
+      })
+
+      const lowest = await screen.findByText('50,000 sample compute units –')
+      const highest = screen.getByText('300,000 sample compute units')
+      expect(lowest).toHaveClass('whitespace-nowrap')
+      expect(highest).toHaveClass('whitespace-nowrap')
+      expect(lowest.nextElementSibling).toBe(highest)
+      expect(lowest.parentElement).toHaveClass('flex-wrap')
+      // The label stands above a range that leaves it no room beside.
+      expect(
+        screen.getByText('Video generation unit price').parentElement
+      ).toHaveClass('flex-wrap')
+    }
+  )
+
+  test.each([
+    { by: 'ratio', video: videoByRatio },
+    { by: 'group prices', video: videoByGroupPrices },
+  ])(
+    'by $by, in US dollars, stays on one line beside its label while the narrowest card holds it',
+    async ({ video }) => {
+      showSite('USD')
+
+      await renderAt('/pricing', {
+        ...pricingData,
+        data: [video(123.4567, 1234.5678, 2469.1358)],
+      })
+
+      expect(await screen.findByText('$123.4567 – $2,469.1358')).toHaveClass(
+        'whitespace-nowrap'
+      )
+      expect(
+        screen.getByText('Video generation unit price').parentElement
+      ).not.toHaveClass('flex-wrap')
+    }
+  )
+
+  test.each([
+    { by: 'ratio', video: videoByRatio },
+    { by: 'group prices', video: videoByGroupPrices },
+  ])(
+    'by $by, in US dollars, may break between its two prices when the narrowest card does not hold it',
+    async ({ video }) => {
+      showSite('USD')
+
+      await renderAt('/pricing', {
+        ...pricingData,
+        data: [video(1234.5678, 2469.1358, 12345.6789)],
+      })
+
+      const lowest = await screen.findByText('$1,234.5678 –')
+      const highest = screen.getByText('$12,345.6789')
+      expect(lowest).toHaveClass('whitespace-nowrap')
+      expect(highest).toHaveClass('whitespace-nowrap')
+      expect(
+        screen.getByText('Video generation unit price').parentElement
+      ).toHaveClass('flex-wrap')
+    }
+  )
+})
+
+test.each([
+  { type: 'TOKENS' as const, price: '1,000,000 units', wraps: true },
+  { type: 'USD' as const, price: '$2', wraps: false },
+])(
+  'a token price on the card of a $type site stands under its label when there is no room beside: $wraps',
+  async ({ type, price, wraps }) => {
+    showSite(type)
+
+    await renderAt('/pricing')
+
+    expect(await screen.findByText(price)).toHaveClass('whitespace-nowrap')
+    const row = screen.getByText('Input').parentElement
+    expect(row?.classList.contains('flex-wrap')).toBe(wraps)
+  }
+)
+
+describe("the tier table on a model's page", () => {
+  const wrapsInCells = '[&_td_*]:whitespace-normal'
+  // A second usage of the same tiers gives the table a second price column.
+  const videoWithAudio: PricingModel = {
+    ...model,
+    billing_mode: 'tiered_expr',
+    billing_expr:
+      'u("resolution") == "4k" ? tier("4k", u("seconds") * 0.6 + u("audio_seconds") * 0.1) : tier("720p", u("seconds") * 0.1 + u("audio_seconds") * 0.1)',
+    billing_usage_schema: {
+      ...videoSchema,
+      audio_seconds: {
+        type: 'number',
+        unit: 'second',
+        description: { en: 'Audio unit price' },
+      },
+    },
+  }
+
+  test.each([
+    { by: 'ratio', video: videoByRatio },
+    { by: 'group prices', video: videoByGroupPrices },
+  ])(
+    'by $by, in quota with one price column, may break its lines inside a cell',
+    async ({ video }) => {
+      showSite('TOKENS')
+
+      await renderAt('/pricing/example-model', {
+        ...pricingData,
+        data: [video(0.1, 0.24, 0.6)],
+      })
+
+      const price = await screen.findByRole('cell', { name: '300,000 units' })
+      expect(price.closest('table')).toHaveClass(wrapsInCells)
+    }
+  )
+
+  test('in quota with two price columns, keeps each price on one line and scrolls sideways', async () => {
+    showSite('TOKENS')
+
+    await renderAt('/pricing/example-model', {
+      ...pricingData,
+      data: [videoWithAudio],
+    })
+
+    const price = await screen.findByRole('cell', { name: '300,000 units' })
+    expect(price.closest('table')).not.toHaveClass(wrapsInCells)
+  })
+
+  test('in US dollars stays as it was', async () => {
+    showSite('USD')
+
+    await renderAt('/pricing/example-model', {
+      ...pricingData,
+      data: [videoByRatio(0.1, 0.24, 0.6)],
+    })
+
+    const price = await screen.findByRole('cell', { name: '$0.6' })
+    expect(price.closest('table')).not.toHaveClass(wrapsInCells)
+  })
 })
