@@ -27,6 +27,7 @@ import { AuthOperationError } from '@/lib/secure-verification'
 import { createServerError } from '@/lib/server-error-message'
 
 import { sendPhoneVerification } from '../api'
+import type { SendWithAltcha } from './use-altcha'
 
 interface UsePhoneVerificationOptions {
   /** The wait the server states when a code is sent, in seconds */
@@ -34,6 +35,7 @@ interface UsePhoneVerificationOptions {
   inviteToken?: string
   /** Takes the human check's token for this request; null when it is not ready */
   consumeTurnstileToken: () => string | null
+  sendWithAltcha: SendWithAltcha
 }
 
 /**
@@ -57,13 +59,16 @@ export function usePhoneVerification(options: UsePhoneVerificationOptions) {
     if (turnstileToken === null) return false
     setIsSending(true)
     try {
-      const res = await sendPhoneVerification(
-        {
-          phone,
-          invite_token: options.inviteToken,
-          language: currentInterfaceLanguage(),
-        },
-        turnstileToken
+      const res = await options.sendWithAltcha((altcha) =>
+        sendPhoneVerification(
+          {
+            phone,
+            invite_token: options.inviteToken,
+            language: currentInterfaceLanguage(),
+          },
+          turnstileToken,
+          altcha
+        )
       )
       if (res?.success) {
         startCountdown(res.data?.resend_after ?? options.resendSeconds)
