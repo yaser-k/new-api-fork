@@ -22,7 +22,7 @@ import { withPaymentCurrencyName } from '@/lib/currency'
 import { formatDisplayDate, formatFixed, formatNumber } from '@/lib/format'
 import type { PaymentDisplayConfig } from '@/stores/system-config-store'
 
-import type { SubscriptionPlan } from '../types'
+import type { PlanRecord, SubscriptionPlan } from '../types'
 
 /** A plan's price as a buyer reads it. */
 export interface PlanPrice {
@@ -58,6 +58,19 @@ export function getPlanPrice(
     format: (amount) =>
       withPaymentCurrencyName(formatNumber(amount, locale), currencyName),
   }
+}
+
+/**
+ * The name of the group a plan moves its buyer to: the display name the
+ * operator gave the group, in the interface language, else in English, else
+ * the group's key.
+ */
+export function getUpgradeGroupName(
+  record: PlanRecord,
+  language: string
+): string {
+  const labels = record.upgrade_group_labels
+  return labels?.[language] || labels?.en || record.plan.upgrade_group || ''
 }
 
 /** Pass the interface locale (toIntlLocale) so the number uses its digits. */
