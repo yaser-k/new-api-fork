@@ -19,7 +19,6 @@ import (
 
 	"github.com/MoeForge/moego/ojson"
 	"github.com/gin-gonic/gin"
-	"github.com/tidwall/gjson"
 )
 
 func sendStreamData(c *gin.Context, info *relaycommon.RelayInfo, data string, forceFormat bool, thinkToContent bool) error {
@@ -160,12 +159,10 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	}
 
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
-		// A line that one of the channel's cost readers matched and that is
-		// no chat completion chunk is the upstream's own receipt: it is read
-		// and never forwarded.
-		if info.ObserveUpstreamCost(data) && !gjson.Get(data, "choices").Exists() && !gjson.Get(data, "usage").Exists() {
-			return
-		}
+		// The cost readers see every line as the upstream wrote it. A line
+		// of the upstream's own, such as its receipt, does not come here:
+		// the scanner has the readers read it and keeps it.
+		info.ObserveUpstreamCost(data)
 		// An upstream error frame is handed on; it keeps connection details
 		// out as the release's error responses do.
 		if strings.Contains(data, `"error"`) {
@@ -215,7 +212,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 				return
 			}
 		}
-	}, helper.WithFirstResponsePredicate(hasOpenAIStreamOutput))
+	}, helper.WithFirstResponsePredicate(hasOpenAIStreamOutput), helper.WithUpstreamStreamFormat(relaycommon.UpstreamStreamChatCompletions))
 
 	// Text still held when the upstream ended, failed or was cut goes out
 	// before the closing frames.
