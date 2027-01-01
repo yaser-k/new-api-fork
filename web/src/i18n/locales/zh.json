@@ -8073,6 +8073,15 @@
     "The payment was not completed.": "付款未完成。",
     "The payment was not completed. Bank answer code: {{code}}": "付款未完成。银行返回代码：{{code}}",
     "Total paid": "实付总额",
-    "View receipt": "查看收据"
+    "View receipt": "查看收据",
+    "Put your own API key in place of <placeholder/>.": "请将 <placeholder/> 替换为您自己的 API 密钥。",
+    "The model list could not be loaded.": "无法加载模型列表。",
+    "{{label}} up to {{value}}": "{{label}}不超过 {{value}}",
+    "{{label}} under {{value}}": "{{label}}低于 {{value}}",
+    "{{label}} from {{value}}": "{{label}}不低于 {{value}}",
+    "{{label}} over {{value}}": "{{label}}超过 {{value}}",
+    "{{label}} equal to {{value}}": "{{label}}等于 {{value}}",
+    "{{label}} other than {{value}}": "{{label}}不等于 {{value}}",
+    "The order history could not be loaded.": "无法加载订单记录。"
   }
 }

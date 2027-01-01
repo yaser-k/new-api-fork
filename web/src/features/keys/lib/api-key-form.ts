@@ -117,7 +117,9 @@ export type ApiKeyFormValues = z.infer<ReturnType<typeof getApiKeyFormSchema>>
 
 export const API_KEY_FORM_DEFAULT_VALUES: ApiKeyFormValues = {
   name: '',
-  remain_quota_dollars: 10,
+  // No limit is suggested: a figure means another amount in each display
+  // type, so a key that is not unlimited has its limit typed.
+  remain_quota_dollars: undefined,
   expired_time: null,
   unlimited_quota: true,
   model_limits: [],
@@ -192,7 +194,7 @@ export function transformApiKeyToFormDefaults(
   return {
     name: apiKey.name,
     remain_quota_dollars: apiKey.unlimited_quota
-      ? 0
+      ? undefined
       : quotaUnitsToDollars(apiKey.remain_quota),
     expired_time:
       apiKey.expired_time > 0 ? new Date(apiKey.expired_time * 1000) : null,

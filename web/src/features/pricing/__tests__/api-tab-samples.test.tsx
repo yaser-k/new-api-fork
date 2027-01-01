@@ -570,7 +570,7 @@ describe('the example of another endpoint type', () => {
     ['anthropic', 'JavaScript', '}],\n    temperature: 0.2,\n  }),'],
     ['gemini', 'cURL', '],\n       "temperature": 0.2\n     }'],
     ['gemini', 'Python', '],\n        "temperature": 0.2,\n    },\n)'],
-    ['gemini', 'TypeScript', '}],\n  temperature: 0.2,\n})'],
+    ['gemini', 'TypeScript', '}],\n    temperature: 0.2,\n  }),'],
     ['gemini', 'JavaScript', '}],\n    temperature: 0.2,\n  }),'],
   ])('follows the text of a %s request in %s', async (type, language, end) => {
     const model = example(type, { temperature: 0.2 })

@@ -8073,6 +8073,15 @@
     "The payment was not completed.": "支払いは完了しませんでした。",
     "The payment was not completed. Bank answer code: {{code}}": "支払いは完了しませんでした。銀行の応答コード：{{code}}",
     "Total paid": "支払総額",
-    "View receipt": "領収書を表示"
+    "View receipt": "領収書を表示",
+    "Put your own API key in place of <placeholder/>.": "<placeholder/> をご自身の API キーに置き換えてください。",
+    "The model list could not be loaded.": "モデル一覧を読み込めませんでした。",
+    "{{label}} up to {{value}}": "{{label}}が {{value}} 以下",
+    "{{label}} under {{value}}": "{{label}}が {{value}} 未満",
+    "{{label}} from {{value}}": "{{label}}が {{value}} 以上",
+    "{{label}} over {{value}}": "{{label}}が {{value}} 超",
+    "{{label}} equal to {{value}}": "{{label}}が {{value}} に等しい",
+    "{{label}} other than {{value}}": "{{label}}が {{value}} 以外",
+    "The order history could not be loaded.": "注文履歴を読み込めませんでした。"
   }
 }

@@ -8073,6 +8073,15 @@
     "The payment was not completed.": "Оплата не завершена.",
     "The payment was not completed. Bank answer code: {{code}}": "Оплата не завершена. Код ответа банка: {{code}}",
     "Total paid": "Итого оплачено",
-    "View receipt": "Открыть квитанцию"
+    "View receipt": "Открыть квитанцию",
+    "Put your own API key in place of <placeholder/>.": "Подставьте свой ключ API вместо <placeholder/>.",
+    "The model list could not be loaded.": "Не удалось загрузить список моделей.",
+    "{{label}} up to {{value}}": "{{label}} до {{value}} включительно",
+    "{{label}} under {{value}}": "{{label}} менее {{value}}",
+    "{{label}} from {{value}}": "{{label}} от {{value}}",
+    "{{label}} over {{value}}": "{{label}} более {{value}}",
+    "{{label}} equal to {{value}}": "{{label}} равно {{value}}",
+    "{{label}} other than {{value}}": "{{label}} не равно {{value}}",
+    "The order history could not be loaded.": "Не удалось загрузить историю заказов."
   }
 }

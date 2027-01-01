@@ -1,6 +1,7 @@
 package model
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 	"sync"
@@ -311,6 +312,13 @@ func updatePricing() {
 			Icon:        v.Icon,
 		})
 	}
+	// The map above has no order, and the list is an API answer.
+	slices.SortFunc(vendorsList, func(a, b PricingVendor) int {
+		if byName := strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)); byName != 0 {
+			return byName
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
 
 	modelGroupsMap := make(map[string]*types.Set[string])
 	pluginGeneration := jsplugin.DefaultRegistry.Generation()

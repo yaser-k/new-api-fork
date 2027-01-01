@@ -20,6 +20,8 @@ import { createInstance } from 'i18next'
 import { assert, afterEach, describe, expect, test, vi } from 'vitest'
 
 import { getTieredBillingSummary } from '@/features/usage-logs/lib/format'
+import en from '@/i18n/locales/en.json'
+import fa from '@/i18n/locales/fa.json'
 import zh from '@/i18n/locales/zh.json'
 
 import contract from '../../../../../../pkg/billingexpr/testdata/frontend_simulation.json'
@@ -217,8 +219,8 @@ describe('local billing expression evaluation', () => {
   test.each([
     ['zhCN', 'weekday("UTC") == 1', '周一 (UTC)'],
     ['zhTW', 'weekday("UTC") == 1', '週一 (UTC)'],
-    ['zhCN', 'len > 32000', 'Full input length > 32,000'],
-    ['zhTW', 'len > 32000', 'Full input length > 32,000'],
+    ['zhCN', 'len > 32000', 'Full input length over 32,000'],
+    ['zhTW', 'len > 32000', 'Full input length over 32,000'],
   ])(
     'formats %s condition %s without falling back to source',
     async (language, source, expected) => {
@@ -230,6 +232,34 @@ describe('local billing expression evaluation', () => {
       expect(formatBillingCondition(source, translations.t, language)).toBe(
         expected
       )
+    }
+  )
+  test.each([
+    [
+      'len <= 131072',
+      'Full input length up to 131,072',
+      'طول کامل ورودی تا ۱۳۱٬۰۷۲',
+    ],
+    [
+      'len < 131072',
+      'Full input length under 131,072',
+      'طول کامل ورودی کمتر از ۱۳۱٬۰۷۲',
+    ],
+    ['p >= 200000', 'Input from 200,000', 'ورودی از ۲۰۰٬۰۰۰ به بالا'],
+    ['p > 200000', 'Input over 200,000', 'ورودی بیشتر از ۲۰۰٬۰۰۰'],
+    ['c == 4096', 'Output equal to 4,096', 'خروجی برابر ۴٬۰۹۶'],
+    ['c != 4096', 'Output other than 4,096', 'خروجی جز ۴٬۰۹۶'],
+  ])(
+    'writes the token condition %s as a sentence, in English and in Persian',
+    async (source, english, persian) => {
+      const translations = createInstance()
+      await translations.init({ lng: 'en', resources: { en, fa } })
+
+      expect(formatBillingCondition(source, translations.t, 'en')).toBe(english)
+      await translations.changeLanguage('fa')
+      expect(formatBillingCondition(source, translations.t, 'fa')).toBe(persian)
+      // No comparison sign is left for a right-to-left line to turn around.
+      expect(persian).not.toMatch(/[<>=!]/)
     }
   )
   test('keeps log prices tied to the recorded tier regardless of the current time', () => {

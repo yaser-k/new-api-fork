@@ -20,6 +20,7 @@ import { ChevronLeft, ChevronRight, Info, Search } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { ErrorState } from '@/components/error-state'
 import { Alert, AlertAction, AlertTitle } from '@/components/ui/alert'
 import {
   AlertDialog,
@@ -62,6 +63,7 @@ export function OrderHistoryList() {
     pageSize,
     keyword,
     loading,
+    loadFailed,
     completing,
     paymentsUnavailable,
     isAdmin,
@@ -174,7 +176,14 @@ export function OrderHistoryList() {
               )}
             </div>
           )}
-          {!loading && records.length === 0 && (
+          {!loading && loadFailed && (
+            <ErrorState
+              className='min-h-40'
+              title={t('The order history could not be loaded.')}
+              onRetry={refresh}
+            />
+          )}
+          {!loading && !loadFailed && records.length === 0 && (
             <div className='text-muted-foreground flex min-h-40 flex-col items-center justify-center py-10 text-center'>
               <p className='text-sm font-medium'>
                 {t('No billing records found')}

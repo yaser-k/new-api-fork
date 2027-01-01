@@ -522,3 +522,33 @@ describe('API keys mutate drawer user quota query switch', () => {
     expect(createdPayloads[0]?.allow_user_quota_query).toBe(false)
   })
 })
+
+describe('API keys mutate drawer quota limit', () => {
+  test('asks for the limit of a new key that is no longer unlimited, and creates it with the limit typed', async () => {
+    const createdPayloads: Array<Record<string, unknown>> = []
+    installApiFixtures(createdPayloads)
+    await renderCreateDrawer()
+    changeInput(getControlByLabel('Name'), 'limited-key')
+
+    fireEvent.click(screen.getByRole('switch', { name: 'Unlimited Quota' }))
+    const limit = await screen.findByRole<HTMLInputElement>('spinbutton', {
+      name: /^Quota/,
+    })
+    expect(limit.value).toBe('')
+
+    fireEvent.click(findButton('Save changes', true))
+    expect(
+      await screen.findByText('Quota must be zero or greater')
+    ).toBeVisible()
+    expect(limit).toHaveAttribute('aria-invalid', 'true')
+    expect(createdPayloads).toHaveLength(0)
+
+    fireEvent.change(limit, { target: { value: '5' } })
+    fireEvent.click(findButton('Save changes', true))
+    await waitFor(() => expect(createdPayloads).toHaveLength(1))
+    expect(createdPayloads[0]).toMatchObject({
+      unlimited_quota: false,
+      remain_quota: 2_500_000,
+    })
+  })
+})

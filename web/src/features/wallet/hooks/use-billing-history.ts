@@ -56,6 +56,8 @@ export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
   const debouncedKeyword = useDebounce(keyword)
   const requestIdRef = useRef(0)
   const [loading, setLoading] = useState(false)
+  // The last read failed: the list is unknown, not empty.
+  const [loadFailed, setLoadFailed] = useState(false)
   const [completing, setCompleting] = useState(false)
 
   /**
@@ -75,16 +77,19 @@ export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
       if (isApiSuccess(response) && response.data) {
         setRecords(response.data.items || [])
         setTotal(response.data.total || 0)
+        setLoadFailed(false)
       } else {
         handleServerError(response, i18next.t('Failed to load billing history'))
         setRecords([])
         setTotal(0)
+        setLoadFailed(true)
       }
     } catch (error) {
       if (requestId !== requestIdRef.current) return
       handleServerError(error, i18next.t('Failed to load billing history'))
       setRecords([])
       setTotal(0)
+      setLoadFailed(true)
     } finally {
       if (requestId === requestIdRef.current) {
         setLoading(false)
@@ -162,6 +167,7 @@ export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
     pageSize,
     keyword,
     loading,
+    loadFailed,
     completing,
     paymentsUnavailable,
     isAdmin,
