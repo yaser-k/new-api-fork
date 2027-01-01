@@ -30,6 +30,7 @@ describe('parseHeaderNavModules contact module', () => {
       docs: false,
       about: true,
       contact: { enabled: false, link: '' },
+      subscriptions: { enabled: false, link: '' },
     })
   })
 
@@ -56,5 +57,52 @@ describe('parseHeaderNavModules contact module', () => {
     )
 
     expect(modules).not.toHaveProperty('chat')
+  })
+})
+
+describe('parseHeaderNavModules subscriptions module', () => {
+  test('an option without a subscriptions key leaves the module off with an empty link', () => {
+    const modules = parseHeaderNavModules(
+      JSON.stringify({ contact: { enabled: true, link: '/contact' } })
+    )
+
+    expect(modules.subscriptions).toEqual({ enabled: false, link: '' })
+  })
+
+  test('a subscriptions object is read as its enabled flag and its link, apart from the contact module', () => {
+    const modules = parseHeaderNavModules(
+      JSON.stringify({
+        subscriptions: { enabled: 'true', link: '/subscriptions' },
+        contact: { enabled: false, link: 'https://example.com/contact' },
+      })
+    )
+
+    expect(modules.subscriptions).toEqual({
+      enabled: true,
+      link: '/subscriptions',
+    })
+    expect(modules.contact).toEqual({
+      enabled: false,
+      link: 'https://example.com/contact',
+    })
+  })
+
+  test.each([true, 'true', 1, null])(
+    'a subscriptions value %j that is not an object leaves the module off',
+    (value) => {
+      const modules = parseHeaderNavModules(
+        JSON.stringify({ subscriptions: value })
+      )
+
+      expect(modules.subscriptions).toEqual({ enabled: false, link: '' })
+    }
+  )
+
+  test('a subscriptions link that is not a text is read as an empty link', () => {
+    const modules = parseHeaderNavModules(
+      JSON.stringify({ subscriptions: { enabled: true, link: 7 } })
+    )
+
+    expect(modules.subscriptions).toEqual({ enabled: true, link: '' })
   })
 })
