@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
@@ -27,7 +27,7 @@ import {
   type PaymentDisplayConfig,
 } from '@/stores/system-config-store'
 
-import { BillingHistoryDialog } from '../dialogs/billing-history-dialog'
+import { OrderHistoryList } from '../order-history-list'
 
 // A pack row holds the US dollars of quota bought and what was paid for it. A plan row
 // holds no quota and the plan's price in US dollars, as its order does.
@@ -107,11 +107,13 @@ function showSite(
   })
 }
 
-/** The figures of one row, by their labels. */
+/** The figures of one row, by their labels, and what the order was for. */
 function rowFigures(tradeNo: string): Record<string, string> {
   const row = screen.getByText(tradeNo).closest('.rounded-lg') as HTMLElement
-  const figures: Record<string, string> = {}
-  for (const label of row.querySelectorAll('label')) {
+  const figures: Record<string, string> = {
+    Item: within(row).getByRole('heading').textContent ?? '',
+  }
+  for (const label of row.querySelectorAll('dt')) {
     figures[label.textContent ?? ''] =
       label.nextElementSibling?.textContent ?? ''
   }
@@ -130,16 +132,16 @@ describe('order history rows of packs and plans', () => {
         currencyNames: { en: 'Coin' },
       }
     )
-    render(<BillingHistoryDialog open onOpenChange={() => undefined} />)
+    render(<OrderHistoryList />)
 
     expect(rowFigures('pack-order')).toMatchObject({
-      Amount: '2,500,000',
-      Payment: '143,750 Coin',
+      Item: 'Amount: 2,500,000',
+      Price: '143,750 Coin',
     })
-    expect(rowFigures('card-order')).toMatchObject({ Payment: '12.5' })
+    expect(rowFigures('card-order')).toMatchObject({ Price: '12.5' })
     expect(rowFigures('plan-order')).toMatchObject({
-      Amount: 'Subscription',
-      Payment: '1,437,500 Coin',
+      Item: 'Subscription',
+      Price: '1,437,500 Coin',
     })
   })
 
@@ -152,29 +154,29 @@ describe('order history rows of packs and plans', () => {
         currencyNames: { en: 'Coin' },
       }
     )
-    render(<BillingHistoryDialog open onOpenChange={() => undefined} />)
+    render(<OrderHistoryList />)
 
     expect(rowFigures('priced-plan-order')).toMatchObject({
-      Amount: 'Subscription',
-      Payment: '1,000,000 Coin',
+      Item: 'Subscription',
+      Price: '1,000,000 Coin',
     })
   })
 
   it('on a site that prices plans in US dollars, writes a plan row in US dollars', () => {
     showSite({ quotaDisplayType: 'USD' }, {})
-    render(<BillingHistoryDialog open onOpenChange={() => undefined} />)
+    render(<OrderHistoryList />)
 
     expect(rowFigures('pack-order')).toMatchObject({
-      Amount: '$5',
-      Payment: '143,750',
+      Item: 'Amount: $5',
+      Price: '143,750',
     })
-    expect(rowFigures('card-order')).toMatchObject({ Payment: '12.5' })
+    expect(rowFigures('card-order')).toMatchObject({ Price: '12.5' })
     expect(rowFigures('plan-order')).toMatchObject({
-      Amount: 'Subscription',
-      Payment: '$50.00',
+      Item: 'Subscription',
+      Price: '$50.00',
     })
     expect(rowFigures('priced-plan-order')).toMatchObject({
-      Payment: '$50.00',
+      Price: '$50.00',
     })
   })
 })

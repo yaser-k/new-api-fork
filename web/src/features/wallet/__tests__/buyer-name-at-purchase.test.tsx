@@ -28,7 +28,7 @@ import { STATUS_QUERY_KEY } from '@/lib/status-query'
 import { useAuthStore } from '@/stores/auth-store'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
-import { Wallet } from '../index'
+import { WalletPage } from './wallet-page'
 
 const TOP_UP = '/api/user/pay'
 const PLAN = '/api/subscription/epay/pay'
@@ -52,7 +52,7 @@ function queryClient(required: boolean): QueryClient {
 function renderWallet(required: boolean): void {
   render(
     <QueryClientProvider client={queryClient(required)}>
-      <Wallet />
+      <WalletPage />
     </QueryClientProvider>
   )
 }

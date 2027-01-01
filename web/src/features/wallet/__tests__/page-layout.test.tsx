@@ -24,7 +24,7 @@ import { api } from '@/lib/api'
 import { STATUS_QUERY_KEY } from '@/lib/status-query'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
-import { Wallet } from '../index'
+import { WalletPage } from './wallet-page'
 
 const PLAN = {
   plan: {
@@ -75,7 +75,7 @@ function renderPage(plans: unknown[]): void {
   client.setQueryData(STATUS_QUERY_KEY, { price: 1 })
   render(
     <QueryClientProvider client={client}>
-      <Wallet />
+      <WalletPage />
     </QueryClientProvider>
   )
 }

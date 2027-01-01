@@ -59,7 +59,7 @@ function setHelpLink(helpLink: string): void {
   })
 }
 
-function renderTopUpCard(onOpenBilling?: () => void): void {
+function renderTopUpCard(): void {
   render(
     <RechargeFormCard
       topupInfo={{
@@ -84,7 +84,6 @@ function renderTopUpCard(onOpenBilling?: () => void): void {
       onPaymentMethodSelect={vi.fn()}
       onRedemptionCodeChange={vi.fn()}
       onRedeem={vi.fn()}
-      onOpenBilling={onOpenBilling}
     />
   )
 }
@@ -120,23 +119,15 @@ afterEach(() => {
 })
 
 describe('purchase help link', () => {
-  it('stands beside the title of the top-up form, next to the order history, and opens in a new tab', () => {
+  it('stands beside the title of the top-up form and opens in a new tab', () => {
     setHelpLink(LINK)
-    renderTopUpCard(vi.fn())
+    renderTopUpCard()
 
     const link = helpLinkBeside('Add Funds')
     expect(link).toHaveAttribute('href', LINK)
     expect(link).toHaveAttribute('target', '_blank')
     expect(link).toHaveAttribute('rel', 'noopener noreferrer')
     expect(link).toHaveClass('text-muted-foreground', 'text-xs')
-    expect(screen.getByRole('button', { name: 'Order History' })).toBeVisible()
-  })
-
-  it('stands beside the title of the top-up form that has no order history', () => {
-    setHelpLink(LINK)
-    renderTopUpCard()
-
-    expect(helpLinkBeside('Add Funds')).toHaveAttribute('href', LINK)
   })
 
   it('stands beside the title of the plans', async () => {
@@ -151,7 +142,7 @@ describe('purchase help link', () => {
   })
 
   it('is not shown when the site has none', async () => {
-    renderTopUpCard(vi.fn())
+    renderTopUpCard()
     renderPlansCard()
 
     await screen.findByText('Monthly')

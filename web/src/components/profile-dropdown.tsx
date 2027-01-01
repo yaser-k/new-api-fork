@@ -17,7 +17,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useNavigate } from '@tanstack/react-router'
-import { User, Wallet, LogOut, Settings, ShieldCheck } from 'lucide-react'
+import {
+  LogOut,
+  Receipt,
+  Settings,
+  ShieldCheck,
+  User,
+  Wallet,
+} from 'lucide-react'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -119,6 +126,13 @@ export function ProfileDropdown() {
             <DropdownMenuItem onClick={() => navigate({ to: '/billing' })}>
               <Wallet className='size-4' />
               {t('Wallet_nav', { defaultValue: t('Wallet') })}
+            </DropdownMenuItem>
+          )}
+
+          {isWalletVisible && (
+            <DropdownMenuItem onClick={() => navigate({ to: '/orders' })}>
+              <Receipt className='size-4' />
+              {t('Order History')}
             </DropdownMenuItem>
           )}
 

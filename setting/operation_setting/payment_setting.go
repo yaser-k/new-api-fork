@@ -1,7 +1,9 @@
 package operation_setting
 
 import (
+	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -43,6 +45,15 @@ type PaymentSetting struct {
 	// SubscriptionPlanTabs lays the purchase page's plans out in tabs, in this
 	// order. Empty, the page lists the plans in one grid as it did.
 	SubscriptionPlanTabs SubscriptionPlanTabs `json:"subscription_plan_tabs"`
+
+	// OrderPaymentLookupURL is where the Epay provider answers what it has on
+	// record about the payments of orders. Empty, the order history shows what
+	// this site knows by itself.
+	OrderPaymentLookupURL string `json:"order_payment_lookup_url"`
+
+	// OrderHistoryDays is how many days back users see their own orders. 0
+	// shows them all.
+	OrderHistoryDays int `json:"order_history_days"`
 }
 
 // SubscriptionPlanTab is one tab of the purchase page's plans: the plans that
@@ -77,6 +88,16 @@ const SubscriptionGroupOrderOptionKey = "payment_setting.subscription_group_orde
 // plan tabs.
 const SubscriptionPlanTabsOptionKey = "payment_setting.subscription_plan_tabs"
 
+// OrderPaymentLookupURLOptionKey is the option that stores the address of the
+// Epay provider's payment records.
+const OrderPaymentLookupURLOptionKey = "payment_setting.order_payment_lookup_url"
+
+// OrderHistoryDaysOptionKey is the option that stores how many days back users
+// see their own orders.
+const OrderHistoryDaysOptionKey = "payment_setting.order_history_days"
+
+const maxOrderHistoryDays = 100000
+
 // maxSubscriptionPlanTabTextLength bounds one label or tagline text of a plan
 // tab, in characters. /api/status answers the tabs to every visitor.
 const maxSubscriptionPlanTabTextLength = 100
@@ -91,6 +112,7 @@ var paymentSetting = PaymentSetting{
 	SubscriptionGroupOrder: []string{},
 	// The plans are in one grid until tabs are saved.
 	SubscriptionPlanTabs: SubscriptionPlanTabs{},
+	OrderHistoryDays:     30,
 }
 
 func init() {
@@ -190,6 +212,38 @@ func (tabs *SubscriptionPlanTabs) UnmarshalJSON(data []byte) error {
 // could not draw, with the reason.
 func ValidateSubscriptionPlanTabsJSON(value string) error {
 	return new(SubscriptionPlanTabs).UnmarshalJSON([]byte(value))
+}
+
+// GetOrderPaymentLookupURL returns the address of the Epay provider's payment
+// records, empty when there is none.
+func GetOrderPaymentLookupURL() string {
+	// The address is written under OptionMapRWMutex by the option update path.
+	common.OptionMapRWMutex.RLock()
+	defer common.OptionMapRWMutex.RUnlock()
+	return paymentSetting.OrderPaymentLookupURL
+}
+
+// ValidateOrderPaymentLookupURL refuses an address that is not a full http or
+// https one. An empty value turns the lookup off.
+func ValidateOrderPaymentLookupURL(value string) error {
+	if value == "" {
+		return nil
+	}
+	address, err := url.Parse(value)
+	if err != nil || (address.Scheme != "http" && address.Scheme != "https") || address.Host == "" {
+		return common.NewMessage("The order payment lookup address must be empty or a full http or https address")
+	}
+	return nil
+}
+
+// ValidateOrderHistoryDays refuses a number of days the order history cannot
+// count back.
+func ValidateOrderHistoryDays(value string) error {
+	days, err := strconv.Atoi(value)
+	if err != nil || days < 0 || days > maxOrderHistoryDays {
+		return common.NewMessage("The days of order history must be a whole number from 0 to {{max}}, 0 for no limit", map[string]any{"max": maxOrderHistoryDays})
+	}
+	return nil
 }
 
 // ValidateEpaySignOption checks a change to the Epay signing settings against
