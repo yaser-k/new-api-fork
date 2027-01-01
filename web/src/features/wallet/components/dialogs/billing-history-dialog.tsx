@@ -85,6 +85,11 @@ export function BillingHistoryDialog({
   const [confirmTradeNo, setConfirmTradeNo] = useState<string | null>(null)
   const { copyToClipboard, copiedText } = useCopyToClipboard({ notify: false })
 
+  // A top-up order adds its amount to the balance. An order without an
+  // amount is a plan order: completing it grants the plan.
+  const confirmsPlanOrder =
+    records.find((record) => record.trade_no === confirmTradeNo)?.amount === 0
+
   const totalPages = Math.ceil(total / pageSize)
 
   const handleConfirmComplete = async () => {
@@ -347,9 +352,13 @@ export function BillingHistoryDialog({
           <AlertDialogHeader>
             <AlertDialogTitle>{t('Complete Order')}</AlertDialogTitle>
             <AlertDialogDescription>
-              {t(
-                'Are you sure you want to manually complete this order? The user will be credited with the corresponding quota.'
-              )}
+              {confirmsPlanOrder
+                ? t(
+                    'Are you sure you want to manually complete this order? The user will be granted the subscription plan the order is for.'
+                  )
+                : t(
+                    'Are you sure you want to manually complete this order? The user will be credited with the corresponding quota.'
+                  )}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
