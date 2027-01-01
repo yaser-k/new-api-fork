@@ -48,7 +48,7 @@ import { getPlanPrice } from '@/features/subscriptions/lib/format'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 import { usePaymentCurrencyName } from '@/hooks/use-payment-currency-name'
 import { toIntlLocale } from '@/i18n/languages'
-import { formatCurrencyFromUSD } from '@/lib/currency'
+import { formatCurrencyFromUSD, withPaymentCurrencyName } from '@/lib/currency'
 import { formatFixed, formatGregorianTitle, formatNumber } from '@/lib/format'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
@@ -63,6 +63,19 @@ interface BillingHistoryDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
 }
+
+/**
+ * Payment methods that charge in a currency of their own. Every other method
+ * is a method of the site's payment gateway, which charges in the site's
+ * payment currency.
+ */
+const OWN_CURRENCY_PAYMENT_METHODS = new Set([
+  'stripe',
+  'creem',
+  'waffo',
+  'waffo_pancake',
+  'balance',
+])
 
 export function BillingHistoryDialog({
   open,
@@ -297,7 +310,14 @@ export function BillingHistoryDialog({
                           <div className='text-sm font-semibold text-red-600'>
                             {planPrice
                               ? planPrice.format(planPrice.amount)
-                              : formatNumber(record.money, locale)}
+                              : withPaymentCurrencyName(
+                                  formatNumber(record.money, locale),
+                                  OWN_CURRENCY_PAYMENT_METHODS.has(
+                                    record.payment_method
+                                  )
+                                    ? ''
+                                    : paymentCurrencyName
+                                )}
                           </div>
                         </div>
                       </div>
