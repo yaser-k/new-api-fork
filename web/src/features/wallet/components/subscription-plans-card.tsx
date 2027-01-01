@@ -701,6 +701,12 @@ export function SubscriptionPlansCard({
                       <Button
                         variant='outline'
                         className='w-full'
+                        disabled={p.included_in_user_group}
+                        aria-describedby={
+                          p.included_in_user_group
+                            ? `plan-${plan.id}-group-included`
+                            : undefined
+                        }
                         onClick={() => {
                           setSelectedPlan(p)
                           setPurchaseOpen(true)
@@ -708,6 +714,16 @@ export function SubscriptionPlansCard({
                       >
                         {t('Subscribe Now')}
                       </Button>
+                    )}
+                    {p.included_in_user_group && (
+                      <p
+                        id={`plan-${plan.id}-group-included`}
+                        className='text-muted-foreground mt-2 text-center text-xs'
+                      >
+                        {t(
+                          "Your current group already includes this plan's group."
+                        )}
+                      </p>
                     )}
                   </CardContent>
                 </Card>
