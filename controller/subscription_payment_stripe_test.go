@@ -304,3 +304,144 @@ func TestPlanBelowBuyersGroupIsNotSold(t *testing.T) {
 		assert.EqualValues(t, 1, orders)
 	})
 }
+
+func TestPlanWithNoEndDateIsSavedOnlyWithUnitsAndNoRefill(t *testing.T) {
+	const (
+		needsUnits = "A plan with no time limit needs a total quota above 0: it ends when that quota is used up"
+		noRefill   = "A plan with no time limit cannot reset its quota: it ends when that quota is used up"
+	)
+	confirmPaymentComplianceForTest(t)
+	initModelListColumnNames(t)
+	db := openStripeCheckoutTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.UserSubscription{}, &model.Log{}))
+	require.NoError(t, model.PurgeSubscriptionPlanCache())
+	t.Cleanup(func() { assert.NoError(t, model.PurgeSubscriptionPlanCache()) })
+
+	type answer struct {
+		Success    bool            `json:"success"`
+		MessageKey string          `json:"message_key"`
+		Data       json.RawMessage `json:"data"`
+	}
+	call := func(t *testing.T, handler gin.HandlerFunc, method string, body string, prepare func(*gin.Context)) answer {
+		t.Helper()
+		recorder := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(recorder)
+		ctx.Request = httptest.NewRequest(method, "/api/subscription", strings.NewReader(body))
+		ctx.Request.Header.Set("Content-Type", "application/json")
+		if prepare != nil {
+			prepare(ctx)
+		}
+		handler(ctx)
+		var result answer
+		require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &result), recorder.Body.String())
+		return result
+	}
+	// The plan is written as the console sends it: the unit by its name.
+	planBody := func(unit string, total int, reset string) string {
+		return fmt.Sprintf(`{"plan":{"title":"Units","price_amount":10,"duration_unit":%q,"duration_value":1,"enabled":true,"total_amount":%d,"quota_reset_period":%q}}`,
+			unit, total, reset)
+	}
+	update := func(t *testing.T, id int, body string) answer {
+		return call(t, AdminUpdateSubscriptionPlan, http.MethodPut, body, func(ctx *gin.Context) {
+			ctx.Params = gin.Params{{Key: "id", Value: fmt.Sprint(id)}}
+		})
+	}
+	savedPlans := func(t *testing.T) []model.SubscriptionPlan {
+		t.Helper()
+		var plans []model.SubscriptionPlan
+		require.NoError(t, db.Order("id").Find(&plans).Error)
+		return plans
+	}
+
+	t.Run("a new plan without units is refused", func(t *testing.T) {
+		result := call(t, AdminCreateSubscriptionPlan, http.MethodPost, planBody("none", 0, "never"), nil)
+		assert.False(t, result.Success)
+		assert.Equal(t, needsUnits, result.MessageKey)
+		assert.Empty(t, savedPlans(t))
+	})
+	t.Run("a new plan that refills its units is refused", func(t *testing.T) {
+		result := call(t, AdminCreateSubscriptionPlan, http.MethodPost, planBody("none", 500, "monthly"), nil)
+		assert.False(t, result.Success)
+		assert.Equal(t, noRefill, result.MessageKey)
+		assert.Empty(t, savedPlans(t))
+	})
+
+	monthly := &model.SubscriptionPlan{Title: "Monthly", PriceAmount: 10, DurationUnit: model.SubscriptionDurationMonth,
+		DurationValue: 1, Enabled: true, QuotaResetPeriod: model.SubscriptionResetNever}
+	require.NoError(t, db.Create(monthly).Error)
+	t.Run("a plan changed to no end date without units is refused", func(t *testing.T) {
+		result := update(t, monthly.Id, planBody("none", 0, "never"))
+		assert.False(t, result.Success)
+		assert.Equal(t, needsUnits, result.MessageKey)
+		assert.Equal(t, model.SubscriptionDurationMonth, savedPlans(t)[0].DurationUnit)
+	})
+	t.Run("a plan changed to no end date with a refill is refused", func(t *testing.T) {
+		result := update(t, monthly.Id, planBody("none", 500, "daily"))
+		assert.False(t, result.Success)
+		assert.Equal(t, noRefill, result.MessageKey)
+		assert.Equal(t, model.SubscriptionDurationMonth, savedPlans(t)[0].DurationUnit)
+	})
+
+	t.Run("with units and no refill the plan is saved, changed and read back", func(t *testing.T) {
+		result := call(t, AdminCreateSubscriptionPlan, http.MethodPost, planBody("none", 500, "never"), nil)
+		require.True(t, result.Success, result.MessageKey)
+		plans := savedPlans(t)
+		require.Len(t, plans, 2)
+		assert.Equal(t, "none", plans[1].DurationUnit)
+		assert.EqualValues(t, 500, plans[1].TotalAmount)
+
+		require.True(t, update(t, plans[1].Id, planBody("none", 800, "never")).Success)
+		assert.EqualValues(t, 800, savedPlans(t)[1].TotalAmount)
+		assert.Equal(t, "none", savedPlans(t)[1].DurationUnit)
+	})
+
+	t.Run("the plan and its subscription tell a client there is no end", func(t *testing.T) {
+		plan := savedPlans(t)[1]
+		buyer := &model.User{Username: "buyer_no_end", Password: "password123", Status: common.UserStatusEnabled,
+			Group: "default", Quota: 50000000, AffCode: "buyernoend"}
+		require.NoError(t, db.Create(buyer).Error)
+		asBuyer := func(ctx *gin.Context) {
+			ctx.Set("id", buyer.Id)
+			ctx.Set("group", buyer.Group)
+		}
+
+		listed := call(t, GetSubscriptionPlans, http.MethodGet, "", asBuyer)
+		var offered []struct {
+			Plan struct {
+				Id           int    `json:"id"`
+				DurationUnit string `json:"duration_unit"`
+			} `json:"plan"`
+		}
+		require.NoError(t, common.Unmarshal(listed.Data, &offered))
+		units := map[int]string{}
+		for _, row := range offered {
+			units[row.Plan.Id] = row.Plan.DurationUnit
+		}
+		assert.Equal(t, map[int]string{monthly.Id: model.SubscriptionDurationMonth, plan.Id: "none"}, units)
+
+		bought := call(t, SubscriptionRequestBalancePay, http.MethodPost, fmt.Sprintf(`{"plan_id":%d}`, plan.Id), asBuyer)
+		require.True(t, bought.Success, bought.MessageKey)
+
+		// A date would be a positive end_time: the field is sent, and is 0.
+		type row struct {
+			Subscription map[string]any `json:"subscription"`
+		}
+		var own struct {
+			Subscriptions    []row `json:"subscriptions"`
+			AllSubscriptions []row `json:"all_subscriptions"`
+		}
+		require.NoError(t, common.Unmarshal(call(t, GetSubscriptionSelf, http.MethodGet, "", asBuyer).Data, &own))
+		var forAdmin []row
+		require.NoError(t, common.Unmarshal(call(t, AdminListUserSubscriptions, http.MethodGet, "", func(ctx *gin.Context) {
+			ctx.Params = gin.Params{{Key: "id", Value: fmt.Sprint(buyer.Id)}}
+		}).Data, &forAdmin))
+		for name, rows := range map[string][]row{"active": own.Subscriptions, "all": own.AllSubscriptions, "admin": forAdmin} {
+			require.Len(t, rows, 1, name)
+			subscription := rows[0].Subscription
+			assert.Equal(t, "active", subscription["status"], name)
+			assert.EqualValues(t, 0, subscription["end_time"], name)
+			assert.EqualValues(t, 0, subscription["next_reset_time"], name)
+			assert.EqualValues(t, 800, subscription["amount_total"], name)
+		}
+	})
+}

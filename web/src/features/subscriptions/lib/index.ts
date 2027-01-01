@@ -22,6 +22,7 @@ export {
   getUpgradeGroupName,
   formatResetPeriod,
   formatTimestamp,
+  hasNoEndDate,
 } from './format'
 export {
   getPlanFormSchema,
