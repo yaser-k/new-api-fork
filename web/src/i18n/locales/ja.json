@@ -7660,6 +7660,7 @@
     "User-Agent include (one per line)": "User-Agent include（1行に1つ）",
     "Username": "ユーザー名",
     "Username already exists or has been deleted": "このユーザー名は既に存在するか、削除済みです",
+    "Username cannot contain @": "ユーザー名に @ は使えません",
     "Username confirmation does not match": "ユーザー名の確認が一致しません",
     "Username Field": "ユーザー名フィールド",
     "Username must be {{max}} characters or fewer": "ユーザー名は {{max}} 文字以内で入力してください",

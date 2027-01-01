@@ -7660,6 +7660,7 @@
     "User-Agent include (one per line)": "User-Agent include（每行一個）",
     "Username": "用戶名",
     "Username already exists or has been deleted": "使用者名稱已存在，或已註銷",
+    "Username cannot contain @": "使用者名稱不能包含 @",
     "Username confirmation does not match": "用戶名確認不匹配",
     "Username Field": "用戶名欄位",
     "Username must be {{max}} characters or fewer": "使用者名稱長度不能超過 {{max}} 個字元",
