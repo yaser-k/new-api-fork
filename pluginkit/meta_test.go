@@ -695,6 +695,76 @@ func TestSubmitRetryStatusesManifestContract(t *testing.T) {
 	}
 }
 
+func TestSubmitDetachManifestContract(t *testing.T) {
+	for _, tc := range []struct {
+		name, metadata string
+		want           map[string]any
+		wantError      string
+	}{
+		{"null", `submitDetach:null,`, nil, "submitDetach must be an object"},
+		{"not an object", `submitDetach:[10,900],`, nil, "submitDetach must be an object"},
+		{"no afterSeconds", `submitDetach:{timeoutSeconds:900},`, nil, "submitDetach.afterSeconds"},
+		{"no timeoutSeconds", `submitDetach:{afterSeconds:10},`, nil, "submitDetach.timeoutSeconds"},
+		{"zero afterSeconds", `submitDetach:{afterSeconds:0,timeoutSeconds:900},`, nil, "submitDetach.afterSeconds"},
+		{"afterSeconds beyond 120", `submitDetach:{afterSeconds:121,timeoutSeconds:900},`, nil, "submitDetach.afterSeconds"},
+		{"a fraction of a second", `submitDetach:{afterSeconds:1.5,timeoutSeconds:900},`, nil, "submitDetach.afterSeconds"},
+		{"a number as text", `submitDetach:{afterSeconds:"10",timeoutSeconds:900},`, nil, "submitDetach.afterSeconds"},
+		{"a timeout no longer than the answer", `submitDetach:{afterSeconds:10,timeoutSeconds:10},`, nil, "submitDetach.timeoutSeconds"},
+		{"timeoutSeconds beyond 1800", `submitDetach:{afterSeconds:10,timeoutSeconds:1801},`, nil, "submitDetach.timeoutSeconds"},
+		{"an unknown member", `submitDetach:{afterSeconds:10,timeoutSeconds:900,retries:1},`, nil, "retries"},
+		{"omitted", "", nil, ""},
+		{"smallest", `submitDetach:{afterSeconds:1,timeoutSeconds:2},`, map[string]any{"afterSeconds": 1.0, "timeoutSeconds": 2.0}, ""},
+		{"largest", `submitDetach:{afterSeconds:120,timeoutSeconds:1800},`, map[string]any{"afterSeconds": 120.0, "timeoutSeconds": 1800.0}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plugin, err := CompilePlugin(routingTestPluginSource("submit-detach", 0, `["model"]`, tc.metadata, ""), Options{})
+			if tc.wantError != "" {
+				require.ErrorContains(t, err, tc.wantError)
+				return
+			}
+			require.NoError(t, err)
+			require.NoError(t, ValidateV1Meta(plugin.Meta))
+			encoded, err := json.Marshal(plugin.Meta.Clone())
+			require.NoError(t, err)
+			var manifest map[string]any
+			require.NoError(t, json.Unmarshal(encoded, &manifest))
+			if tc.want == nil {
+				assert.NotContains(t, manifest, "submitDetach")
+			} else {
+				assert.Equal(t, tc.want, manifest["submitDetach"])
+			}
+		})
+	}
+}
+
+func TestSubmitOversizedReplyManifestContract(t *testing.T) {
+	for _, tc := range []struct {
+		metadata string
+		want     any
+		valid    bool
+	}{
+		{`submitOversizedReply:"true",`, nil, false},
+		{`submitOversizedReply:null,`, nil, false},
+		{"", nil, true},
+		{`submitOversizedReply:false,`, nil, true},
+		{`submitOversizedReply:true,`, true, true},
+	} {
+		t.Run(tc.metadata, func(t *testing.T) {
+			plugin, err := CompilePlugin(routingTestPluginSource("oversized-reply", 0, `["model"]`, tc.metadata, ""), Options{})
+			if !tc.valid {
+				require.ErrorContains(t, err, "submitOversizedReply must be a boolean")
+				return
+			}
+			require.NoError(t, err)
+			encoded, err := json.Marshal(plugin.Meta)
+			require.NoError(t, err)
+			var manifest map[string]any
+			require.NoError(t, json.Unmarshal(encoded, &manifest))
+			assert.Equal(t, tc.want, manifest["submitOversizedReply"])
+		})
+	}
+}
+
 func TestSubmitResponseTypesContract(t *testing.T) {
 	for _, tc := range []struct {
 		name, metadata, hook string

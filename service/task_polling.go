@@ -112,6 +112,10 @@ func sweepTimedOutTasks(ctx context.Context) {
 	timedOutCount := 0
 
 	for _, task := range tasks {
+		if task.PrivateData.SubmitDeadline > now {
+			// Its submission may still be running.
+			continue
+		}
 		isLegacy := task.SubmitTime > 0 && task.SubmitTime < model.TaskRefundLegacyCutoff
 
 		oldStatus := task.Status
@@ -176,6 +180,16 @@ func RunTaskPollingOnce(ctx context.Context, report func(processed, total int)) 
 	summary.UnfinishedTasks = len(allTasks)
 	platformTask := make(map[constant.TaskPlatform][]*model.Task)
 	for _, t := range allTasks {
+		// The upstream has no job to query while the submission itself runs.
+		// After its deadline nobody is left to end the task.
+		if deadline := t.PrivateData.SubmitDeadline; deadline != 0 {
+			if deadline <= time.Now().Unix() {
+				if _, err := failSubmittedTask(ctx, t, "Task timed out"); err != nil {
+					logger.LogError(ctx, common.LogText("failed to end task %s after its submission deadline: %v", t.TaskID, err))
+				}
+			}
+			continue
+		}
 		platformTask[t.Platform] = append(platformTask[t.Platform], t)
 	}
 
