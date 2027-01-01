@@ -77,6 +77,22 @@ func ConsumeCodeWithKey(key string, code string, purpose string) bool {
 	return true
 }
 
+// RestoreCodeWithKey puts back a code that ConsumeCodeWithKey took for an
+// attempt that then failed, so the code stays usable for another try. A code
+// issued for the key since then is kept instead.
+func RestoreCodeWithKey(key string, code string, purpose string) {
+	verificationMutex.Lock()
+	defer verificationMutex.Unlock()
+	mapKey := purpose + key
+	if value, okay := verificationMap[mapKey]; okay && int(time.Since(value.time).Seconds()) < VerificationValidMinutes*60 {
+		return
+	}
+	verificationMap[mapKey] = verificationValue{
+		code: code,
+		time: time.Now(),
+	}
+}
+
 func DeleteKey(key string, purpose string) {
 	verificationMutex.Lock()
 	defer verificationMutex.Unlock()
