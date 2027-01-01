@@ -660,6 +660,41 @@ func TestUpstreamsManifestContract(t *testing.T) {
 	}
 }
 
+func TestSubmitRetryStatusesManifestContract(t *testing.T) {
+	for _, tc := range []struct {
+		name, metadata string
+		valid          bool
+		retried        []int
+	}{
+		{"omitted retries nothing", "", true, nil},
+		{"listed server errors", `submitIdempotent:false,submitRetryStatuses:[500,503],`, true, []int{500, 503}},
+		{"client error", `submitRetryStatuses:[429],`, false, nil},
+		{"beyond 599", `submitRetryStatuses:[600],`, false, nil},
+		{"duplicate", `submitRetryStatuses:[503,503],`, false, nil},
+		{"not an integer", `submitRetryStatuses:["503"],`, false, nil},
+		{"too many", `submitRetryStatuses:[500,501,502,503,504,505,506,507,508,509,510,511,512,513,514,515,516],`, false, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plugin, err := CompilePlugin(routingTestPluginSource("retry-statuses", 0, `["model"]`, tc.metadata, ""), Options{})
+			if !tc.valid {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "submitRetryStatuses")
+				return
+			}
+			require.NoError(t, err)
+			require.NoError(t, ValidateV1Meta(plugin.Meta))
+			for _, status := range []int{500, 502, 503, 504} {
+				assert.Equal(t, slices.Contains(tc.retried, status), plugin.Meta.RetriesSubmitStatus(status), status)
+			}
+			clone := plugin.Meta.Clone()
+			if len(clone.SubmitRetryStatuses) > 0 {
+				clone.SubmitRetryStatuses[0] = 599
+				assert.Equal(t, tc.retried, plugin.Meta.SubmitRetryStatuses, "a clone owns its statuses")
+			}
+		})
+	}
+}
+
 func TestSubmitResponseTypesContract(t *testing.T) {
 	for _, tc := range []struct {
 		name, metadata, hook string
