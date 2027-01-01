@@ -9,6 +9,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -320,6 +321,7 @@ func newDetachGateway(t *testing.T, db *gorm.DB, funding string, unit time.Durat
 		}
 	}, middleware.PrepareTaskPluginRoute(), middleware.Distribute(), RelayTask)
 	router.GET("/v1/videos/:task_id", middleware.TokenAuth(), middleware.Distribute(), RelayTaskFetch)
+	router.GET("/v1/video/generations/:task_id", middleware.TokenAuth(), middleware.Distribute(), RelayTaskFetch)
 	router.GET("/v1/responses/:response_id", middleware.TokenAuth(), RetrieveTaskPluginResponse)
 	gateway.server = httptest.NewServer(router)
 	t.Cleanup(func() {
@@ -572,6 +574,77 @@ func TestTaskSubmitDetachKeepsAnswersInsideTheWindow(t *testing.T) {
 			})
 		}
 	}
+}
+
+// The client of a refused submission reads one sentence. Everything else an
+// answer decides and records is as it was: the status, the code, the retry on
+// the second channel, the text of a 429 and the whole answer in the
+// administrator's part of the log rows.
+func TestTaskSubmitDetachAnswersARefusalWithASentence(t *testing.T) {
+	db := setupDetachDatabase(t)
+	constant.ErrorLogEnabled = true
+	refusal := func(status int) (detachReply, string) {
+		body := fmt.Sprintf(`{"error":{"type":"api_error","message":"No route completed request %d."},"route":"internal-7"}`, status)
+		return detachReply{status: status, body: body}, body
+	}
+	logged := func(t *testing.T, gateway *detachGateway) []string {
+		t.Helper()
+		var texts []string
+		require.NoError(t, db.Model(&model.Log{}).Where("user_id = ? AND type = ?", gateway.user.Id, model.LogTypeError).Order("id").Pluck("other", &texts).Error)
+		for i, other := range texts {
+			texts[i] = gjson.Get(other, "admin_info.reject_reason").Str
+		}
+		return texts
+	}
+	for _, tc := range []struct {
+		status, attempts int
+		message          string
+	}{
+		{http.StatusBadRequest, 1, "No route completed request 400."},
+		{http.StatusPaymentRequired, 2, "No route completed request 402."},
+		{http.StatusTooManyRequests, 2, ""},
+		{http.StatusServiceUnavailable, 2, "No route completed request 503."},
+	} {
+		t.Run(strconv.Itoa(tc.status), func(t *testing.T) {
+			gateway := newDetachGateway(t, db, "wallet", detachWindow, false)
+			reply, body := refusal(tc.status)
+			answers := gateway.sendVideo(t.Context())
+			for range tc.attempts {
+				gateway.upstream.next(t).reply <- reply
+			}
+			answer := awaitDetachAnswer(t, answers)
+			assert.Equal(t, tc.status, answer.status, answer.body)
+			want := tc.message
+			if tc.status == http.StatusTooManyRequests {
+				want = i18n.Translate("en", i18n.MsgRelayGroupUpstreamSaturated)
+			}
+			assert.JSONEq(t, fmt.Sprintf(`{"code":"fail_to_fetch_task","message":%q,"data":null}`, want), answer.body)
+			assert.EqualValues(t, tc.attempts, gateway.upstream.generations.Load())
+			rows := logged(t, gateway)
+			require.Len(t, rows, tc.attempts)
+			for _, row := range rows {
+				assert.Contains(t, row, body)
+			}
+			gateway.awaitBalance(t, detachBalance{Wallet: gateway.initial, Token: gateway.initial})
+		})
+	}
+	t.Run("accepted by the second channel", func(t *testing.T) {
+		gateway := newDetachGateway(t, db, "wallet", detachWindow, false)
+		reply, body := refusal(http.StatusServiceUnavailable)
+		answers := gateway.sendVideo(t.Context())
+		first := gateway.upstream.next(t)
+		first.reply <- reply
+		second := gateway.upstream.next(t)
+		second.reply <- detachVideo(5)
+		answer := awaitDetachAnswer(t, answers)
+		assert.Equal(t, http.StatusOK, answer.status, answer.body)
+		assert.Equal(t, "completed", gjson.Get(answer.body, "status").Str, answer.body)
+		assert.NotEqual(t, first.key, second.key)
+		rows := logged(t, gateway)
+		require.Len(t, rows, 1)
+		assert.Contains(t, rows[0], body)
+		gateway.awaitBalance(t, gateway.charged(5, [2]int{model.LogTypeConsume, detachQuota(5)}))
+	})
 }
 
 // A submission that ends without a stored task costs nothing, and nobody goes

@@ -5,6 +5,9 @@ type TaskPlatform string
 const (
 	TaskPlatformSuno       TaskPlatform = "suno"
 	TaskPlatformMidjourney              = "mj"
+	// TaskPlatformPublic is the platform a customer reads on a task a plugin
+	// or a channel type served: the platform itself names the provider.
+	TaskPlatformPublic TaskPlatform = "task"
 )
 
 const (

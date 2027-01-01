@@ -17,9 +17,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import assert from 'node:assert/strict'
+
 import { describe, test } from 'vitest'
 
-import { resolveTaskDetailAccess } from '../lib/task-details'
+import {
+  resolveTaskDetailAccess,
+  resolveTaskPlatform,
+} from '../lib/task-details'
 import type { TaskLog } from '../types'
 
 const task: TaskLog = {
@@ -74,5 +78,17 @@ describe('task detail access', () => {
       upstreamTaskId: 'upstream-private',
       nodeName: 'node-a',
     })
+  })
+})
+
+describe('task platform', () => {
+  test('is shown when the log names one', () => {
+    assert.equal(resolveTaskPlatform(task), 'document-parser')
+    assert.equal(resolveTaskPlatform({ ...task, platform: 'suno' }), 'suno')
+  })
+
+  test('is left out of a customer view, which names no provider', () => {
+    assert.equal(resolveTaskPlatform({ ...task, platform: 'task' }), undefined)
+    assert.equal(resolveTaskPlatform({ ...task, platform: '' }), undefined)
   })
 })

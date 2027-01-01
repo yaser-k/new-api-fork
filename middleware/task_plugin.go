@@ -239,9 +239,8 @@ func PrepareTaskPluginRoute() gin.HandlerFunc {
 			resolvedBodyText json.RawMessage
 			queries          []taskPluginQuery
 			collectQuery     bool
-			failures         []string
+			refusals         pluginruntime.PluginRefusals
 		)
-		rejectedPlugins := make(map[string][]string)
 		for _, candidate := range eligible {
 			candidateContext := requestContext
 			candidateContext.Params = pluginruntime.RouteParams(c.Params, candidate.Route)
@@ -263,7 +262,8 @@ func PrepareTaskPluginRoute() gin.HandlerFunc {
 				bodyText json.RawMessage
 				intent   taskPluginRouteIntent
 				reason   string
-				detail   string
+				detail   string // for the server log
+				refusal  = pluginruntime.UnexplainedRefusal
 			)
 			// The list names declared models; a case variant or a channel
 			// alias of a listed model is allowed with it.
@@ -272,15 +272,19 @@ func PrepareTaskPluginRoute() gin.HandlerFunc {
 				_, _, allowed = model.ResolveTaskPluginModel(pinned.Generation, claimedModel, candidate.Route.Models)
 			}
 			if !allowed {
-				reason, detail = "model_not_allowed", fmt.Sprintf("model %q is not allowed on this route", claimedModel)
+				detail = fmt.Sprintf("model %q is not allowed on this route", claimedModel)
+				reason, refusal = "model_not_allowed", detail
 			} else {
 				decoded, callErr := candidate.Plugin.CallRouteDecode(c.Request.Context(), 0, candidate.Route.Decode, candidateContext)
 				if callErr != nil {
-					reason, detail = "hook_failed", taskPluginHookDetail(callErr)
+					reason, detail, refusal = "hook_failed", callErr.Error(), pluginruntime.RefusalReason(callErr)
 				} else {
 					result = decoded.Result
 					bodyText = decoded.RequestBodyText
 					intent, reason, detail = checkTaskPluginRouteIntent(pinned.Generation, candidate, decoded.Value)
+					if reason == "model_not_owned" || reason == "resolved_model_not_allowed" {
+						refusal = detail
+					}
 				}
 			}
 			if reason == "" && intent.kind == string(pluginruntime.RouteTypeQuery) {
@@ -293,9 +297,6 @@ func PrepareTaskPluginRoute() gin.HandlerFunc {
 				continue
 			}
 			if reason != "" {
-				if detail == "" {
-					detail = "Invalid request"
-				}
 				logger.LogWarn(
 					c,
 					common.LogText("task_plugin subsystem=route event=prepare_rejected generation=%d plugin=%q stage=resolve_request reason=%s err=%q elapsed_ms=%d",
@@ -305,10 +306,7 @@ func PrepareTaskPluginRoute() gin.HandlerFunc {
 						detail,
 						time.Since(hookStarted).Milliseconds()),
 				)
-				if _, seen := rejectedPlugins[detail]; !seen {
-					failures = append(failures, detail)
-				}
-				rejectedPlugins[detail] = append(rejectedPlugins[detail], candidate.Plugin.Meta.Key)
+				refusals.Add(candidate.Plugin.Meta.Key, refusal)
 				continue
 			}
 			accepted = append(accepted, candidate)
@@ -350,14 +348,10 @@ func PrepareTaskPluginRoute() gin.HandlerFunc {
 			return
 		}
 		if len(accepted) == 0 {
-			if len(eligible) > 1 {
-				for index, detail := range failures {
-					failures[index] = strings.Join(rejectedPlugins[detail], ", ") + ": " + detail
-				}
-			}
-			abortTaskPluginRouteErrorDetail(c, http.StatusBadRequest, strings.Join(failures, "; "))
+			abortTaskPluginRouteErrorDetail(c, http.StatusBadRequest, refusals.String())
 			return
 		}
+		c.Set(pluginruntime.ContextKeyPluginRefusals, &refusals)
 
 		owner := accepted[0]
 		pinned.Plugin, pinned.Route, pinned.Candidates = owner.Plugin, owner.Route, accepted
@@ -892,8 +886,7 @@ func PrepareTaskPluginEndpoint() gin.HandlerFunc {
 		accepted := make([]pluginruntime.ProtocolBinding, 0, len(candidates))
 		var resolved map[string]any
 		var resolvedBodyText json.RawMessage
-		var failures []string
-		rejectedPlugins := make(map[string][]string)
+		var refusals pluginruntime.PluginRefusals
 		for _, candidate := range candidates {
 			candidateContext := protocolContext
 			candidateContext.Protocol = candidate.Protocol
@@ -906,10 +899,7 @@ func PrepareTaskPluginEndpoint() gin.HandlerFunc {
 			reason := ""
 			if callErr != nil {
 				reason = "hook_failed"
-				detail = taskPluginHookDetail(callErr)
-				if detail == "" {
-					detail = "Invalid task protocol request"
-				}
+				detail = callErr.Error()
 			} else if !resultOK {
 				reason = "result_not_object"
 				detail = taskPluginInvalidRouteResult
@@ -926,10 +916,7 @@ func PrepareTaskPluginEndpoint() gin.HandlerFunc {
 			if detail != "" {
 				logger.LogWarn(c, common.LogText("task_plugin subsystem=endpoint event=prepare_rejected generation=%d plugin=%q stage=parse_request reason=%s err=%q elapsed_ms=%d",
 					pinned.Generation.Number, candidate.Plugin.Meta.Key, reason, detail, time.Since(hookStarted).Milliseconds()))
-				if _, seen := rejectedPlugins[detail]; !seen {
-					failures = append(failures, detail)
-				}
-				rejectedPlugins[detail] = append(rejectedPlugins[detail], candidate.Plugin.Meta.Key)
+				refusals.Add(candidate.Plugin.Meta.Key, pluginruntime.RefusalReason(callErr))
 				continue
 			}
 			accepted = append(accepted, candidate)
@@ -940,14 +927,10 @@ func PrepareTaskPluginEndpoint() gin.HandlerFunc {
 			}
 		}
 		if len(accepted) == 0 {
-			if len(candidates) > 1 {
-				for index, detail := range failures {
-					failures[index] = strings.Join(rejectedPlugins[detail], ", ") + ": " + detail
-				}
-			}
-			abortWithOpenAiMessage(c, http.StatusBadRequest, strings.Join(failures, "; "))
+			abortWithOpenAiMessage(c, http.StatusBadRequest, refusals.String())
 			return
 		}
+		c.Set(pluginruntime.ContextKeyPluginRefusals, &refusals)
 		pinned.Candidates = accepted
 		pinned.Plugin = accepted[0].Plugin
 		pinned.Protocol = accepted[0].Protocol
@@ -967,7 +950,7 @@ func PrepareTaskPluginEndpoint() gin.HandlerFunc {
 						pinned.Generation.Number,
 						pinned.Plugin.Meta.Key),
 				)
-				abortWithOpenAiMessage(c, http.StatusBadRequest, taskPluginInvalidRouteResult)
+				abortWithOpenAiMessage(c, http.StatusBadRequest, pluginruntime.UnexplainedRefusal)
 				return
 			}
 		}
@@ -1738,16 +1721,9 @@ func RespondTaskPluginError(c *gin.Context, taskErr *dto.TaskError) bool {
 	if taskErr == nil {
 		return false
 	}
-	pinnedValue, exists := c.Get(pluginruntime.ContextKeyPinnedRoute)
-	pinned, ok := pinnedValue.(pluginruntime.PinnedRoute)
-	if !exists || !ok || pinned.Plugin == nil {
+	sanitized, pinned, ok := PublicTaskPluginError(c, taskErr)
+	if !ok {
 		return false
-	}
-	sanitized := sanitizedTaskPluginError(taskErr.StatusCode, taskErr.Message)
-	if requestplugin.Stopped(taskErr) {
-		// A request plugin's stop keeps its code and message, as on chat
-		// routes.
-		sanitized.Code, sanitized.Message, sanitized.Retryable = taskErr.Code, common.PublicErrorText(taskErr.Message), false
 	}
 	sanitized.RequestID = c.GetString(common.RequestIdKey)
 	hasRenderer, err := pinned.Plugin.Engine.HasCallablePath(c.Request.Context(), "native", "error")
@@ -1787,6 +1763,22 @@ func RespondTaskPluginError(c *gin.Context, taskErr *dto.TaskError) bool {
 	)
 	writeTaskPluginError(c, sanitized)
 	return true
+}
+
+// PublicTaskPluginError is what the client of a plugin's native route is told
+// of taskErr, and the route; ok is false on any other route.
+func PublicTaskPluginError(c *gin.Context, taskErr *dto.TaskError) (public dto.TaskPluginError, pinned pluginruntime.PinnedRoute, ok bool) {
+	pinned, _ = common.GetContextKeyType[pluginruntime.PinnedRoute](c, pluginruntime.ContextKeyPinnedRoute)
+	if pinned.Plugin == nil {
+		return public, pinned, false
+	}
+	public = sanitizedTaskPluginError(taskErr.StatusCode, taskErr.Message)
+	if requestplugin.Stopped(taskErr) {
+		// A request plugin's stop keeps its code and message, as on chat
+		// routes.
+		public.Code, public.Message, public.Retryable = taskErr.Code, common.PublicErrorText(taskErr.Message), false
+	}
+	return public, pinned, true
 }
 
 func abortTaskPluginRouteError(c *gin.Context, status int) {
@@ -1843,6 +1835,38 @@ func sanitizedTaskPluginError(status int, detail string) dto.TaskPluginError {
 		taskErr.Message = common.PublicErrorText(detail)
 	}
 	return taskErr
+}
+
+// RefuseTaskPlugin notes that the pinned plugin refused the request before
+// anything was sent for it. The plugin's channels stop to qualify; the next
+// channel selected pins the plugin it executes.
+func RefuseTaskPlugin(c *gin.Context, reason string) {
+	refusals, exists := common.GetContextKeyType[*pluginruntime.PluginRefusals](c, pluginruntime.ContextKeyPluginRefusals)
+	if !exists {
+		refusals = &pluginruntime.PluginRefusals{}
+		c.Set(pluginruntime.ContextKeyPluginRefusals, refusals)
+	}
+	refusals.Add(c.GetString("expected_task_plugin_key"), reason)
+	if next := nextTaskPluginCandidate(c, refusals); next != "" {
+		service.AppendTaskPluginIdentityFilter(c, next)
+	}
+}
+
+// TaskPluginMovesOn reports whether the pinned plugin refused the request
+// while another plugin that may execute it did not.
+func TaskPluginMovesOn(c *gin.Context) bool {
+	refusals, _ := common.GetContextKeyType[*pluginruntime.PluginRefusals](c, pluginruntime.ContextKeyPluginRefusals)
+	return refusals.Has(c.GetString("expected_task_plugin_key")) && nextTaskPluginCandidate(c, refusals) != ""
+}
+
+func nextTaskPluginCandidate(c *gin.Context, refusals *pluginruntime.PluginRefusals) string {
+	_, candidates := pinnedCandidatePlugins(c)
+	for _, candidate := range candidates {
+		if candidate != nil && !refusals.Has(candidate.Meta.Key) {
+			return candidate.Meta.Key
+		}
+	}
+	return ""
 }
 
 func taskPluginHookDetail(err error) string {

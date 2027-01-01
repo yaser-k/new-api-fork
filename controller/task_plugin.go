@@ -1229,35 +1229,40 @@ func SyncTaskPlugins() {
 }
 
 // validateTaskPluginModels checks a TaskPluginModels value: it must parse,
-// and an added model may not be one, in any letter case, that a plugin
-// declares or that the value adds to another plugin, so every added model
-// is served by the plugin it is added to.
+// and an added model may not be one, in any letter case, that its plugin
+// declares, nor one another plugin declares or adds in another spelling.
+// The same spelling is shared with that plugin, so every added model is
+// served by the plugin it is added to.
 func validateTaskPluginModels(raw string) error {
 	models, err := setting.ParseTaskPluginModels(raw)
 	if err != nil {
 		return err
 	}
 	generation := jsplugin.DefaultRegistry.Generation()
-	declared := make(map[string]string)
+	type spelling struct{ name, plugin string }
+	spellings := make(map[string]spelling)
 	for _, plugin := range generation.Plugins() {
 		if !plugin.Meta.HasTaskPart() {
 			continue
 		}
 		for _, name := range plugin.Meta.Models {
-			declared[jsplugin.ASCIIFold(name)] = plugin.Meta.Key
+			spellings[jsplugin.ASCIIFold(name)] = spelling{name, plugin.Meta.Key}
 		}
 	}
-	added := make(map[string]string)
 	for _, key := range slices.Sorted(maps.Keys(models)) {
+		var declared []string
+		if plugin, ok := generation.Get(key); ok && plugin.Meta.HasTaskPart() {
+			declared = plugin.Meta.Models
+		}
 		for _, name := range models[key] {
 			folded := jsplugin.ASCIIFold(name)
-			if owner, ok := declared[folded]; ok {
-				return fmt.Errorf("plugin %s: model %q is declared by plugin %s", key, name, owner)
+			if slices.ContainsFunc(declared, func(own string) bool { return jsplugin.ASCIIFold(own) == folded }) {
+				return fmt.Errorf("plugin %s: model %q is declared by plugin %s", key, name, key)
 			}
-			if owner, ok := added[folded]; ok {
-				return fmt.Errorf("plugin %s: model %q is also added to plugin %s", key, name, owner)
+			if other, ok := spellings[folded]; ok && other.name != name {
+				return fmt.Errorf("plugin %s: model %q is spelled %q by plugin %s", key, name, other.name, other.plugin)
 			}
-			added[folded] = key
+			spellings[folded] = spelling{name, key}
 		}
 	}
 	return nil

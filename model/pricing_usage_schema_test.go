@@ -3,6 +3,7 @@ package model
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -535,6 +536,112 @@ func TestModelPricingIssuesFollowPluginChanges(t *testing.T) {
 	issues, err = GetModelPricingIssues("issue-beta")
 	require.NoError(t, err)
 	assert.Empty(t, issues)
+
+	// Alpha still charges the model-level price beside Beta's own: a warning,
+	// as the two may be meant to differ. Only the inheriting provider has it.
+	inherited := ModelPricingIssue{ModelName: "issue-shared", PluginKey: "issue-alpha", PluginName: "Alpha", Reason: "inherited"}
+	issues, err = GetModelPricingIssues("issue-alpha")
+	require.NoError(t, err)
+	assert.Contains(t, issues, inherited)
+	assert.Equal(t, []ModelPricingIssue{inherited}, slices.DeleteFunc(ownIssues(), func(issue ModelPricingIssue) bool { return issue.ModelName != "issue-shared" }))
+
+	// Prices of their own for both, or for neither, are no warning.
+	savePricing(map[string]string{
+		billing_setting.PluginBillingExprOption: `{"issue-alpha::issue-shared":"u(\"seconds\") * 0.3","issue-beta::issue-shared":"u(\"credits\") * 2"}`,
+	})
+	assert.NotContains(t, ownIssues(), inherited)
+	require.NoError(t, jsplugin.DefaultRegistry.Unregister("issue-beta"))
+	savePricing(map[string]string{billing_setting.PluginBillingExprOption: `{}`})
+	assert.NotContains(t, ownIssues(), inherited)
+}
+
+// A shared model's public price expression is the whole public price: the
+// public row names no provider, while administrators see each provider's own
+// price. The usage schema that labels it is the one that reads the most of its
+// tiers, the first in key order among equals, whichever plugin loaded first.
+func TestPublicPricingOfASharedModelNamesNoProvider(t *testing.T) {
+	const name = "public-shared-model"
+	const inherited = `tier("base", u("seconds") * 0.4)`
+	const own = `tier("own", u("seconds") * 0.7)`
+	plain := `tier("public", u("seconds") * 0.6)`
+	tiered := `u("resolution") == "1080p" ? tier("hd", u("seconds") * 0.9) : tier("sd", u("seconds") * 0.5)`
+	schemas := map[string]string{
+		"public-shared-alpha": `{seconds:{type:"number",unit:"second"},resolution:{enum:["720P","1080P"]}}`,
+		"public-shared-beta":  `{seconds:{type:"number",unit:"second"},resolution:{enum:["720p","1080p"]}}`,
+	}
+	resetPricingEndpointTestTables(t)
+	saved := config.GlobalConfig.ExportAllConfigs()
+	t.Cleanup(func() { require.NoError(t, config.GlobalConfig.LoadFromDB(saved)) })
+	insertPricingEndpointChannel(t, 931, constant.ChannelTypeTaskPlugin, dto.ChannelOtherSettings{})
+	insertPricingEndpointAbility(t, 931, name)
+	load := func(keys ...string) {
+		for _, key := range keys {
+			require.NoError(t, jsplugin.DefaultRegistry.Unregister(key))
+		}
+		for _, key := range keys {
+			source := strings.ReplaceAll(strings.ReplaceAll(pricingUsagePluginSource("1.0.0", schemas[key]), "pricing-usage-probe", key), "pricing-usage-model", name)
+			_, err := jsplugin.DefaultRegistry.Register(source, jsplugin.Options{})
+			require.NoError(t, err)
+			t.Cleanup(func() { jsplugin.DefaultRegistry.Unregister(key) })
+		}
+	}
+	price := func(public string) (admin, viewer Pricing) {
+		options := map[string]string{
+			"billing_setting.billing_mode":          `{"` + name + `":"tiered_expr"}`,
+			"billing_setting.billing_expr":          `{"` + name + `":` + strconv.Quote(inherited) + `}`,
+			billing_setting.PluginBillingExprOption: `{"public-shared-beta::` + name + `":` + strconv.Quote(own) + `}`,
+			"billing_setting.public_expr":           `{}`,
+		}
+		if public != "" {
+			options["billing_setting.public_expr"] = `{"` + name + `":` + strconv.Quote(public) + `}`
+		}
+		require.NoError(t, config.GlobalConfig.LoadFromDB(options))
+		InvalidatePricingCache()
+		return pricingByModel(GetPricing())[name], pricingByModel(GetPublicPricing())[name]
+	}
+	for _, order := range [][]string{{"public-shared-alpha", "public-shared-beta"}, {"public-shared-beta", "public-shared-alpha"}} {
+		t.Run(order[0]+" first", func(t *testing.T) {
+			load(order...)
+			for _, tc := range []struct {
+				name, public, schema string
+				tiers                []float64
+			}{
+				{"one price", plain, "720P", []float64{0.6}},
+				{"a price by resolution", tiered, "720p", []float64{0.9, 0.5}},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					admin, viewer := price(tc.public)
+					require.Len(t, admin.BillingPluginVariants, 2)
+					assert.Equal(t, inherited, admin.BillingPluginVariants[0].BillingExpr)
+					assert.Equal(t, own, admin.BillingPluginVariants[1].BillingExpr)
+					assert.Equal(t, tc.public, admin.PublicExpr)
+					assert.Empty(t, viewer.BillingPluginVariants)
+					assert.Equal(t, tc.public, viewer.BillingExpr)
+					assert.Contains(t, viewer.BillingUsageSchema["resolution"].Enum, tc.schema, "the schema that labels the price")
+					encoded, err := common.Marshal(viewer)
+					require.NoError(t, err)
+					assert.NotContains(t, string(encoded), "public-shared-alpha")
+					assert.NotContains(t, string(encoded), "public-shared-beta")
+
+					row := GroupPricingFor([]Pricing{viewer}, map[string]float64{"default": 2}, []string{"default"}, "default", time.Now())[0]
+					assert.True(t, row.TaskBilling)
+					var prices []float64
+					for _, tier := range row.GroupPrices["default"].TaskTiers {
+						require.Len(t, tier.UnitPrices, 1)
+						prices = append(prices, tier.UnitPrices[0].Price/2)
+					}
+					assert.Equal(t, tc.tiers, prices, "the public price is listed whole")
+				})
+			}
+			t.Run("without a public expression", func(t *testing.T) {
+				admin, viewer := price("")
+				assert.Equal(t, admin, viewer)
+				require.Len(t, viewer.BillingPluginVariants, 2)
+				assert.Equal(t, "public-shared-alpha", viewer.BillingPluginVariants[0].PluginKey)
+				assert.Equal(t, own, viewer.BillingPluginVariants[1].BillingExpr)
+			})
+		})
+	}
 }
 
 // The full snapshot lists a built-in price, with its expression as the editor

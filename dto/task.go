@@ -14,6 +14,10 @@ type TaskError struct {
 	LocalError bool               `json:"-"`
 	Error      error              `json:"-"`
 	Upstream   *TaskUpstreamError `json:"-"`
+	// PluginRefusal marks a request the plugin's own hooks refused before
+	// anything was sent for it. Message is then the client's reason and Error
+	// the whole failure.
+	PluginRefusal bool `json:"-"`
 }
 
 type TaskData interface {
