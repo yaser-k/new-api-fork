@@ -16,14 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import {
-  ChevronRight,
-  Gauge,
-  KeyRound,
-  ScrollText,
-  Sigma,
-  Zap,
-} from 'lucide-react'
+import { ChevronRight, KeyRound, ScrollText, Sigma, Zap } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { BundledLanguage } from 'shiki/bundle/web'
@@ -40,14 +33,24 @@ import { Badge } from '@/components/ui/badge'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useStatus } from '@/hooks/use-status'
 
-import { pricingGroupLabel } from '../lib/group-labels'
 import {
-  buildRateLimits,
+  buildVideoSample,
+  curlBody,
+  exampleMembers,
+  pythonItems,
+  pythonLiteral,
+  sampleText,
+  scriptLiteral,
+  scriptMembers,
+  type Lang,
+  type SampleContext,
+} from '../lib/api-samples'
+import {
   buildSupportedParameters,
-  formatRateLimit,
   type SupportedParameter,
 } from '../lib/mock-stats'
 import { replaceModelInPath } from '../lib/model-helpers'
+import { pricedResolutions } from '../lib/task-price-display'
 import type { PricingModel } from '../types'
 
 // ---------------------------------------------------------------------------
@@ -57,9 +60,8 @@ import type { PricingModel } from '../types'
 // Each sample is keyed by language and endpoint type. The endpoint type comes
 // from the model's `supported_endpoint_types`; we render samples only for the
 // types the model actually supports. This keeps copy-pasted code accurate and
-// provider-shaped (OpenAI vs Anthropic vs Gemini, etc.).
-
-type Lang = 'curl' | 'python' | 'typescript' | 'javascript'
+// provider-shaped (OpenAI vs Anthropic vs Gemini, etc.). A video model has no
+// `openai-response` sample: that one is a chat question, which it refuses.
 
 const LANG_LABELS: Record<Lang, string> = {
   curl: 'cURL',
@@ -75,12 +77,61 @@ const LANG_HIGHLIGHT: Record<Lang, BundledLanguage> = {
   javascript: 'javascript',
 }
 
-type SampleContext = {
-  baseUrl: string
-  apiKeyEnv: string
-  modelName: string
-  endpointType: string
-  endpointPath: string
+// The scalar arguments that the method of each type's Python SDK takes. It
+// refuses any other name, so the rest of an example goes into extra_body.
+const PYTHON_ARGUMENTS: Record<string, string[]> = {
+  openai: [
+    'frequency_penalty',
+    'logprobs',
+    'max_completion_tokens',
+    'max_tokens',
+    'n',
+    'parallel_tool_calls',
+    'presence_penalty',
+    'reasoning_effort',
+    'seed',
+    'stop',
+    'stream',
+    'temperature',
+    'top_logprobs',
+    'top_p',
+    'user',
+  ],
+  'openai-response': [
+    'instructions',
+    'max_output_tokens',
+    'parallel_tool_calls',
+    'stream',
+    'temperature',
+    'top_p',
+    'user',
+  ],
+  anthropic: ['stream', 'system', 'temperature', 'top_k', 'top_p'],
+  embeddings: ['dimensions', 'encoding_format', 'user'],
+  'image-generation': [
+    'n',
+    'quality',
+    'response_format',
+    'size',
+    'style',
+    'user',
+  ],
+}
+
+/** The example's members as arguments of a Python SDK's method. */
+function pythonArguments(ctx: SampleContext, ...own: string[]): string[] {
+  const known = PYTHON_ARGUMENTS[ctx.endpointType] ?? []
+  const lines: string[] = []
+  const extra: string[] = []
+  for (const [name, value] of exampleMembers(ctx, ...own)) {
+    if (known.includes(name)) {
+      lines.push(`    ${name}=${pythonLiteral(value)},`)
+    } else {
+      extra.push(`${pythonLiteral(name)}: ${pythonLiteral(value)}`)
+    }
+  }
+  if (extra.length > 0) lines.push(`    extra_body={${extra.join(', ')}},`)
+  return lines
 }
 
 function buildChatSample(lang: Lang, ctx: SampleContext): string {
@@ -89,19 +140,22 @@ function buildChatSample(lang: Lang, ctx: SampleContext): string {
   const isReasoning = /^o[1-4]|reasoning|thinking|deepseek-r/i.test(
     ctx.modelName
   )
-  const userMessage = 'Explain quantum entanglement in one paragraph.'
+  const defaultMessage = 'Explain quantum entanglement in one paragraph.'
+  const userMessage = isResponses
+    ? sampleText(ctx, 'input', defaultMessage)
+    : defaultMessage
+  const inputMember = isResponses ? 'input' : 'messages'
+  const ownMembers = isResponses || isReasoning ? {} : { temperature: 0.7 }
 
-  const bodyJson = isResponses
-    ? JSON.stringify({ model: ctx.modelName, input: userMessage }, null, 2)
-    : JSON.stringify(
-        {
-          model: ctx.modelName,
-          messages: [{ role: 'user', content: userMessage }],
-          ...(isReasoning ? {} : { temperature: 0.7 }),
-        },
-        null,
-        2
-      )
+  const body = {
+    model: ctx.modelName,
+    [inputMember]: isResponses
+      ? userMessage
+      : [{ role: 'user', content: userMessage }],
+    ...(ctx.example
+      ? Object.fromEntries(exampleMembers(ctx, inputMember))
+      : ownMembers),
+  }
 
   const fnCall = isResponses ? 'responses.create' : 'chat.completions.create'
 
@@ -110,11 +164,14 @@ function buildChatSample(lang: Lang, ctx: SampleContext): string {
       `curl ${url} \\`,
       `  -H "Authorization: Bearer $${ctx.apiKeyEnv}" \\`,
       `  -H "Content-Type: application/json" \\`,
-      `  -d '${bodyJson.replaceAll('\n', '\n     ')}'`,
+      `  -d ${curlBody(body)}`,
     ].join('\n')
   }
 
   if (lang === 'python') {
+    const members = pythonArguments(ctx, inputMember)
+      .map((line) => `${line}\n`)
+      .join('')
     return [
       'from openai import OpenAI',
       '',
@@ -124,12 +181,15 @@ function buildChatSample(lang: Lang, ctx: SampleContext): string {
       ')',
       '',
       isResponses
-        ? `response = client.${fnCall}(\n    model="${ctx.modelName}",\n    input="${userMessage}",\n)\n\nprint(response.output_text)`
-        : `completion = client.${fnCall}(\n    model="${ctx.modelName}",\n    messages=[\n        {"role": "user", "content": "${userMessage}"}\n    ],\n)\n\nprint(completion.choices[0].message.content)`,
+        ? `response = client.${fnCall}(\n    model="${ctx.modelName}",\n    input=${pythonLiteral(userMessage)},\n${members})\n\nprint(response.output_text)`
+        : `completion = client.${fnCall}(\n    model="${ctx.modelName}",\n    messages=[\n        {"role": "user", "content": "${userMessage}"}\n    ],\n${members})\n\nprint(completion.choices[0].message.content)`,
     ].join('\n')
   }
 
   if (lang === 'typescript') {
+    const members = scriptMembers(exampleMembers(ctx, inputMember), '  ')
+      .map((line) => `${line}\n`)
+      .join('')
     return [
       `import OpenAI from 'openai'`,
       '',
@@ -139,8 +199,8 @@ function buildChatSample(lang: Lang, ctx: SampleContext): string {
       `})`,
       '',
       isResponses
-        ? `const response = await client.${fnCall}({\n  model: '${ctx.modelName}',\n  input: '${userMessage}',\n})\n\nconsole.log(response.output_text)`
-        : `const completion = await client.${fnCall}({\n  model: '${ctx.modelName}',\n  messages: [{ role: 'user', content: '${userMessage}' }],\n})\n\nconsole.log(completion.choices[0].message.content)`,
+        ? `const response = await client.${fnCall}({\n  model: '${ctx.modelName}',\n  input: ${scriptLiteral(userMessage)},\n${members}})\n\nconsole.log(response.output_text)`
+        : `const completion = await client.${fnCall}({\n  model: '${ctx.modelName}',\n  messages: [{ role: 'user', content: '${userMessage}' }],\n${members}})\n\nconsole.log(completion.choices[0].message.content)`,
     ].join('\n')
   }
 
@@ -151,7 +211,7 @@ function buildChatSample(lang: Lang, ctx: SampleContext): string {
     `    Authorization: \`Bearer \${process.env.${ctx.apiKeyEnv}}\`,`,
     `    'Content-Type': 'application/json',`,
     `  },`,
-    `  body: JSON.stringify(${bodyJson}),`,
+    `  body: JSON.stringify(${JSON.stringify(body, null, 2)}),`,
     `})`,
     '',
     `const data = await response.json()`,
@@ -162,23 +222,23 @@ function buildChatSample(lang: Lang, ctx: SampleContext): string {
 function buildAnthropicSample(lang: Lang, ctx: SampleContext): string {
   const url = `${ctx.baseUrl}${ctx.endpointPath}`
   const userMessage = 'Explain quantum entanglement in one paragraph.'
+  // The API requires a limit, so an example replaces it but never removes it.
+  const maxTokens = ctx.example?.max_tokens ?? 1024
+  const example = exampleMembers(ctx, 'max_tokens', 'messages')
 
   if (lang === 'curl') {
-    const body = JSON.stringify(
-      {
-        model: ctx.modelName,
-        max_tokens: 1024,
-        messages: [{ role: 'user', content: userMessage }],
-      },
-      null,
-      2
-    )
+    const body = {
+      model: ctx.modelName,
+      max_tokens: maxTokens,
+      messages: [{ role: 'user', content: userMessage }],
+      ...Object.fromEntries(example),
+    }
     return [
       `curl ${url} \\`,
       `  -H "x-api-key: $${ctx.apiKeyEnv}" \\`,
       `  -H "anthropic-version: 2023-06-01" \\`,
       `  -H "Content-Type: application/json" \\`,
-      `  -d '${body.replaceAll('\n', '\n     ')}'`,
+      `  -d ${curlBody(body)}`,
     ].join('\n')
   }
   if (lang === 'python') {
@@ -192,8 +252,9 @@ function buildAnthropicSample(lang: Lang, ctx: SampleContext): string {
       '',
       `message = client.messages.create(`,
       `    model="${ctx.modelName}",`,
-      `    max_tokens=1024,`,
+      `    max_tokens=${pythonLiteral(maxTokens)},`,
       `    messages=[{"role": "user", "content": "${userMessage}"}],`,
+      ...pythonArguments(ctx, 'max_tokens', 'messages'),
       ')',
       '',
       'print(message.content[0].text)',
@@ -210,8 +271,9 @@ function buildAnthropicSample(lang: Lang, ctx: SampleContext): string {
       '',
       `const message = await client.messages.create({`,
       `  model: '${ctx.modelName}',`,
-      `  max_tokens: 1024,`,
+      `  max_tokens: ${scriptLiteral(maxTokens)},`,
       `  messages: [{ role: 'user', content: '${userMessage}' }],`,
+      ...scriptMembers(example, '  '),
       `})`,
       '',
       `console.log(message.content[0].text)`,
@@ -227,8 +289,9 @@ function buildAnthropicSample(lang: Lang, ctx: SampleContext): string {
     `  },`,
     `  body: JSON.stringify({`,
     `    model: '${ctx.modelName}',`,
-    `    max_tokens: 1024,`,
+    `    max_tokens: ${scriptLiteral(maxTokens)},`,
     `    messages: [{ role: 'user', content: '${userMessage}' }],`,
+    ...scriptMembers(example, '    '),
     `  }),`,
     `})`,
     '',
@@ -240,17 +303,34 @@ function buildAnthropicSample(lang: Lang, ctx: SampleContext): string {
 function buildGeminiSample(lang: Lang, ctx: SampleContext): string {
   const url = `${ctx.baseUrl}${ctx.endpointPath}?key=$${ctx.apiKeyEnv}`
   const userMessage = 'Explain quantum entanglement in one paragraph.'
+  const example = exampleMembers(ctx, 'contents')
 
   if (lang === 'curl') {
-    const body = JSON.stringify(
-      { contents: [{ parts: [{ text: userMessage }] }] },
-      null,
-      2
-    )
+    const body = {
+      contents: [{ parts: [{ text: userMessage }] }],
+      ...Object.fromEntries(example),
+    }
     return [
       `curl '${url}' \\`,
       `  -H 'Content-Type: application/json' \\`,
-      `  -d '${body.replaceAll('\n', '\n     ')}'`,
+      `  -d ${curlBody(body)}`,
+    ].join('\n')
+  }
+  // The SDK's method has no way to pass a member it does not know.
+  if (lang === 'python' && example.length > 0) {
+    return [
+      'import requests',
+      '',
+      'response = requests.post(',
+      `    "${ctx.baseUrl}${ctx.endpointPath}",`,
+      '    params={"key": "<YOUR_API_KEY>"},',
+      '    json={',
+      `        "contents": [{"parts": [{"text": "${userMessage}"}]}],`,
+      ...pythonItems(example, '        '),
+      '    },',
+      ')',
+      '',
+      'print(response.json()["candidates"][0]["content"]["parts"][0]["text"])',
     ].join('\n')
   }
   if (lang === 'python') {
@@ -266,13 +346,22 @@ function buildGeminiSample(lang: Lang, ctx: SampleContext): string {
     ].join('\n')
   }
   if (lang === 'typescript') {
+    const request =
+      example.length > 0
+        ? [
+            '{',
+            `  contents: [{ role: 'user', parts: [{ text: '${userMessage}' }] }],`,
+            ...scriptMembers(example, '  '),
+            '}',
+          ].join('\n')
+        : `'${userMessage}'`
     return [
       `import { GoogleGenerativeAI } from '@google/generative-ai'`,
       '',
       `const genAI = new GoogleGenerativeAI(process.env.${ctx.apiKeyEnv}!)`,
       `const model = genAI.getGenerativeModel({ model: '${ctx.modelName}' })`,
       '',
-      `const result = await model.generateContent('${userMessage}')`,
+      `const result = await model.generateContent(${request})`,
       `console.log(result.response.text())`,
     ].join('\n')
   }
@@ -282,6 +371,7 @@ function buildGeminiSample(lang: Lang, ctx: SampleContext): string {
     `  headers: { 'Content-Type': 'application/json' },`,
     `  body: JSON.stringify({`,
     `    contents: [{ parts: [{ text: '${userMessage}' }] }],`,
+    ...scriptMembers(example, '    '),
     `  }),`,
     `})`,
     '',
@@ -292,15 +382,24 @@ function buildGeminiSample(lang: Lang, ctx: SampleContext): string {
 
 function buildEmbeddingSample(lang: Lang, ctx: SampleContext): string {
   const url = `${ctx.baseUrl}${ctx.endpointPath}`
-  const text = 'The food was delicious and the waiter…'
+  const text = sampleText(
+    ctx,
+    'input',
+    'The food was delicious and the waiter…'
+  )
+  const example = exampleMembers(ctx, 'input')
 
   if (lang === 'curl') {
-    const body = JSON.stringify({ model: ctx.modelName, input: text }, null, 2)
+    const body = {
+      model: ctx.modelName,
+      input: text,
+      ...Object.fromEntries(example),
+    }
     return [
       `curl ${url} \\`,
       `  -H "Authorization: Bearer $${ctx.apiKeyEnv}" \\`,
       `  -H "Content-Type: application/json" \\`,
-      `  -d '${body.replaceAll('\n', '\n     ')}'`,
+      `  -d ${curlBody(body)}`,
     ].join('\n')
   }
   if (lang === 'python') {
@@ -311,7 +410,8 @@ function buildEmbeddingSample(lang: Lang, ctx: SampleContext): string {
       '',
       'response = client.embeddings.create(',
       `    model="${ctx.modelName}",`,
-      `    input="${text}",`,
+      `    input=${pythonLiteral(text)},`,
+      ...pythonArguments(ctx, 'input'),
       ')',
       '',
       'print(response.data[0].embedding[:8])',
@@ -328,7 +428,8 @@ function buildEmbeddingSample(lang: Lang, ctx: SampleContext): string {
       '',
       `const response = await client.embeddings.create({`,
       `  model: '${ctx.modelName}',`,
-      `  input: '${text}',`,
+      `  input: ${scriptLiteral(text)},`,
+      ...scriptMembers(example, '  '),
       `})`,
       '',
       `console.log(response.data[0].embedding.slice(0, 8))`,
@@ -343,7 +444,8 @@ function buildEmbeddingSample(lang: Lang, ctx: SampleContext): string {
     `  },`,
     `  body: JSON.stringify({`,
     `    model: '${ctx.modelName}',`,
-    `    input: '${text}',`,
+    `    input: ${scriptLiteral(text)},`,
+    ...scriptMembers(example, '    '),
     `  }),`,
     `})`,
     '',
@@ -352,41 +454,89 @@ function buildEmbeddingSample(lang: Lang, ctx: SampleContext): string {
   ].join('\n')
 }
 
+/**
+ * An image request whose answer ends up in a file. An answer without a picture
+ * is a refusal and ends the sample with its error, as the SDKs do themselves.
+ */
 function buildImageSample(lang: Lang, ctx: SampleContext): string {
   const url = `${ctx.baseUrl}${ctx.endpointPath}`
-  const prompt = 'A serene koi pond at sunset, ukiyo-e style.'
+  const prompt = sampleText(
+    ctx,
+    'prompt',
+    'A serene koi pond at sunset, ukiyo-e style.'
+  )
+  const shown = ctx.example
+    ? ctx
+    : { ...ctx, example: { size: '1024x1024', n: 1 } }
+  const example = exampleMembers(shown, 'prompt')
 
   if (lang === 'curl') {
-    const body = JSON.stringify(
-      { model: ctx.modelName, prompt, size: '1024x1024', n: 1 },
-      null,
-      2
-    )
+    const body = {
+      model: ctx.modelName,
+      prompt,
+      ...Object.fromEntries(example),
+    }
     return [
-      `curl ${url} \\`,
+      `image=$(curl -sS ${url} \\`,
       `  -H "Authorization: Bearer $${ctx.apiKeyEnv}" \\`,
       `  -H "Content-Type: application/json" \\`,
-      `  -d '${body.replaceAll('\n', '\n     ')}'`,
+      `  -d ${curlBody(body)})`,
+      `data=$(printf '%s' "$image" | jq -r '.data[0].b64_json // empty')`,
+      `url=$(printf '%s' "$image" | jq -r '.data[0].url // empty')`,
+      '',
+      `if [ -n "$data" ]; then`,
+      `  printf '%s' "$data" | base64 --decode > image.png`,
+      `elif [ -n "$url" ]; then`,
+      `  curl -fsSL "$url" -o image.png`,
+      `else`,
+      `  printf '%s' "$image" | jq '.error // .' >&2`,
+      `  false`,
+      `fi`,
     ].join('\n')
   }
   if (lang === 'python') {
     return [
+      'import base64',
+      '',
+      'import requests',
       'from openai import OpenAI',
       '',
       `client = OpenAI(base_url="${ctx.baseUrl}/v1", api_key="<YOUR_API_KEY>")`,
       '',
       'response = client.images.generate(',
       `    model="${ctx.modelName}",`,
-      `    prompt="${prompt}",`,
-      `    size="1024x1024",`,
-      `    n=1,`,
+      `    prompt=${pythonLiteral(prompt)},`,
+      ...pythonArguments(shown, 'prompt'),
       ')',
       '',
-      'print(response.data[0].url)',
+      'image = response.data[0]',
+      'if image.b64_json:',
+      '    content = base64.b64decode(image.b64_json)',
+      'elif image.url:',
+      '    download = requests.get(image.url)',
+      '    download.raise_for_status()',
+      '    content = download.content',
+      'else:',
+      '    raise RuntimeError(response)',
+      '',
+      'with open("image.png", "wb") as file:',
+      '    file.write(content)',
     ].join('\n')
   }
+
+  // The answer holds the picture itself or the address it is behind.
+  const saveImage = [
+    `if (image?.b64_json) {`,
+    `  await writeFile('image.png', Buffer.from(image.b64_json, 'base64'))`,
+    `} else if (image?.url) {`,
+    `  const download = await fetch(image.url)`,
+    `  if (!download.ok) throw new Error(await download.text())`,
+    `  await writeFile('image.png', Buffer.from(await download.arrayBuffer()))`,
+    `} else {`,
+  ]
   if (lang === 'typescript') {
     return [
+      `import { writeFile } from 'node:fs/promises'`,
       `import OpenAI from 'openai'`,
       '',
       `const client = new OpenAI({`,
@@ -396,15 +546,19 @@ function buildImageSample(lang: Lang, ctx: SampleContext): string {
       '',
       `const response = await client.images.generate({`,
       `  model: '${ctx.modelName}',`,
-      `  prompt: '${prompt}',`,
-      `  size: '1024x1024',`,
-      `  n: 1,`,
+      `  prompt: ${scriptLiteral(prompt)},`,
+      ...scriptMembers(example, '  '),
       `})`,
       '',
-      `console.log(response.data[0].url)`,
+      `const image = response.data?.[0]`,
+      ...saveImage,
+      `  throw new Error(JSON.stringify(response))`,
+      `}`,
     ].join('\n')
   }
   return [
+    `import { writeFile } from 'node:fs/promises'`,
+    '',
     `const response = await fetch('${url}', {`,
     `  method: 'POST',`,
     `  headers: {`,
@@ -413,14 +567,16 @@ function buildImageSample(lang: Lang, ctx: SampleContext): string {
     `  },`,
     `  body: JSON.stringify({`,
     `    model: '${ctx.modelName}',`,
-    `    prompt: '${prompt}',`,
-    `    size: '1024x1024',`,
-    `    n: 1,`,
+    `    prompt: ${scriptLiteral(prompt)},`,
+    ...scriptMembers(example, '    '),
     `  }),`,
     `})`,
     '',
     `const data = await response.json()`,
-    `console.log(data.data[0].url)`,
+    `const image = data.data?.[0]`,
+    ...saveImage,
+    `  throw new Error(JSON.stringify(data.error ?? data))`,
+    `}`,
   ].join('\n')
 }
 
@@ -435,6 +591,7 @@ function buildSample(
     return buildEmbeddingSample(lang, ctx)
   }
   if (endpointType === 'image-generation') return buildImageSample(lang, ctx)
+  if (endpointType === 'openai-video') return buildVideoSample(lang, ctx)
   return buildChatSample(lang, ctx)
 }
 
@@ -473,7 +630,11 @@ function CodeSamplesSection(props: {
         }
         return { type, path, method: info.method || 'POST' }
       })
-      .filter((e) => Boolean(e.path))
+      .filter(
+        (e) =>
+          Boolean(e.path) &&
+          !(e.type === 'openai-response' && types.includes('openai-video'))
+      )
   }, [props.model, props.endpointMap])
 
   const [endpointType, setEndpointType] = useState<string>(
@@ -495,6 +656,8 @@ function CodeSamplesSection(props: {
     modelName: props.model.model_name || '',
     endpointType: activeEndpoint.type,
     endpointPath: activeEndpoint.path,
+    example: props.model.endpoint_examples?.[activeEndpoint.type],
+    resolutions: pricedResolutions(props.model),
   })
 
   return (
@@ -664,70 +827,6 @@ function ParamRangeCell(props: { param: SupportedParameter }) {
 }
 
 // ---------------------------------------------------------------------------
-// Rate-limits table
-// ---------------------------------------------------------------------------
-
-function RateLimitsSection(props: { model: PricingModel }) {
-  const { t, i18n } = useTranslation()
-  const limits = useMemo(() => buildRateLimits(props.model), [props.model])
-
-  if (limits.length === 0) return null
-
-  return (
-    <section>
-      <SectionTitle icon={Gauge}>{t('Rate limits')}</SectionTitle>
-      <StaticDataTable
-        className={tableStyles.sectionContainer}
-        headerRowClassName={tableStyles.mutedHeaderRow}
-        data={limits}
-        getRowKey={(limit) => limit.group}
-        getRowClassName={() => 'hover:bg-muted/20'}
-        columns={[
-          {
-            id: 'group',
-            header: t('Group'),
-            className: 'h-9',
-            cellClassName: 'py-2 font-mono',
-            cell: (limit) =>
-              pricingGroupLabel(
-                limit.group,
-                props.model.group_labels,
-                i18n.language
-              ) ?? limit.group,
-          },
-          {
-            id: 'rpm',
-            header: 'RPM',
-            className: 'h-9 text-end',
-            cellClassName: tableStyles.topNumericCell,
-            cell: (limit) => formatRateLimit(limit.rpm),
-          },
-          {
-            id: 'tpm',
-            header: 'TPM',
-            className: 'h-9 text-end',
-            cellClassName: tableStyles.topNumericCell,
-            cell: (limit) => formatRateLimit(limit.tpm),
-          },
-          {
-            id: 'rpd',
-            header: 'RPD',
-            className: 'h-9 text-end',
-            cellClassName: tableStyles.topNumericCell,
-            cell: (limit) => formatRateLimit(limit.rpd),
-          },
-        ]}
-      />
-      <p className='text-muted-foreground mt-2 text-[11px] leading-relaxed'>
-        {t(
-          'RPM = requests per minute, TPM = tokens per minute, RPD = requests per day. Limits apply per token group.'
-        )}
-      </p>
-    </section>
-  )
-}
-
-// ---------------------------------------------------------------------------
 // Authentication preview
 // ---------------------------------------------------------------------------
 
@@ -752,7 +851,7 @@ function AuthSection() {
           </p>
           <p className='text-muted-foreground'>
             {t(
-              'Generate tokens from the Tokens page; you can scope them to specific models, groups, IPs, and rate-limits.'
+              'Generate tokens from the Tokens page; you can scope them to specific models, groups, and IPs.'
             )}
           </p>
         </div>
@@ -774,7 +873,6 @@ export function ModelDetailsApi(props: {
       <CodeSamplesSection model={props.model} endpointMap={props.endpointMap} />
       <AuthSection />
       <SupportedParametersSection model={props.model} />
-      <RateLimitsSection model={props.model} />
     </div>
   )
 }

@@ -31,15 +31,18 @@ const model = {
   supported_endpoint_types: ['openai'],
 } as unknown as PricingModel
 
-function renderApiTab() {
+function renderApiTab(shown = model) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, enabled: false } },
   })
   render(
     <QueryClientProvider client={client}>
       <ModelDetailsApi
-        model={model}
-        endpointMap={{ openai: { path: '/v1/chat/completions' } }}
+        model={shown}
+        endpointMap={{
+          openai: { path: '/v1/chat/completions' },
+          'openai-video': { path: '/v1/videos' },
+        }}
       />
     </QueryClientProvider>
   )
@@ -47,16 +50,17 @@ function renderApiTab() {
 
 afterEach(() => {
   cleanup()
+  document.documentElement.removeAttribute('dir')
 })
 
-it('aligns the rate limit headers with their numbers at the inline end', () => {
+it('names only the limits a key can carry', () => {
   renderApiTab()
 
-  for (const name of ['RPM', 'TPM', 'RPD']) {
-    const header = screen.getByRole('columnheader', { name })
-    expect(header).toHaveClass('text-end')
-    expect(header).not.toHaveClass('text-right')
-  }
+  expect(
+    screen.getByText(
+      'Generate tokens from the Tokens page; you can scope them to specific models, groups, and IPs.'
+    )
+  ).toBeVisible()
 })
 
 it('pushes the code language tabs to the inline end', () => {
@@ -67,4 +71,13 @@ it('pushes the code language tabs to the inline end', () => {
     .closest('[class*="ms-auto"], [class*="ml-auto"]')
   expect(languageTabs).toHaveClass('ms-auto')
   expect(languageTabs).not.toHaveClass('ml-auto')
+})
+
+it('keeps a video sample left to right in a right-to-left interface', () => {
+  document.documentElement.setAttribute('dir', 'rtl')
+  renderApiTab({ ...model, supported_endpoint_types: ['openai-video'] })
+
+  const [sample] = screen.getAllByRole('textbox')
+  expect(sample).toHaveTextContent('/v1/videos')
+  expect(sample.closest('[dir]')).toHaveAttribute('dir', 'ltr')
 })

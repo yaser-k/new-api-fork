@@ -38,6 +38,7 @@ import { DataTableRowActions } from '../components/data-table-row-actions'
 import { ModelMutateDrawer } from '../components/drawers/model-mutate-drawer'
 import { ModelsDialogs } from '../components/models-dialogs'
 import { ModelsProvider } from '../components/models-provider'
+import { formatEndpointsDisplay } from '../lib'
 import type { Model } from '../types'
 
 const model = {
@@ -457,6 +458,70 @@ describe('metadata editing', () => {
       client.clear()
     }
   )
+
+  it('keeps a removed endpoint type and an example through both modes of the form', async () => {
+    const endpoints = {
+      openai: null,
+      'openai-video': {
+        path: '/v1/videos',
+        method: 'POST',
+        example: { seconds: '8', resolution: '720P', audio: false },
+      },
+    }
+    const stored = { ...model, endpoints: JSON.stringify(endpoints) }
+    vi.spyOn(api, 'get').mockImplementation(async (url) => ({
+      data: {
+        success: true,
+        data: url === '/api/models/7' ? stored : { items: [] },
+      },
+    }))
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    render(
+      <QueryClientProvider client={client}>
+        <ModelMutateDrawer open currentRow={stored} onOpenChange={vi.fn()} />
+      </QueryClientProvider>
+    )
+    const user = userEvent.setup()
+    await waitFor(() =>
+      expect(screen.getByLabelText('Model Name *')).toHaveValue('example-model')
+    )
+    expect(screen.getByDisplayValue('null')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'JSON Mode' }))
+    await user.click(screen.getByRole('button', { name: 'Visual Mode' }))
+    await user.click(screen.getByRole('button', { name: 'Add Row' }))
+    await user.type(
+      screen.getAllByPlaceholderText('endpoint_type')[2],
+      'gemini'
+    )
+    fireEvent.change(
+      screen.getAllByPlaceholderText(
+        '{"path": "/v1/...", "method": "POST"}'
+      )[2],
+      { target: { value: 'null' } }
+    )
+    await user.click(screen.getByRole('button', { name: 'Save metadata' }))
+    await waitFor(() => expect(put).toHaveBeenCalled())
+    const saved = put.mock.calls[0][1] as { endpoints: string }
+    expect(JSON.parse(saved.endpoints)).toEqual({ ...endpoints, gemini: null })
+    client.clear()
+  })
+
+  it('lists no removed endpoint type among the custom ones', () => {
+    expect(
+      formatEndpointsDisplay(
+        '{"openai":null,"openai-video":{"path":"/v1/videos"},"embeddings":"/v1/embeddings"}'
+      )
+    ).toEqual(['openai-video', 'embeddings'])
+    expect(formatEndpointsDisplay('["openai","gemini"]')).toEqual([
+      'openai',
+      'gemini',
+    ])
+  })
 
   it('allows an administrator to save metadata without loading or changing system pricing', async () => {
     useAuthStore.getState().auth.setUser({ id: 2, username: 'admin', role: 10 })
