@@ -7002,6 +7002,7 @@
     "{{label}} equal to {{value}}": "{{label}} برابر {{value}}",
     "{{label}} other than {{value}}": "{{label}} جز {{value}}",
     "The order history could not be loaded.": "دریافت تاریخچۀ سفارش‌ها ناموفق بود.",
-    "The home page could not be loaded.": "بارگذاری صفحۀ اصلی انجام نشد."
+    "The home page could not be loaded.": "بارگذاری صفحۀ اصلی انجام نشد.",
+    "Continue payment": "ادامۀ پرداخت"
   }
 }

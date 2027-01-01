@@ -8076,6 +8076,7 @@
     "{{label}} equal to {{value}}": "{{label}} equal to {{value}}",
     "{{label}} other than {{value}}": "{{label}} other than {{value}}",
     "The order history could not be loaded.": "The order history could not be loaded.",
-    "The home page could not be loaded.": "The home page could not be loaded."
+    "The home page could not be loaded.": "The home page could not be loaded.",
+    "Continue payment": "Continue payment"
   }
 }

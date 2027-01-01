@@ -175,6 +175,29 @@ func TestOrderHistoryShowsTheBuyersOwnPayments(t *testing.T) {
 	assert.NotContains(t, page.item(t, "pack-paid"), "plan_title")
 }
 
+// The address where a payment can be continued reaches the order history only
+// when it is a web address, as the address of a receipt does.
+func TestOrderHistoryKeepsAContinueAddressOnlyWhenItIsAWebAddress(t *testing.T) {
+	identity := setupOrderHistory(t)
+	startOrderPaymentRecords(t, `{
+		"pack-abandoned": {"state":"unpaid","continue_url":"javascript:alert(1)"},
+		"plan-paid": {"state":"unpaid","continue_url":"/continue?order=plan-paid"},
+		"pack-failed": {"state":"failed","code":"17","continue_url":"https://pay.example.com/continue?order=pack-failed"},
+		"pack-paid": {"state":"unpaid","continue_url":"http://pay.example.com/continue?order=pack-paid"}
+	}`)
+
+	page := orderHistoryTestRequest(t, identity, "/api/user/topup/self?p=1&page_size=20", GetUserTopUps)
+
+	assert.Equal(t, map[string]any{"state": "unpaid"}, page.item(t, "pack-abandoned")["payment"], "an address that is not a web page is dropped")
+	assert.Equal(t, map[string]any{"state": "unpaid"}, page.item(t, "plan-paid")["payment"], "an address without a host is dropped")
+	assert.Equal(t, map[string]any{
+		"state": "failed", "code": "17", "continue_url": "https://pay.example.com/continue?order=pack-failed",
+	}, page.item(t, "pack-failed")["payment"])
+	assert.Equal(t, map[string]any{
+		"state": "unpaid", "continue_url": "http://pay.example.com/continue?order=pack-paid",
+	}, page.item(t, "pack-paid")["payment"])
+}
+
 func TestOrderHistoryIgnoresAnUnknownPaymentState(t *testing.T) {
 	identity := setupOrderHistory(t)
 	startOrderPaymentRecords(t, `{"pack-paid":{"state":"brand-new","total":1100}}`)
