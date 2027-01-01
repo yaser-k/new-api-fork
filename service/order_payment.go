@@ -37,6 +37,9 @@ type OrderPayment struct {
 	Result     map[string]string `json:"result,omitempty"`
 	Code       string            `json:"code,omitempty"`
 	ReceiptURL string            `json:"receipt_url,omitempty"`
+	// ContinueURL is where the buyer can go on with a payment the provider
+	// still holds.
+	ContinueURL string `json:"continue_url,omitempty"`
 }
 
 const (
@@ -112,6 +115,9 @@ func LookupOrderPayments(ctx context.Context, address string, orders []string) (
 		}
 		if !isWebAddress(payment.ReceiptURL) {
 			payment.ReceiptURL = ""
+		}
+		if !isWebAddress(payment.ContinueURL) {
+			payment.ContinueURL = ""
 		}
 		payments[order] = payment
 	}

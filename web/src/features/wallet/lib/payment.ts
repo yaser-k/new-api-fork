@@ -58,17 +58,21 @@ function isSafariBrowser(): boolean {
 
 /**
  * Submit payment form (for non-Stripe payments)
+ *
+ * With `sameWindow` the payment page replaces this page; without it the page
+ * opens in a new tab.
  */
 export function submitPaymentForm(
   url: string,
-  params: Record<string, unknown>
+  params: Record<string, unknown>,
+  sameWindow = false
 ): void {
   const form = document.createElement('form')
   form.action = url
   form.method = 'POST'
 
   // Don't open in new tab for Safari
-  if (!isSafariBrowser()) {
+  if (!sameWindow && !isSafariBrowser()) {
     form.target = '_blank'
   }
 

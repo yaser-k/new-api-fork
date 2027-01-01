@@ -152,6 +152,16 @@ export function OrderCard(props: OrderCardProps) {
     failure = payment.result?.[language] || general
   }
 
+  // A payment the provider still holds can be gone on with while the order is
+  // pending here, the only status an order is completed from, and its money
+  // has not reached the provider.
+  const continueUrl =
+    record.status === 'pending' &&
+    !received &&
+    (payment?.state === 'unpaid' || payment?.state === 'failed')
+      ? payment.continue_url
+      : undefined
+
   return (
     <div className='flex flex-col gap-3 rounded-lg border p-3 sm:gap-4 sm:p-4'>
       <div className='flex items-start justify-between gap-2'>
@@ -265,9 +275,21 @@ export function OrderCard(props: OrderCardProps) {
         )}
       </dl>
 
-      {(payment?.receipt_url || props.action) && (
+      {(continueUrl || payment?.receipt_url || props.action) && (
         <div className='flex flex-wrap justify-end gap-2'>
           {props.action}
+          {continueUrl && (
+            <a
+              href={continueUrl}
+              target={paymentConfig.epaySameWindow ? undefined : '_blank'}
+              rel={
+                paymentConfig.epaySameWindow ? undefined : 'noopener noreferrer'
+              }
+              className={cn(buttonVariants({ size: 'sm' }))}
+            >
+              {t('Continue payment')}
+            </a>
+          )}
           {payment?.receipt_url && (
             <a
               href={payment.receipt_url}

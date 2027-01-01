@@ -93,6 +93,7 @@ func GetStatus(c *gin.Context) {
 		"plan_price_by_topup_price":     operation_setting.GetInterfaceSetting().PlanPriceByTopupPrice,
 		"payment_tax_percent":           operation_setting.GetInterfaceSetting().PaymentTaxPercent,
 		"buyer_name_required":           operation_setting.GetPaymentSetting().BuyerNameRequired,
+		"epay_same_window":              operation_setting.GetPaymentSetting().EpaySameWindow,
 		"verified_email_required":       operation_setting.GetPaymentSetting().VerifiedEmailRequired,
 		"verified_phone_required":       operation_setting.GetPaymentSetting().VerifiedPhoneRequired,
 		"subscription_plan_tabs":        operation_setting.GetPaymentSetting().SubscriptionPlanTabs,

@@ -230,7 +230,9 @@ export function SubscriptionPurchaseDialog(props: Props) {
         const form = document.createElement('form')
         form.action = res.url
         form.method = 'POST'
-        if (!isSafari) {
+        // A site may keep the payment page in this window; otherwise it
+        // opens in a new tab, except in Safari.
+        if (!payment.epaySameWindow && !isSafari) {
           form.target = '_blank'
         }
         Object.entries(res.data || {}).forEach(([key, value]) => {

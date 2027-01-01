@@ -283,6 +283,8 @@ export interface OrderPayment {
   /** The bank's answer code of a failed payment */
   code?: string
   receipt_url?: string
+  /** Where the buyer can go on with a payment the provider still holds */
+  continue_url?: string
 }
 
 /**

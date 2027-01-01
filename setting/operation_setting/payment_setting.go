@@ -31,6 +31,10 @@ type PaymentSetting struct {
 	// Epay order and sends them to the payment provider with the order.
 	BuyerNameRequired bool `json:"buyer_name_required"`
 
+	// EpaySameWindow sends the buyer to the Epay provider's payment page in the
+	// window the order was made in. Off, the page opens in a new tab as before.
+	EpaySameWindow bool `json:"epay_same_window"`
+
 	// VerifiedEmailRequired and VerifiedPhoneRequired make a verified email
 	// address and a verified phone number, each on its own, a condition of
 	// starting a payment for a top-up or a plan.

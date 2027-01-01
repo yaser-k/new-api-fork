@@ -68,6 +68,8 @@ export interface PaymentDisplayConfig {
   noticeLink?: string
   /** Tabs the purchase page lays the plans out in, in order; none keeps one grid */
   planTabs?: PlanTabConfig[]
+  /** Send an Epay payment form in the window the order was made in; off opens a new tab */
+  epaySameWindow?: boolean
 }
 
 export interface SystemConfig {

@@ -35,6 +35,7 @@ describe('payment display settings from /api/status', () => {
       helpLink: '',
       noticeLink: '',
       planTabs: [],
+      epaySameWindow: false,
     })
   })
 
@@ -60,7 +61,20 @@ describe('payment display settings from /api/status', () => {
       helpLink: '',
       noticeLink: '',
       planTabs: [],
+      epaySameWindow: false,
     })
+  })
+
+  test('an Epay payment stays in the window only when the site says so with true', () => {
+    expect(
+      mapStatusDataToConfig({ epay_same_window: true }).payment?.epaySameWindow
+    ).toBe(true)
+    for (const value of [false, 'true', 1, null]) {
+      expect(
+        mapStatusDataToConfig({ epay_same_window: value }).payment
+          ?.epaySameWindow
+      ).toBe(false)
+    }
   })
 
   test('a malformed setting is the unset setting', () => {
@@ -79,6 +93,7 @@ describe('payment display settings from /api/status', () => {
       helpLink: '',
       noticeLink: '',
       planTabs: [],
+      epaySameWindow: false,
     })
   })
   test.each([
