@@ -16,7 +16,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { formatBillingCurrencyFromUSD } from '@/lib/currency'
+import {
+  formatBillingCurrencyFromUSD,
+  isCurrencyDisplayEnabled,
+} from '@/lib/currency'
 
 import { TOKEN_UNIT_DIVISORS } from '../constants'
 import type {
@@ -247,7 +250,8 @@ function applyRechargeRate(
   priceRate: number,
   usdExchangeRate: number
 ): number {
-  if (!showWithRecharge) return price
+  // Quota use does not depend on what a top-up costs.
+  if (!showWithRecharge || !isCurrencyDisplayEnabled()) return price
   return (price * priceRate) / usdExchangeRate
 }
 
