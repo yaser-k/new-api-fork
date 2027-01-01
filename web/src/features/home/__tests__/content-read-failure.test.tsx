@@ -23,7 +23,7 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router'
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { toast } from 'sonner'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -122,6 +122,50 @@ it('when the read fails and a copy is kept, the page shows the kept copy', async
   expect(screen.queryByText(failureSentence)).not.toBeInTheDocument()
   expect(screen.queryByText(builtInHeadline)).not.toBeInTheDocument()
   expect(toast.error).toHaveBeenCalledTimes(1)
+})
+
+it('when the answer is not a success and a copy is kept, the page shows the kept copy and keeps it', async () => {
+  localStorage.setItem(STORAGE_KEY, 'The kept home page')
+  vi.mocked(getHomePageContent).mockResolvedValue({
+    success: false,
+    message: 'Too many requests',
+  })
+
+  await renderHome()
+
+  expect(await screen.findByText('The kept home page')).toBeVisible()
+  await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1))
+  expect(localStorage.getItem(STORAGE_KEY)).toBe('The kept home page')
+  expect(screen.getByText('The kept home page')).toBeVisible()
+  expect(screen.queryByText(failureSentence)).not.toBeInTheDocument()
+  expect(screen.queryByText(builtInHeadline)).not.toBeInTheDocument()
+})
+
+it('when the answer is not a success and nothing is kept, the page shows the failure and not the built-in landing', async () => {
+  vi.mocked(getHomePageContent).mockResolvedValue({
+    success: false,
+    message: 'Too many requests',
+  })
+
+  const view = await renderHome()
+
+  const sentence = await screen.findByText(failureSentence)
+  expect(
+    view.container.querySelector('[data-home-content-state="failed"]')
+  ).toContainElement(sentence)
+  expect(screen.queryByText(builtInHeadline)).not.toBeInTheDocument()
+})
+
+it('when the read answers a success with no content over a kept copy, the page drops the copy and draws the built-in landing as before', async () => {
+  localStorage.setItem(STORAGE_KEY, 'The kept home page')
+  vi.mocked(getHomePageContent).mockResolvedValue({ success: true, data: '' })
+
+  await renderHome()
+
+  expect(await screen.findByText(builtInHeadline)).toBeInTheDocument()
+  expect(localStorage.getItem(STORAGE_KEY)).toBeNull()
+  expect(screen.queryByText('The kept home page')).not.toBeInTheDocument()
+  expect(screen.queryByText(failureSentence)).not.toBeInTheDocument()
 })
 
 it('when the read answers with no content, the page draws the built-in landing as before', async () => {

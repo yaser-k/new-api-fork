@@ -21,6 +21,7 @@ import { useCallback, useEffect, useState } from 'react'
 
 import { isHttpUrl } from '@/lib/content-format'
 import { handleServerError } from '@/lib/handle-server-error'
+import { requireServerSuccess } from '@/lib/server-error-message'
 
 import { getHomePageContent } from '../api'
 import type { HomePageContentResult } from '../types'
@@ -55,7 +56,9 @@ export function useHomePageContent(): HomePageContentRead {
       }
 
       try {
-        const response = await getHomePageContent()
+        // An answer that is not a success says nothing about the content: it
+        // is a failed read, like a request that got no answer.
+        const response = requireServerSuccess(await getHomePageContent())
         const { success, data } = response
 
         if (!mounted) return
@@ -71,7 +74,7 @@ export function useHomePageContent(): HomePageContentRead {
         }
       } catch (error) {
         if (!mounted) return
-        // No answer says nothing about the site's home page: a kept copy
+        // A failed read says nothing about the site's home page: a kept copy
         // stays, and with none kept the read has failed.
         setFailed(!cached)
         handleServerError(error, i18next.t('Failed to load home page content'))
