@@ -2,9 +2,12 @@ package service
 
 import (
 	"errors"
+	"fmt"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"gorm.io/gorm"
 )
 
 // ---------------------------------------------------------------------------
@@ -127,12 +130,49 @@ func (s *SubscriptionFunding) Settle(delta int) error {
 		s.settledDelta = 0
 		return nil
 	}
-	applied, err := model.SettleUserSubscriptionDelta(s.subscriptionId, int64(delta))
+	applied, err := settleSubscriptionDelta(s.userId, s.subscriptionId, delta)
 	if err != nil {
 		return err
 	}
 	s.settledDelta = applied
 	return nil
+}
+
+// settleSubscriptionDelta applies a settlement delta to a subscription and
+// returns what the subscription applied. A subscription whose row no longer
+// exists applies nothing of a positive delta, which is then owed from the
+// balance like any part a subscription does not cover. Every other error, and
+// a missing row on a delta that is not positive, is returned.
+func settleSubscriptionDelta(userId int, subscriptionId int, delta int) (int64, error) {
+	applied, err := model.SettleUserSubscriptionDelta(subscriptionId, int64(delta))
+	if delta > 0 && errors.Is(err, gorm.ErrRecordNotFound) {
+		common.SysLog(common.LogText("subscription %d no longer exists at settlement, the whole delta of %d is owed from the balance of user %d",
+			subscriptionId, delta, userId))
+		return 0, nil
+	}
+	return applied, err
+}
+
+// chargeWalletForUncoveredSettlement takes from the user's balance the part of a
+// positive settlement delta that the subscription did not apply, and returns
+// the units taken. The work is done and its cost is owed whatever the account's
+// billing preference is, so the balance may go below zero, as it may at the
+// settlement of a wallet request. The caller makes sure it runs once for a
+// settlement.
+func chargeWalletForUncoveredSettlement(userId int, subscriptionId int, delta int, applied int64) (int, error) {
+	if delta <= 0 || applied >= int64(delta) {
+		return 0, nil
+	}
+	// A subscription never gives units back on a positive delta, so the
+	// uncovered part is at most the delta itself.
+	uncovered := int(min(int64(delta)-applied, int64(delta)))
+	if err := model.DecreaseUserQuota(userId, uncovered, false); err != nil {
+		return 0, fmt.Errorf("subscription %d covered %d of a settlement delta of %d, charging the rest to the balance of user %d failed: %w",
+			subscriptionId, applied, delta, userId, err)
+	}
+	common.SysLog(common.LogText("subscription %d covered %d of a settlement delta of %d, %d quota charged to the balance of user %d",
+		subscriptionId, applied, delta, uncovered, userId))
+	return uncovered, nil
 }
 
 func (s *SubscriptionFunding) Refund() error {
