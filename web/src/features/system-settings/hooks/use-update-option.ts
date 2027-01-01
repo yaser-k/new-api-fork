@@ -56,6 +56,8 @@ const STATUS_RELATED_KEYS = new Set([
   'QuotaRemindEnabled',
   'QuotaRemindThreshold',
   'InvitationRegisterEnabled',
+  'AltchaCheckEnabled',
+  'AltchaLoginCheckEnabled',
 ])
 
 export function useUpdateOption() {

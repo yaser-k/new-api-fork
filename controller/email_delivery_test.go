@@ -14,14 +14,17 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/system_setting"
+	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
+	"github.com/go-redis/redis/v8"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -33,8 +36,18 @@ func (transport emailHTTPTransport) RoundTrip(request *http.Request) (*http.Resp
 	return transport(request)
 }
 
+// resetAccountMailLimits empties the mail limits per recipient address, now
+// and when the test ends, so a test's first mail to an address is the
+// address's first.
+func resetAccountMailLimits(t *testing.T) {
+	t.Helper()
+	model.ResetPhoneCodesForTest(nil)
+	t.Cleanup(func() { model.ResetPhoneCodesForTest(nil) })
+}
+
 func configureEmailDelivery(t *testing.T, options map[string]string) {
 	t.Helper()
+	resetAccountMailLimits(t)
 	common.OptionMapRWMutex.Lock()
 	original := common.OptionMap
 	common.OptionMap = options
@@ -115,6 +128,8 @@ func TestEmailVerificationNamesTheSiteToRegisterAt(t *testing.T) {
 	})
 	send := func(acceptLanguage string) string {
 		sent = ""
+		// Each mail is read as the address's first.
+		resetAccountMailLimits(t)
 		response := httptest.NewRecorder()
 		context, _ := gin.CreateTestContext(response)
 		context.Request = httptest.NewRequest(http.MethodGet, "/api/verification?email=new@example.com", nil)
@@ -626,6 +641,7 @@ func TestVisitorMailsFollowThePageLanguage(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			subjects = nil
+			resetAccountMailLimits(t)
 			path := tc.path
 			if tc.page != "" {
 				path += "&language=" + url.QueryEscape(tc.page)
@@ -699,6 +715,9 @@ func TestPasswordResetUsesStoredEmailAndSingleUseToken(t *testing.T) {
 		"ResendApiKey":  "test-key",
 		"ResendFrom":    "sender@example.com",
 	})
+	// The mail limits per address read this clock.
+	mailClock := time.Now()
+	model.ResetPhoneCodesForTest(func() time.Time { return mailClock })
 	http.DefaultTransport = emailHTTPTransport(func(request *http.Request) (*http.Response, error) {
 		var body struct {
 			To   []string `json:"to"`
@@ -787,6 +806,9 @@ func TestPasswordResetUsesStoredEmailAndSingleUseToken(t *testing.T) {
 	assert.Contains(t, resp.Body.String(), `"success":false`)
 
 	// 6. Failed delivery revokes the generated token so no undelivered code remains active.
+	// The wait after the mail of step 2 is over; a mail that was not delivered
+	// starts none, so the request after it sends at once.
+	mailClock = mailClock.Add(model.AccountMailResendWait + time.Second)
 	failDelivery = true
 	resp = httptest.NewRecorder()
 	ctx, _ = gin.CreateTestContext(resp)
@@ -957,4 +979,156 @@ func TestAccountMailsOverSMTPAreFramedDirectionalAndPlainText(t *testing.T) {
 	assert.Regexp(t, `<span dir="ltr">https://gateway\.example/user/reset\?email=reader%40example\.com&amp;token=[0-9a-f]+</span>`, html)
 	assert.Regexp(t, `https://gateway\.example/user/reset\?email=reader%40example\.com&token=[0-9a-f]+`, contents[0])
 	assert.NotRegexp(t, `</?(a|p|div|span|strong)\b`, contents[0], "the plain-text part has no markup")
+}
+
+// One address gets one mail of a kind in the resend wait and a few in a day.
+// A request over that is answered like every other and sends nothing, a mail
+// that was not delivered does not count, and while the code or the link can
+// still be used a new mail carries the same one.
+func TestAccountMailsAreLimitedPerAddressAndKeepTheirCode(t *testing.T) {
+	for _, store := range []string{"memory", "redis"} {
+		t.Run(store, func(t *testing.T) {
+			db := setupManageUserTestDB(t)
+			const visitor, member = "visitor@example.org", "member@example.org"
+			require.NoError(t, db.Create(&model.User{Username: "member", Email: member, Status: common.UserStatusEnabled}).Error)
+			register, password := common.RegisterEnabled, common.PasswordRegisterEnabled
+			verification, login := common.EmailVerificationEnabled, common.PasswordLoginEnabled
+			serverAddress := system_setting.ServerAddress
+			common.RegisterEnabled, common.PasswordRegisterEnabled = true, true
+			common.EmailVerificationEnabled, common.PasswordLoginEnabled = true, true
+			system_setting.ServerAddress = "https://gateway.example"
+			t.Cleanup(func() {
+				common.RegisterEnabled, common.PasswordRegisterEnabled = register, password
+				common.EmailVerificationEnabled, common.PasswordLoginEnabled = verification, login
+				system_setting.ServerAddress = serverAddress
+				common.DeleteKey(visitor, common.EmailVerificationPurpose)
+				common.DeleteKey(member, common.PasswordResetPurpose)
+			})
+			configureEmailDelivery(t, map[string]string{"EmailProvider": "resend", "ResendApiKey": "test-key", "ResendFrom": "sender@example.org"})
+
+			// The limits read this clock; the Redis store is moved with it.
+			now := time.Now()
+			model.ResetPhoneCodesForTest(func() time.Time { return now })
+			var server *miniredis.Miniredis
+			if store == "redis" {
+				server = miniredis.RunT(t)
+				client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+				previousClient := common.RDB
+				common.RedisEnabled, common.RDB = true, client
+				t.Cleanup(func() {
+					_ = client.Close()
+					common.RedisEnabled, common.RDB = false, previousClient
+				})
+			}
+			advance := func(duration time.Duration) {
+				now = now.Add(duration)
+				if server != nil {
+					server.FastForward(duration)
+				}
+			}
+			afterTheWait := model.AccountMailResendWait + time.Second
+
+			var mailed []string
+			failDelivery := false
+			secret := regexp.MustCompile(`<strong>([0-9a-f]{6})</strong>|[?&]token=([0-9a-f-]+)`)
+			http.DefaultTransport = emailHTTPTransport(func(req *http.Request) (*http.Response, error) {
+				var mail struct{ HTML string }
+				if err := common.DecodeJson(req.Body, &mail); err != nil {
+					return nil, err
+				}
+				match := secret.FindStringSubmatch(mail.HTML)
+				if len(match) != 3 {
+					return nil, errors.New("the mail holds no code and no link")
+				}
+				mailed = append(mailed, match[1]+match[2])
+				if failDelivery {
+					return nil, errors.New("delivery unavailable")
+				}
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"id":"sent"}`))}, nil
+			})
+			engine := gin.New()
+			engine.GET("/api/verification", SendEmailVerification)
+			engine.GET("/api/reset_password", SendPasswordResetEmail)
+			ask := func(path string) *httptest.ResponseRecorder {
+				rec := httptest.NewRecorder()
+				engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+				require.NoError(t, WaitForAccountEmails(t.Context()))
+				return rec
+			}
+
+			for _, kind := range []struct {
+				name, path, noMailPath, address, purpose string
+			}{
+				// An address with an account gets no sign-up code, and one
+				// without an account gets no reset link.
+				{"sign-up code", "/api/verification?email=" + visitor, "/api/verification?email=" + member, visitor, common.EmailVerificationPurpose},
+				{"reset link", "/api/reset_password?email=" + member, "/api/reset_password?email=" + visitor, member, common.PasswordResetPurpose},
+			} {
+				t.Run(kind.name, func(t *testing.T) {
+					mailed = nil
+					sameAnswer := func(want, got *httptest.ResponseRecorder) {
+						t.Helper()
+						assert.Equal(t, want.Code, got.Code)
+						assert.Equal(t, want.Header(), got.Header())
+						assert.Equal(t, want.Body.String(), got.Body.String())
+					}
+					usable := func(code string) bool {
+						return common.VerifyCodeWithKey(kind.address, code, kind.purpose)
+					}
+
+					first := ask(kind.path)
+					require.Len(t, mailed, 1)
+					code := mailed[0]
+					assert.JSONEq(t, `{"success":true,"message":""}`, first.Body.String())
+
+					// Inside the wait nothing is sent and the code stays.
+					sameAnswer(first, ask(kind.path))
+					advance(model.AccountMailResendWait - time.Second)
+					sameAnswer(first, ask(kind.path))
+					sameAnswer(first, ask(kind.noMailPath))
+					require.Len(t, mailed, 1)
+					assert.True(t, usable(code), "the code of the first mail is still the one to enter")
+
+					// After the wait the same code is mailed again.
+					advance(2 * time.Second)
+					sameAnswer(first, ask(kind.path))
+					require.Len(t, mailed, 2)
+					assert.Equal(t, code, mailed[1])
+					assert.True(t, usable(code))
+
+					// A mail that was not delivered starts no wait, is not
+					// counted and leaves the code that was delivered before.
+					advance(afterTheWait)
+					failDelivery = true
+					sameAnswer(first, ask(kind.path))
+					failDelivery = false
+					require.Len(t, mailed, 3)
+					sameAnswer(first, ask(kind.path))
+					require.Len(t, mailed, 4)
+					assert.True(t, usable(code))
+
+					// Three mails were delivered. The rest of the day's mails
+					// go out, each after the wait, and then no more.
+					for delivered := 3; delivered < model.AccountMailDailyLimit; delivered++ {
+						advance(afterTheWait)
+						ask(kind.path)
+					}
+					require.Len(t, mailed, model.AccountMailDailyLimit+1)
+					advance(afterTheWait)
+					sameAnswer(first, ask(kind.path))
+					advance(time.Hour)
+					sameAnswer(first, ask(kind.path))
+					require.Len(t, mailed, model.AccountMailDailyLimit+1, "the address has had its mails of the day")
+					for _, each := range mailed {
+						assert.Equal(t, code, each)
+					}
+
+					// A day after the first of them the address gets mail again.
+					advance(23 * time.Hour)
+					sameAnswer(first, ask(kind.path))
+					assert.Len(t, mailed, model.AccountMailDailyLimit+2)
+				})
+			}
+		})
+	}
 }

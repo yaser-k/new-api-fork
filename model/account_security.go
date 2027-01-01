@@ -42,6 +42,11 @@ func ChangeUserPassword(identity AuthSessionIdentity, update *User, firstPasswor
 		}
 		changes := map[string]any{"password": hash}
 		if update.Username != "" {
+			if update.Username != current.Username {
+				if err := CheckNewUsername(update.Username); err != nil {
+					return err
+				}
+			}
 			changes["username"] = update.Username
 		}
 		if update.DisplayName != "" {

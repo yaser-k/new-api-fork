@@ -22,10 +22,12 @@ import { useTranslation } from 'react-i18next'
 import { BuyerNameDialog } from '@/components/buyer-name-dialog'
 import { SectionPageLayout } from '@/components/layout'
 import { QuotaViewSwitch } from '@/components/quota-view-switch'
+import { VerifiedContactsDialog } from '@/features/security/components/dialogs/verified-contacts-dialog'
 import { useBuyerNameGate } from '@/hooks/use-buyer-name'
 import { useQuotaViewOptions } from '@/hooks/use-display-currency'
 import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
+import { useVerifiedContactsGate } from '@/hooks/use-verified-contacts'
 import { getSelf } from '@/lib/api'
 
 import { AffiliateRewardsCard } from './components/affiliate-rewards-card'
@@ -107,6 +109,7 @@ export function Wallet() {
   } = useAffiliate()
   const { redeeming, redeemCode } = useRedemption()
   const buyerNameGate = useBuyerNameGate()
+  const contactsGate = useVerifiedContactsGate()
   const { processing: creemProcessing, processCreemPayment } = useCreemPayment()
   const { processing: waffoProcessing, processWaffoPayment } = useWaffoPayment()
   const { processing: pancakeProcessing, processWaffoPancakePayment } =
@@ -167,15 +170,15 @@ export function Wallet() {
 
   // Handle payment method selection
   const handlePaymentMethodSelect = async (method: PaymentMethod) => {
-    // Only an Epay order carries the buyer's name; it is asked before the
-    // order is reviewed.
-    if (!isEpayPayment(method.type)) {
-      await reviewPayment(method)
-      return
-    }
+    // What the site asks a buyer for comes before the order is reviewed. Only
+    // an Epay order carries the buyer's name.
     setPaymentLoading(method.type)
     try {
-      await buyerNameGate.run(() => reviewPayment(method))
+      await contactsGate.run(() =>
+        isEpayPayment(method.type)
+          ? buyerNameGate.run(() => reviewPayment(method))
+          : reviewPayment(method)
+      )
     } finally {
       setPaymentLoading(null)
     }
@@ -244,8 +247,10 @@ export function Wallet() {
 
   // Handle Creem product selection
   const handleCreemProductSelect = (product: CreemProduct) => {
-    setSelectedCreemProduct(product)
-    setCreemDialogOpen(true)
+    void contactsGate.run(() => {
+      setSelectedCreemProduct(product)
+      setCreemDialogOpen(true)
+    })
   }
 
   // Handle Creem payment confirmation
@@ -264,6 +269,15 @@ export function Wallet() {
     method: WaffoPayMethod,
     index: number
   ) => {
+    setPaymentLoading(`waffo-${index}`)
+    try {
+      await contactsGate.run(() => reviewWaffoPayment(method, index))
+    } finally {
+      setPaymentLoading(null)
+    }
+  }
+
+  const reviewWaffoPayment = async (method: WaffoPayMethod, index: number) => {
     const loadingKey = `waffo-${index}`
     setSelectedPaymentMethod({
       name: method.name,
@@ -367,6 +381,7 @@ export function Wallet() {
         priceRatio={(status?.price as number) || 1}
       />
 
+      <VerifiedContactsDialog {...contactsGate.dialog} />
       <BuyerNameDialog {...buyerNameGate.dialog} />
 
       <TransferDialog

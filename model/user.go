@@ -19,6 +19,19 @@ import (
 
 const UserNameMaxLength = 20
 
+// ErrUsernameHoldsAt refuses a user name that holds "@".
+var ErrUsernameHoldsAt = common.NewMessage("Username cannot contain @")
+
+// CheckNewUsername refuses a user name no account may newly take. Sign-in
+// reads a typed name that holds "@" as an email address, so a user name holds
+// none. The name an account already has is not checked: it keeps saving.
+func CheckNewUsername(username string) error {
+	if strings.Contains(username, "@") {
+		return ErrUsernameHoldsAt
+	}
+	return nil
+}
+
 var userSortColumns = map[string]string{
 	"id":            "id",
 	"username":      "username",
@@ -547,7 +560,7 @@ func GetSelfUserById(id int) (*User, error) {
 		HasPassword bool `gorm:"column:has_password"`
 	}
 	err := DB.Model(&User{}).Select([]string{
-		"id", "username", "display_name", "role", "status", "email", "phone",
+		"id", "username", "display_name", "role", "status", "email", "phone", "phone_verified_at",
 		"github_id", "discord_id", "oidc_id", "wechat_id", "telegram_id",
 		"group", "quota", "used_quota", "request_count", "aff_code", "aff_count",
 		"aff_quota", "aff_history", "inviter_id", "linux_do_id", "setting",
@@ -644,6 +657,9 @@ func (user *User) TransferAffQuotaToQuota(quota int) error {
 }
 
 func (user *User) prepareForInsert(tx *gorm.DB) error {
+	if err := CheckNewUsername(user.Username); err != nil {
+		return err
+	}
 	user.Email = NormalizeEmail(user.Email)
 	if err := ensureEmailAvailableWithTx(tx, user.Email, 0); err != nil {
 		return err
@@ -846,6 +862,11 @@ func (user *User) UpdateWithTx(tx *gorm.DB, updatePassword bool) error {
 	if err = tx.First(&current, user.Id).Error; err != nil {
 		return err
 	}
+	if newUser.Username != "" && newUser.Username != current.Username {
+		if err = CheckNewUsername(newUser.Username); err != nil {
+			return err
+		}
+	}
 	// Updates(struct) ignores zero values. Match that behavior when deciding
 	// whether this request actually changes authentication-sensitive state;
 	// partial self-profile updates intentionally leave role/status/group empty.
@@ -921,6 +942,11 @@ func (user *User) EditWithTx(tx *gorm.DB, updatePassword bool) error {
 	current := User{}
 	if err = tx.First(&current, user.Id).Error; err != nil {
 		return err
+	}
+	if newUser.Username != current.Username {
+		if err = CheckNewUsername(newUser.Username); err != nil {
+			return err
+		}
 	}
 	// A nil Phone leaves the number as it is and an empty one clears it. A
 	// number the administrator sets or changes is not proved, and clearing the
@@ -1110,11 +1136,17 @@ func (user *User) ValidateAndFill() (err error) {
 	if username == "" || password == "" {
 		return ErrUserEmptyCredentials
 	}
-	// Preserve username lookup semantics; email must identify one exact account.
-	err = DB.Where("username = ?", username).First(user).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) && strings.Contains(username, "@") {
+	// A typed name that holds "@" is an email address first, which must
+	// identify one exact account, and a user name only when no account has
+	// that address. Any other typed name is a user name.
+	byName := true
+	if strings.Contains(username, "@") {
 		user.Email = username
 		err = user.FillUserByEmail()
+		byName = errors.Is(err, ErrEmailNotFound)
+	}
+	if byName {
+		err = DB.Where("username = ?", username).First(user).Error
 	}
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) || errors.Is(err, ErrEmailNotFound) || errors.Is(err, ErrEmailAmbiguous) {

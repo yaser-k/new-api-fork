@@ -490,7 +490,8 @@ func findOrCreateOAuthUser(c *gin.Context, provider oauth.Provider, oauthUser *o
 	// Set up new user
 	user.Username = provider.GetProviderPrefix() + strconv.Itoa(model.GetMaxUserId()+1)
 
-	if oauthUser.Username != "" {
+	// A provider name no account may take leaves the name made above.
+	if oauthUser.Username != "" && model.CheckNewUsername(oauthUser.Username) == nil {
 		if exists, err := model.CheckUserExistOrDeleted(oauthUser.Username, ""); err == nil && !exists {
 			// 防止索引退化
 			if len(oauthUser.Username) <= model.UserNameMaxLength {

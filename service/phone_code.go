@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -39,10 +40,12 @@ import (
 // language tag). The signature is keyed with PhoneVerificationSendSecret over
 // the timestamp, a full stop and the exact body bytes. A 2xx answer is a send;
 // any other answer, a timeout of 5 seconds, or no address or secret set is a
-// failure. Redirects are not followed, and the request goes straight to the
-// address without a proxy: the address is the administrator's own, usually
-// on the same host or network, so the guard for addresses users supply does
-// not apply.
+// failure. A failure counts as a send that may have reached the number,
+// unless the sender surely did not take the code (phoneCodeNotTaken): it
+// answers 4xx for a request it refuses. Redirects are not followed, and the
+// request goes straight to the address without a proxy: the address is the
+// administrator's own, usually on the same host or network, so the guard for
+// addresses users supply does not apply.
 
 const (
 	PhoneCodeTimestampHeader = "X-Phone-Code-Timestamp"
@@ -115,10 +118,16 @@ func PhoneCodeLanguage(candidates ...string) string {
 // SendPhoneCode makes a code for phone, posts it for purpose under the wait
 // and the limits (model.ReservePhoneCode), and keeps it in slot once the
 // sender accepted it. A code that is not made or not accepted keeps no code
-// (the previous one in slot stays) and gives back the wait and every count its
-// reservation took (model.ReleasePhoneCode); a failed send writes one log line
-// without the number or the code, and answers model.ErrPhoneCodeSendFailed. A
-// code the sender accepted keeps its counts, also when it cannot be kept.
+// (the previous one in slot stays); a failed send writes one log line without
+// the number or the code, and answers model.ErrPhoneCodeSendFailed. The wait
+// and every count the reservation took are given back (model.ReleasePhoneCode)
+// only for a code that surely did not leave: one that was not made, one no
+// request was built for, or one the sender did not take (phoneCodeNotTaken).
+// After any other failed send the sender may have passed the code on, so the
+// wait and the counts stand, and the next code can be asked for when the wait
+// is over. A code the sender accepted keeps its counts, also when it cannot
+// be kept. What becomes of a reservation is written to the store whether or
+// not the client is still there.
 func SendPhoneCode(ctx context.Context, purpose string, slot string, phone string, client PhoneCodeClient) (*PhoneCodeSent, error) {
 	address, secret := common.PhoneVerificationSendURL, common.PhoneVerificationSendSecret
 	if address == "" || secret == "" {
@@ -131,7 +140,7 @@ func SendPhoneCode(ctx context.Context, purpose string, slot string, phone strin
 	}
 	code, err := model.NewPhoneCode()
 	if err != nil {
-		model.ReleasePhoneCode(ctx, reservation, false)
+		model.ReleasePhoneCode(context.WithoutCancel(ctx), reservation, false)
 		common.SysError(common.LogText("phone code for %s not made: %s", purpose, err.Error()))
 		return nil, model.ErrPhoneCodeUnavailable
 	}
@@ -143,8 +152,13 @@ func SendPhoneCode(ctx context.Context, purpose string, slot string, phone strin
 		Code:          code,
 		Language:      PhoneCodeLanguage(client.Language, client.HeaderLanguage),
 	}
-	if err := postPhoneCode(ctx, address, secret, message); err != nil {
-		model.ReleasePhoneCode(ctx, reservation, false)
+	notTaken, err := postPhoneCode(ctx, address, secret, message)
+	// The client may have gone while the sender worked.
+	ctx = context.WithoutCancel(ctx)
+	if err != nil {
+		if notTaken {
+			model.ReleasePhoneCode(ctx, reservation, false)
+		}
 		common.SysError(common.LogText("phone code for %s not sent (request %s): %s", purpose, message.RequestID, err.Error()))
 		return nil, model.ErrPhoneCodeSendFailed
 	}
@@ -170,18 +184,43 @@ func SignPhoneCode(secret string, timestamp string, body []byte) string {
 	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
 }
 
-// postPhoneCode returns an error whose text names neither the number, the code
-// nor the send address.
-func postPhoneCode(ctx context.Context, address string, secret string, message PhoneCodeMessage) error {
+// phoneCodeNotTaken reports whether a failed send surely did not hand the
+// code to the sender, so nothing can have reached the number: the sender
+// answered that it refuses the request (4xx), or no connection to it was made
+// (the dial failed, the host did not resolve, its certificate was refused).
+// status is the sender's answer, 0 when it gave none, and err is the HTTP
+// client's error. Every other failure may follow a code the sender took: a
+// timeout, a request the client cancelled, a connection that broke once the
+// request was written, a 5xx, which the sender also answers when what it
+// passes the code to timed out, and an answer of any other kind.
+func phoneCodeNotTaken(status int, err error) bool {
+	if status != 0 {
+		return status >= 400 && status <= 499
+	}
+	// The transport sends this request again only when nothing of it was
+	// written, so a failed dial is the whole story of the send.
+	var opErr *net.OpError
+	if errors.As(err, &opErr) {
+		return opErr.Op == "dial"
+	}
+	var dnsErr *net.DNSError
+	var certErr *tls.CertificateVerificationError
+	return errors.As(err, &dnsErr) || errors.As(err, &certErr)
+}
+
+// postPhoneCode posts message. For a failed send, notTaken is
+// phoneCodeNotTaken's answer, and the error's text names neither the number,
+// the code nor the send address.
+func postPhoneCode(ctx context.Context, address string, secret string, message PhoneCodeMessage) (notTaken bool, err error) {
 	body, err := common.Marshal(message)
 	if err != nil {
-		return fmt.Errorf("encode the request: %w", err)
+		return true, fmt.Errorf("encode the request: %w", err)
 	}
 	ctx, cancel := context.WithTimeout(ctx, phoneCodeSendTimeout)
 	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, address, bytes.NewReader(body))
 	if err != nil {
-		return errors.New("the send address is not a valid URL")
+		return true, errors.New("the send address is not a valid URL")
 	}
 	timestamp := strconv.FormatInt(time.Now().Unix(), 10)
 	request.Header.Set("Content-Type", "application/json")
@@ -189,23 +228,24 @@ func postPhoneCode(ctx context.Context, address string, secret string, message P
 	request.Header.Set(PhoneCodeSignatureHeader, SignPhoneCode(secret, timestamp, body))
 	response, err := phoneCodeHTTPClient.Do(request)
 	if err != nil {
+		notTaken = phoneCodeNotTaken(0, err)
 		var urlErr *url.Error
 		var dnsErr *net.DNSError
 		var opErr *net.OpError
 		switch {
 		case errors.As(err, &urlErr) && urlErr.Timeout():
-			return errors.New("the request timed out")
+			return notTaken, errors.New("the request timed out")
 		case errors.As(err, &dnsErr):
-			return errors.New("the send host could not be resolved")
+			return notTaken, errors.New("the send host could not be resolved")
 		case errors.As(err, &opErr):
-			return fmt.Errorf("the request failed at %s", opErr.Op)
+			return notTaken, fmt.Errorf("the request failed at %s", opErr.Op)
 		}
-		return errors.New("the request failed")
+		return notTaken, errors.New("the request failed")
 	}
 	defer response.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 64<<10))
 	if response.StatusCode < 200 || response.StatusCode > 299 {
-		return fmt.Errorf("the sender answered %d", response.StatusCode)
+		return phoneCodeNotTaken(response.StatusCode, nil), fmt.Errorf("the sender answered %d", response.StatusCode)
 	}
-	return nil
+	return false, nil
 }

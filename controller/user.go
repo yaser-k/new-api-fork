@@ -17,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/service/altcha"
 	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -78,6 +79,10 @@ func Login(c *gin.Context) {
 	}
 	username := loginRequest.Username
 	password := loginRequest.Password
+	ctx, address := c.Request.Context(), c.ClientIP()
+	if altcha.LoginNeedsAnswer(ctx, username, address) && !middleware.PassAltcha(c) {
+		return
+	}
 	if common.PasswordLoginEncryptionEnabled {
 		if loginRequest.PasswordEncrypted == "" || loginRequest.EncryptionKeyID == "" {
 			common.ApiErrorT(c, "Invalid parameters")
@@ -85,7 +90,8 @@ func Login(c *gin.Context) {
 		}
 		password, err = common.DecryptPassword(loginRequest.PasswordEncrypted, loginRequest.EncryptionKeyID)
 		if err != nil {
-			common.ApiErrorT(c, "Username or password is incorrect, or user has been banned")
+			// No password was tried, so this is no failed try.
+			writeWrongCredentials(c, altcha.LoginNeedsAnswer(ctx, username, address))
 			return
 		}
 	}
@@ -106,13 +112,26 @@ func Login(c *gin.Context) {
 		case errors.Is(err, model.ErrUserEmptyCredentials):
 			common.ApiErrorT(c, "Invalid parameters")
 		default:
-			common.ApiErrorT(c, "Username or password is incorrect, or user has been banned")
+			// A wrong name, a wrong password and a banned account count alike.
+			writeWrongCredentials(c, altcha.LoginFailed(ctx, username, address))
 		}
 		return
 	}
+	altcha.LoginSucceeded(ctx, username)
 
 	c.Set(phoneCodeLanguageKey, loginRequest.Language)
 	setupLogin(&user, nil, c)
+}
+
+// writeWrongCredentials refuses a sign-in without saying what was wrong. The
+// page prepares an ALTCHA answer when the next try needs one.
+func writeWrongCredentials(c *gin.Context, nextNeedsAnswer bool) {
+	message := common.NewMessage("Username or password is incorrect, or user has been banned")
+	if nextNeedsAnswer {
+		common.ApiErrorStatus(c, http.StatusOK, message, gin.H{"data": gin.H{"altcha_required": true}})
+		return
+	}
+	common.ApiError(c, message)
 }
 
 // loginMethodFromContext 根据请求路径推导登录方式，用于登录审计日志。
@@ -303,6 +322,11 @@ func Register(c *gin.Context) {
 	}
 	if err := common.Validate.Struct(&user); err != nil {
 		common.ApiErrorT(c, "Invalid input {{error}}", map[string]any{"error": err.Error()})
+		return
+	}
+	// Refused before any code is checked, so the refusal spends none.
+	if err := model.CheckNewUsername(user.Username); err != nil {
+		common.ApiError(c, err)
 		return
 	}
 	// With the option off the field is ignored. The insert refuses a number
@@ -632,6 +656,7 @@ func buildSelfUserData(user *model.User) map[string]any {
 		"email":             user.Email,
 		"phone":             user.Phone,
 		"phone_display":     user.PhoneDisplay,
+		"phone_verified_at": user.PhoneVerifiedAt,
 		"github_id":         user.GitHubId,
 		"discord_id":        user.DiscordId,
 		"oidc_id":           user.OidcId,
@@ -804,6 +829,12 @@ func UpdateUser(c *gin.Context) {
 	if err != nil {
 		common.ApiError(c, err)
 		return
+	}
+	if updatedUser.Username != originUser.Username {
+		if err := model.CheckNewUsername(updatedUser.Username); err != nil {
+			common.ApiError(c, err)
+			return
+		}
 	}
 	if updatedUser.Role != common.RoleGuestUser && updatedUser.Role != originUser.Role {
 		common.ApiErrorT(c, "Invalid parameters")
@@ -1069,6 +1100,21 @@ func UpdateSelf(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid input")
 		return
 	}
+	// The name the account has may be sent back as it is; another name is
+	// checked as a new one, before any proof is asked for.
+	if user.Username != "" {
+		current, err := model.GetUserById(c.GetInt("id"), false)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		if user.Username != current.Username {
+			if err := model.CheckNewUsername(user.Username); err != nil {
+				common.ApiError(c, err)
+				return
+			}
+		}
+	}
 
 	cleanUser := model.User{
 		Id:          c.GetInt("id"),
@@ -1215,6 +1261,10 @@ func CreateUser(c *gin.Context) {
 	}
 	if !common.IsValidateRole(user.Role) {
 		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if err := model.CheckNewUsername(user.Username); err != nil {
+		common.ApiError(c, err)
 		return
 	}
 	if user.DisplayName == "" {
