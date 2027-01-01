@@ -22,6 +22,10 @@ type PaymentSetting struct {
 	EpaySignType           string `json:"epay_sign_type"`
 	EpayMerchantPrivateKey string `json:"epay_merchant_private_key"`
 	EpayPlatformPublicKey  string `json:"epay_platform_public_key"`
+
+	// BuyerNameRequired makes a buyer's first and last name a condition of an
+	// Epay order and sends them to the payment provider with the order.
+	BuyerNameRequired bool `json:"buyer_name_required"`
 }
 
 const CurrentComplianceTermsVersion = "v1"
