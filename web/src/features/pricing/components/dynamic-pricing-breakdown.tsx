@@ -105,7 +105,7 @@ type DynamicPricingBreakdownProps = {
   usageSchema?: BillingUsageSchema
   taskPriceOptions?: Pick<
     DynamicPriceOptions,
-    'showRechargePrice' | 'priceRate' | 'usdExchangeRate'
+    'showRechargePrice' | 'priceRate' | 'usdExchangeRate' | 'exactQuota'
   >
   /**
    * Settlement usage facts from the consume log. Used to highlight the
