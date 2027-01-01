@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { render, screen } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, expect, test } from 'vitest'
 
 import { useDisplayCurrencyStore } from '@/stores/display-currency-store'
@@ -62,4 +62,28 @@ test('a usage-log cost reads in $ at rate 1 when the viewer chose US dollars', (
 
   expect(screen.getByText('$0.01')).toBeVisible()
   expect(screen.queryByText('L 2.5')).not.toBeInTheDocument()
+})
+
+test('on a site that counts balance in quota, a viewer who chose US dollars reads even the smallest cost as an amount', () => {
+  useSystemConfigStore.getState().setConfig({
+    siteCurrency: { ...DEFAULT_CURRENCY_CONFIG, quotaDisplayType: 'TOKENS' },
+    quotaUsdView: true,
+  })
+  function Costs() {
+    useSystemConfigStore((state) => state.config.currency)
+    return (
+      <>
+        <LogCostDisplay quota={5000} other={null} />
+        <LogCostDisplay quota={1} other={null} />
+      </>
+    )
+  }
+  render(<Costs />)
+  expect(screen.getByText('5,000')).toBeVisible()
+  expect(screen.getByText('1')).toBeVisible()
+
+  act(() => useDisplayCurrencyStore.getState().setDisplayCurrency('USD'))
+
+  expect(screen.getByText('$0.01')).toBeVisible()
+  expect(screen.getByText('$0.000002')).toBeVisible()
 })

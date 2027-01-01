@@ -26,6 +26,10 @@ import { applyTextOverrides } from '@/i18n/text-overrides'
 import { getStatus } from '@/lib/api'
 import { DEFAULT_SYSTEM_NAME, DEFAULT_LOGO } from '@/lib/constants'
 import {
+  parseDisplayCurrency,
+  type PricingCurrencyView,
+} from '@/stores/display-currency-store'
+import {
   useSystemConfigStore,
   type CurrencyConfig,
   type CurrencyDisplayType,
@@ -134,6 +138,14 @@ function readPaymentDisplay(data: StatusData): PaymentDisplayConfig {
   }
 }
 
+/** The operator's views for the pricing pages; an unknown one is left out. */
+function readPricingViews(value: unknown): PricingCurrencyView[] {
+  if (!Array.isArray(value)) return []
+  return value.filter(
+    (view) => view === 'CUSTOM' || parseDisplayCurrency(view) !== null
+  )
+}
+
 /**
  * Map `/api/status` response data to our persisted system config structure
  */
@@ -179,6 +191,8 @@ export function mapStatusDataToConfig(
     // The site's own values; the store derives what this viewer reads.
     siteCurrency: currency,
     payment: readPaymentDisplay(data),
+    pricingCurrencyViews: readPricingViews(data.pricing_currency_views),
+    quotaUsdView: data.quota_usd_view === true,
   }
 }
 

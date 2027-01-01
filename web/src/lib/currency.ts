@@ -110,11 +110,13 @@ export interface CurrencyFormatOptions {
    * the page (exported files, values sent to the server).
    */
   locale?: Intl.LocalesArgument | undefined
+  /** Write the amount in this display type instead of the one on screen */
+  displayType?: CurrencyDisplayType
 }
 
 type ResolvedCurrencyFormatOptions = Omit<
   Required<CurrencyFormatOptions>,
-  'locale'
+  'locale' | 'displayType'
 > & {
   locale: Intl.LocalesArgument | undefined
 }
@@ -435,14 +437,17 @@ function formatCurrencyValue(
 /**
  * Get the current currency configuration and display metadata.
  *
+ * @param displayType - Read them for this display type instead of the one on
+ * screen
  * @returns Object containing config and display metadata
  *
  * @internal
  * This is primarily for internal use. Most consumers should use the
  * higher-level formatting functions instead.
  */
-export function getCurrencyDisplay() {
+export function getCurrencyDisplay(displayType?: CurrencyDisplayType) {
   const config = getConfig()
+  if (displayType) config.quotaDisplayType = displayType
   const meta = getDisplayMeta(config)
   return { config, meta }
 }
@@ -490,7 +495,7 @@ export function formatCurrencyFromUSD(
 ): string {
   if (amountUSD == null || Number.isNaN(amountUSD)) return '-'
 
-  const { config, meta } = getCurrencyDisplay()
+  const { config, meta } = getCurrencyDisplay(options?.displayType)
   const merged = mergeOptions(options)
 
   if (meta.kind === 'tokens') {
@@ -548,7 +553,7 @@ export function formatBillingCurrencyFromUSD(
 ): string {
   if (amountUSD == null || Number.isNaN(amountUSD)) return '-'
 
-  const { config } = getCurrencyDisplay()
+  const { config } = getCurrencyDisplay(options?.displayType)
   const meta = getBillingDisplayMeta(config)
   const merged = mergeOptions(options)
   const value =
@@ -594,6 +599,16 @@ export function formatQuotaWithCurrency(
   const { config } = getCurrencyDisplay()
   const amountUSD = quota / config.quotaPerUnit
   return formatCurrencyFromUSD(amountUSD, options)
+}
+
+/**
+ * The display type for quota that is for sale: a site that counts balance in
+ * quota sells quota, so it stays a count whatever currency the viewer reads
+ * usage in. Undefined elsewhere, which leaves the display on screen.
+ */
+export function getPurchaseDisplayType(): CurrencyDisplayType | undefined {
+  const { siteCurrency } = useSystemConfigStore.getState().config
+  return siteCurrency.quotaDisplayType === 'TOKENS' ? 'TOKENS' : undefined
 }
 
 /**

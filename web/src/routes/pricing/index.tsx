@@ -35,7 +35,7 @@ const pricingSearchSchema = z.object({
   tokenUnit: z.enum(['M', 'K']).optional(),
   view: z.enum(['card', 'table']).optional().catch(undefined),
   rechargePrice: z.boolean().optional(),
-  currency: z.enum(['site', 'USD']).optional().catch(undefined),
+  currency: z.enum(['site', 'USD', 'CUSTOM']).optional().catch(undefined),
 })
 
 export const Route = createFileRoute('/pricing/')({
