@@ -283,7 +283,7 @@ export function SubscriptionPurchaseDialog(props: Props) {
               {t('Plan Name')}
             </span>
             <span className='max-w-[200px] truncate text-sm font-medium'>
-              {plan.title}
+              <bdi>{plan.title}</bdi>
             </span>
           </div>
           <div className='flex items-center justify-between'>
