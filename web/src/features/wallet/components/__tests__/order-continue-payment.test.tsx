@@ -103,6 +103,22 @@ describe('an order is not offered to be continued', () => {
     }
   )
 
+  // The gateway completes an order only while it is pending here.
+  it.each([
+    ['expired', 'Expired'],
+    ['failed', 'Payment failed'],
+  ] as const)(
+    'when it is %s here, though its payment is unpaid with an address',
+    async (status, badge) => {
+      await showOrder(
+        order(status, { state: 'unpaid', continue_url: CONTINUE })
+      )
+
+      expect(screen.getByText(badge)).toBeVisible()
+      expect(continueLink()).toBeNull()
+    }
+  )
+
   it.each(['paid', 'processing', 'refunded'] as const)(
     'when its payment is %s, though the answer carries an address',
     async (state) => {

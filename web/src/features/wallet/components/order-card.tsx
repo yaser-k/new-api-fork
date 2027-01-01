@@ -152,10 +152,11 @@ export function OrderCard(props: OrderCardProps) {
     failure = payment.result?.[language] || general
   }
 
-  // A payment the provider still holds can be gone on with, on an order that
-  // is not completed and whose money has not reached the provider.
+  // A payment the provider still holds can be gone on with while the order is
+  // pending here, the only status an order is completed from, and its money
+  // has not reached the provider.
   const continueUrl =
-    record.status !== 'success' &&
+    record.status === 'pending' &&
     !received &&
     (payment?.state === 'unpaid' || payment?.state === 'failed')
       ? payment.continue_url
