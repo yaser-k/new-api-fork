@@ -439,6 +439,205 @@ describe('group prices on the pricing page', () => {
     expect(within(partner).getByText('$0.06')).toBeVisible()
   })
 
+  it('lists the task tiers sent per group as the base lists the plugin’s', () => {
+    const label = (en: string) => ({ en })
+    const schema = {
+      seconds: {
+        type: 'number',
+        unit: 'second',
+        description: label('Video generation unit price'),
+      },
+      resolution: {
+        enum: ['480P', '720P'],
+        enumLabels: { '480P': label('480p'), '720P': label('720p') },
+        description: label('Output video resolution'),
+      },
+    }
+    const base = ratioRow({
+      billing_mode: 'tiered_expr',
+      billing_expr:
+        '(u("resolution") == "480P" ? tier("480p", u("seconds") * 0.05) : tier("720p", u("seconds") * 0.1)) * (param("audio") == true ? 1.5 : 1)',
+      billing_usage_schema: schema,
+      task_billing: true,
+    } as Partial<PricingModel>)
+    const tiers = (ratio: number) => [
+      {
+        conditions: [
+          {
+            field: 'resolution',
+            value: '480P',
+            field_label: label('Output video resolution'),
+            value_label: label('480p'),
+          },
+        ],
+        unit_prices: [
+          {
+            field: 'seconds',
+            price: 0.05 * ratio,
+            unit: 'second',
+            label: label('Video generation unit price'),
+          },
+        ],
+      },
+      {
+        unit_prices: [
+          {
+            field: 'seconds',
+            price: 0.1 * ratio,
+            unit: 'second',
+            label: label('Video generation unit price'),
+          },
+        ],
+      },
+    ]
+    const rules = [{ condition: 'param("audio") == true', multiplier: 1.5 }]
+    const priced = groupRow(
+      {
+        standard: {
+          task_usage: true,
+          task_tiers: tiers(1),
+          request_rules: rules,
+        },
+        partner: {
+          task_usage: true,
+          task_tiers: tiers(1.5),
+          request_rules: rules,
+        },
+      },
+      { billing_mode: 'tiered_expr', task_billing: true }
+    )
+    for (const view of [
+      (model: PricingModel) => (
+        <ModelCard model={model} onClick={vi.fn()} tokenUnit='M' />
+      ),
+      (model: PricingModel) => (
+        <ModelPriceCell model={model} options={{ tokenUnit: 'M' }} />
+      ),
+    ]) {
+      expect(textOf(view(priced))).toBe(textOf(view(base)))
+    }
+    const expected = textOf(details(base, groupRatio))
+    expect(expected).toContain('720p$0.15')
+    // The tier no condition selects is named for what it is: the values the
+    // server leaves unsent may not be all it covers.
+    expect(textOf(details(priced, {}))).toBe(
+      expected.replaceAll('720p$', 'Other cases$')
+    )
+    expect(textOf(details(priced, {}))).not.toContain('Usage-based billing')
+  })
+
+  it('lists a price per video by mode with the plugin’s labels', () => {
+    const tiers = (ratio: number) => [
+      {
+        conditions: [
+          {
+            field: 'tier',
+            value: 'PRO',
+            field_label: { en: 'Generation mode' },
+            value_label: { en: 'Pro' },
+          },
+        ],
+        unit_prices: [
+          {
+            field: 'videos',
+            price: 1 * ratio,
+            unit: 'count',
+            label: { en: 'Per-video generation unit price' },
+            unit_label: { en: 'video' },
+          },
+        ],
+      },
+      {
+        unit_prices: [
+          {
+            field: 'videos',
+            price: 0.5 * ratio,
+            unit: 'count',
+            label: { en: 'Per-video generation unit price' },
+            unit_label: { en: 'video' },
+          },
+        ],
+      },
+    ]
+    const perVideo = groupRow(
+      {
+        standard: { task_usage: true, task_tiers: tiers(1) },
+        partner: { task_usage: true, task_tiers: tiers(1.5) },
+      },
+      { billing_mode: 'tiered_expr', task_billing: true }
+    )
+    render(<ModelCard model={perVideo} onClick={vi.fn()} />)
+    expect(screen.getByText('Per-video generation unit price')).toBeVisible()
+    expect(document.body.textContent).toContain('$0.5 – $1 / video')
+    cleanup()
+    render(details(perVideo, {}))
+    const text = document.body.textContent ?? ''
+    expect(text).toContain('Pro$1.5')
+    expect(text).toContain('Other cases$0.75')
+    expect(text).not.toContain('Usage-based billing')
+  })
+
+  it('lists the keyed prices of a model priced per image', () => {
+    const imagePrices = (ratio: number) => [
+      { key: '1024X1024', per_image: 0.08 * ratio },
+      { key: '1024X1024+HIGH', per_image: 0.16 * ratio },
+      { over_pixels: 2610000, per_image: 0.02 * ratio },
+      { edits: true, per_image: 0.06 * ratio },
+    ]
+    const perImage = groupRow(
+      {
+        standard: {
+          per_request: 0.04,
+          per_image: true,
+          image_prices: imagePrices(1),
+        },
+        partner: {
+          per_request: 0.06,
+          per_image: true,
+          image_prices: imagePrices(1.5),
+        },
+      },
+      { quota_type: 1 }
+    )
+    render(<ModelCard model={perImage} onClick={vi.fn()} />)
+    expect(document.body.textContent).toContain('$0.04 / image')
+    // Surcharges are added to a price, not prices of their own.
+    expect(document.body.textContent).toContain(
+      'Prices by image option: $0.06 – $0.16 / image'
+    )
+    cleanup()
+    render(<ModelPriceCell model={perImage} options={{ tokenUnit: 'M' }} />)
+    expect(screen.getByText('Per image')).toBeVisible()
+    expect(document.body.textContent).toContain('USD / image')
+    cleanup()
+    render(details(perImage, {}))
+    expect(screen.getByText('Price per image')).toBeVisible()
+    expect(screen.getByText('Image option')).toBeVisible()
+    const option = (name: string) => screen.getByRole('row', { name })
+    expect(
+      within(option('1024X1024 $0.08 $0.12')).getByText('1024X1024')
+    ).toBeVisible()
+    expect(option('1024X1024 + HIGH $0.16 $0.24')).toBeVisible()
+    expect(
+      option('Over 2,610,000 pixels, added per image $0.02 $0.03')
+    ).toBeVisible()
+    expect(option('Image edits $0.06 $0.09')).toBeVisible()
+  })
+
+  it('names a per-call price per request unless it is charged per image', () => {
+    const perCall = groupRow(
+      { standard: { per_request: 0.04 }, partner: { per_request: 0.06 } },
+      { quota_type: 1 }
+    )
+    render(<ModelCard model={perCall} onClick={vi.fn()} />)
+    expect(document.body.textContent).toContain('$0.04 / request')
+    expect(document.body.textContent).not.toContain('Prices by image option')
+    cleanup()
+    render(details(perCall, {}))
+    expect(screen.queryByText('Image option')).not.toBeInTheDocument()
+    expect(screen.queryByText('Price per image')).not.toBeInTheDocument()
+  })
+
   it('marks a special price without an expression to show', () => {
     const special = groupRow(
       { standard: { special: true }, partner: { special: true } },
