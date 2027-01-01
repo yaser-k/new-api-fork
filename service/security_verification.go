@@ -75,6 +75,7 @@ type ChannelKeyReadContext struct {
 type AccountBindingContext struct {
 	Provider string `json:"provider"`
 	Email    string `json:"email,omitempty"`
+	Phone    string `json:"phone,omitempty"`
 	Code     string `json:"code,omitempty"`
 }
 
@@ -181,6 +182,16 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 			if len(fields) != 2 || common.Validate.Var(context.Email, "required,email") != nil || context.Code != "" {
 				return VerificationBinding{}, ErrVerificationContextInvalid
 			}
+		case "phone":
+			// The proof is for the number, however it was written.
+			phone, err := model.CurrentPhoneNumberFormat().Normalize(context.Phone)
+			if err != nil {
+				return VerificationBinding{}, err
+			}
+			if len(fields) != 2 {
+				return VerificationBinding{}, ErrVerificationContextInvalid
+			}
+			context.Phone = phone
 		case "wechat":
 			context.Code = strings.TrimSpace(context.Code)
 			if len(fields) != 2 || context.Code == "" || len(context.Code) > 128 || context.Email != "" {

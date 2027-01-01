@@ -29,9 +29,11 @@ import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
 import { Separator } from '@/components/ui/separator'
+import { VerifiedContactsDialog } from '@/features/security/components/dialogs/verified-contacts-dialog'
 import { useBuyerNameGate } from '@/hooks/use-buyer-name'
 import { usePaymentCurrencyName } from '@/hooks/use-payment-currency-name'
 import { useSystemConfig } from '@/hooks/use-system-config'
+import { useVerifiedContactsGate } from '@/hooks/use-verified-contacts'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatFixed, formatPurchaseQuota } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -83,10 +85,10 @@ export function SubscriptionPurchaseDialog(props: Props) {
   const paymentCurrencyName = usePaymentCurrencyName()
   const [paying, setPaying] = useState(false)
   const [selectedEpayMethod, setSelectedEpayMethod] = useState('')
-  // The gate belongs to the plan this dialog shows while it is open.
-  const buyerNameGate = useBuyerNameGate(
-    props.open ? (props.plan?.plan?.id ?? null) : null
-  )
+  // The gates belong to the plan this dialog shows while it is open.
+  const gateScope = props.open ? (props.plan?.plan?.id ?? null) : null
+  const buyerNameGate = useBuyerNameGate(gateScope)
+  const contactsGate = useVerifiedContactsGate(gateScope)
 
   useEffect(() => {
     if (props.open && props.epayMethods && props.epayMethods.length > 0) {
@@ -131,6 +133,17 @@ export function SubscriptionPurchaseDialog(props: Props) {
   // The server refuses a plan whose group the user's group already includes.
   const groupIncluded = record.included_in_user_group === true
   const notSold = limitReached || groupIncluded
+
+  // Every payment waits for the contacts the site asks a buyer to verify;
+  // nothing else can be started while the account is asked for them.
+  const payWhenVerified = async (pay: () => Promise<void>) => {
+    setPaying(true)
+    try {
+      await contactsGate.run(pay)
+    } finally {
+      setPaying(false)
+    }
+  }
 
   const handlePayStripe = async () => {
     setPaying(true)
@@ -380,7 +393,7 @@ export function SubscriptionPurchaseDialog(props: Props) {
             )}
             <Button
               variant='outline'
-              onClick={handlePayBalance}
+              onClick={() => void payWhenVerified(handlePayBalance)}
               disabled={paying || notSold || insufficientBalance}
             >
               {t('Pay with Balance')}
@@ -407,7 +420,7 @@ export function SubscriptionPurchaseDialog(props: Props) {
                   <Button
                     variant='outline'
                     className='flex-1'
-                    onClick={handlePayStripe}
+                    onClick={() => void payWhenVerified(handlePayStripe)}
                     disabled={paying || notSold}
                   >
                     Stripe
@@ -417,7 +430,7 @@ export function SubscriptionPurchaseDialog(props: Props) {
                   <Button
                     variant='outline'
                     className='flex-1'
-                    onClick={handlePayCreem}
+                    onClick={() => void payWhenVerified(handlePayCreem)}
                     disabled={paying || notSold}
                   >
                     Creem
@@ -427,7 +440,7 @@ export function SubscriptionPurchaseDialog(props: Props) {
                   <Button
                     variant='outline'
                     className='flex-1'
-                    onClick={handlePayWaffoPancake}
+                    onClick={() => void payWhenVerified(handlePayWaffoPancake)}
                     disabled={paying || notSold}
                   >
                     Waffo Pancake
@@ -448,7 +461,7 @@ export function SubscriptionPurchaseDialog(props: Props) {
                   className='flex-1'
                 />
                 <Button
-                  onClick={handlePayEpay}
+                  onClick={() => void payWhenVerified(handlePayEpay)}
                   disabled={paying || !selectedEpayMethod || notSold}
                 >
                   {t('Pay')}
@@ -458,7 +471,8 @@ export function SubscriptionPurchaseDialog(props: Props) {
           </div>
         )}
       </div>
-      {/* Inside this dialog, so that it opens as a dialog of this one. */}
+      {/* Inside this dialog, so that they open as dialogs of this one. */}
+      <VerifiedContactsDialog {...contactsGate.dialog} />
       <BuyerNameDialog {...buyerNameGate.dialog} />
     </Dialog>
   )

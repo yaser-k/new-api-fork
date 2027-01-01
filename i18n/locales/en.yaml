@@ -83,6 +83,7 @@ email.security_event.email_confirmed: "Email address confirmed"
 email.security_event.login_linked: "Login account linked: {{.Provider}}"
 email.security_event.login_unlinked: "Login account unlinked"
 email.security_event.wechat_linked: "WeChat account linked"
+email.security_event.phone_added: "A phone number was added to your account"
 
 # Low-quota notices
 notify.quota_low_title: "Your quota is running low"

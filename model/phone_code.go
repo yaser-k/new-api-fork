@@ -305,6 +305,20 @@ func CheckPhoneCode(ctx context.Context, slot string, phone string, raw string) 
 	return ErrPhoneCodeIncorrect
 }
 
+// PhoneCodeLive reports whether slot holds a code for phone that can still be
+// entered. It counts no try.
+func PhoneCodeLive(ctx context.Context, slot string, phone string) bool {
+	store, key := currentPhoneCodeStore(), phoneCodeKey(slot, phone)
+	hash, _, live, err := store.takeTry(ctx, key, max(common.PhoneVerificationMaxAttempts, 1))
+	if err == nil && live {
+		err = store.refundTry(ctx, key, hash)
+	}
+	if err != nil {
+		common.SysError(common.LogText("phone code store failed: %s", err.Error()))
+	}
+	return live
+}
+
 // ConsumePhoneCode uses up a code CheckPhoneCode accepted. It reports false
 // when the code was used or replaced meanwhile.
 func ConsumePhoneCode(ctx context.Context, slot string, phone string, raw string) bool {
