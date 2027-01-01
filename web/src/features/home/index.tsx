@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { useCallback, useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { ErrorState } from '@/components/error-state'
 import { PublicLayout } from '@/components/layout'
 import { Footer } from '@/components/layout/components/footer'
 import { RichContent } from '@/components/rich-content'
@@ -35,7 +36,7 @@ export function Home() {
   const { resolvedTheme } = useTheme()
   const { auth } = useAuthStore()
   const isAuthenticated = !!auth.user
-  const { content, isLoaded, isUrl } = useHomePageContent()
+  const { content, isLoaded, isUrl, failed, retry } = useHomePageContent()
 
   const syncIframePreferences = useCallback(() => {
     try {
@@ -63,6 +64,25 @@ export function Home() {
       <PublicLayout showMainContainer={false}>
         <main className='flex min-h-screen items-center justify-center'>
           <div className='text-muted-foreground'>{t('Loading...')}</div>
+        </main>
+      </PublicLayout>
+    )
+  }
+
+  // No answer and no kept copy: whether the site has a home page of its own
+  // is not known, so the page says that the read failed and does not draw
+  // the built-in landing.
+  if (failed) {
+    return (
+      <PublicLayout showMainContainer={false}>
+        <main
+          data-home-content-state='failed'
+          className='flex min-h-screen items-center justify-center'
+        >
+          <ErrorState
+            title={t('The home page could not be loaded.')}
+            onRetry={retry}
+          />
         </main>
       </PublicLayout>
     )

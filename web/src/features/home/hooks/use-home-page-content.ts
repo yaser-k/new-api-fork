@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import i18next from 'i18next'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 
 import { isHttpUrl } from '@/lib/content-format'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -27,13 +27,22 @@ import type { HomePageContentResult } from '../types'
 
 const STORAGE_KEY = 'home_page_content'
 
+interface HomePageContentRead extends HomePageContentResult {
+  /** The read got no answer and no copy is kept: there is nothing to draw. */
+  failed: boolean
+  /** Asks for the content again. */
+  retry: () => void
+}
+
 /**
  * Hook to load and manage custom home page content
  * Supports both Markdown/HTML content and iframe URLs
  */
-export function useHomePageContent(): HomePageContentResult {
+export function useHomePageContent(): HomePageContentRead {
   const [content, setContent] = useState<string>('')
   const [isLoaded, setIsLoaded] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
     let mounted = true
@@ -51,6 +60,7 @@ export function useHomePageContent(): HomePageContentResult {
 
         if (!mounted) return
 
+        setFailed(false)
         if (success && data) {
           setContent(data)
           localStorage.setItem(STORAGE_KEY, data)
@@ -61,6 +71,9 @@ export function useHomePageContent(): HomePageContentResult {
         }
       } catch (error) {
         if (!mounted) return
+        // No answer says nothing about the site's home page: a kept copy
+        // stays, and with none kept the read has failed.
+        setFailed(!cached)
         handleServerError(error, i18next.t('Failed to load home page content'))
       } finally {
         if (mounted) {
@@ -74,9 +87,14 @@ export function useHomePageContent(): HomePageContentResult {
     return () => {
       mounted = false
     }
+  }, [attempt])
+
+  const retry = useCallback(() => {
+    setIsLoaded(false)
+    setAttempt((current) => current + 1)
   }, [])
 
   const isUrl = isHttpUrl(content)
 
-  return { content, isLoaded, isUrl }
+  return { content, isLoaded, isUrl, failed, retry }
 }
