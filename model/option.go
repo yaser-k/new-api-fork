@@ -72,6 +72,13 @@ func InitOptionMap() {
 	common.OptionMap["PhoneTrunkPrefix"] = common.PhoneTrunkPrefix
 	common.OptionMap["PhoneNationalNumberPattern"] = common.PhoneNationalNumberPattern
 	common.OptionMap["RegisterPhoneHint"] = common.RegisterPhoneHint
+	common.OptionMap["RegisterPhonePlaceholder"] = common.RegisterPhonePlaceholder
+	common.OptionMap["PhoneVerificationEnabled"] = strconv.FormatBool(common.PhoneVerificationEnabled)
+	common.OptionMap["PhoneVerificationSendURL"] = common.PhoneVerificationSendURL
+	common.OptionMap["PhoneVerificationSendSecret"] = ""
+	for key, value := range phoneVerificationIntOptions() {
+		common.OptionMap[key] = strconv.Itoa(*value)
+	}
 	common.OptionMap["SMTPServer"] = ""
 	common.OptionMap["EmailProvider"] = "smtp"
 	common.OptionMap["ResendApiKey"] = ""
@@ -462,6 +469,8 @@ func updateOptionMap(key string, value string) (err error) {
 			common.EmailAliasRestrictionEnabled = boolValue
 		case "RegisterPhoneRequiredEnabled":
 			common.RegisterPhoneRequiredEnabled = boolValue
+		case "PhoneVerificationEnabled":
+			common.PhoneVerificationEnabled = boolValue
 		case "AutomaticDisableChannelEnabled":
 			common.AutomaticDisableChannelEnabled = boolValue
 		case "AutomaticEnableChannelEnabled":
@@ -539,6 +548,18 @@ func updateOptionMap(key string, value string) (err error) {
 		common.PhoneNationalNumberPattern = value
 	case "RegisterPhoneHint":
 		common.RegisterPhoneHint = value
+	case "RegisterPhonePlaceholder":
+		common.RegisterPhonePlaceholder = value
+	case "PhoneVerificationSendURL":
+		common.PhoneVerificationSendURL = value
+	case "PhoneVerificationSendSecret":
+		common.PhoneVerificationSendSecret = value
+	case "PhoneVerificationCodeLength", "PhoneVerificationCodeValidMinutes", "PhoneVerificationMaxAttempts",
+		"PhoneVerificationResendSeconds", "PhoneVerificationNumberDailyLimit", "PhoneVerificationAddressHourlyLimit",
+		"PhoneVerificationDailyLimit":
+		if intValue, parseErr := strconv.Atoi(value); parseErr == nil {
+			*phoneVerificationIntOptions()[key] = intValue
+		}
 	case "SMTPServer":
 		common.SMTPServer = value
 	case "SMTPPort":

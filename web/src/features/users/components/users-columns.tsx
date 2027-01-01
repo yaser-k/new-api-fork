@@ -148,14 +148,22 @@ export function useUsersColumns(): ColumnDef<User>[] {
           if (!phone) {
             return <span className='text-muted-foreground'>-</span>
           }
+          const proved = Boolean(row.original.phone_verified_at)
           return (
-            <span dir='ltr' className='text-sm tabular-nums'>
-              {phone}
-            </span>
+            <div className='flex items-center gap-1.5'>
+              <span dir='ltr' className='text-sm tabular-nums'>
+                {phone}
+              </span>
+              <StatusBadge
+                label={proved ? t('Verified') : t('Not verified')}
+                variant={proved ? 'success' : 'neutral'}
+                copyable={false}
+              />
+            </div>
           )
         },
         enableSorting: false,
-        size: 140,
+        size: 190,
       },
       {
         accessorKey: 'status',

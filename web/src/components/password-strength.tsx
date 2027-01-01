@@ -76,6 +76,10 @@ type PasswordStrengthProps = {
   className?: string
   id?: string
   quietWhenEmpty?: boolean
+  // For a field whose placeholder already states the length rule: the status
+  // line reports the rule only while typing (the characters needed or over
+  // the limit, or the requirement met), and the requirement block is left out.
+  lengthRuleInStatusLine?: boolean
 }
 
 type PasswordRuleItemProps = {
@@ -155,11 +159,15 @@ export function PasswordStrength(props: PasswordStrengthProps) {
   let requirementStatusLabel = t('Password requirements not met')
   let requirementStatusTone = 'text-destructive'
   if (isEmpty) {
-    requirementStatusLabel = t(RULE_LABELS.length)
+    requirementStatusLabel = props.lengthRuleInStatusLine
+      ? ''
+      : t(RULE_LABELS.length)
     requirementStatusTone = 'text-muted-foreground'
   } else if (strength.meetsRequirements) {
     requirementStatusLabel = t('Password requirements met')
     requirementStatusTone = 'text-emerald-700 dark:text-emerald-400'
+  } else if (props.lengthRuleInStatusLine) {
+    requirementStatusLabel = requirementLabel
   }
 
   const announcement = useMemo(() => {
@@ -260,20 +268,22 @@ export function PasswordStrength(props: PasswordStrengthProps) {
         </p>
       )}
 
-      <div className='mt-2'>
-        <p className='text-foreground mb-1.5 text-xs font-medium'>
-          {t('Password requirement')}
-        </p>
-        <ul>
-          {requirementRule && (
-            <PasswordRuleItem
-              rule={requirementRule}
-              label={requirementLabel}
-              shouldReduceMotion={shouldReduceMotion}
-            />
-          )}
-        </ul>
-      </div>
+      {!props.lengthRuleInStatusLine && (
+        <div className='mt-2'>
+          <p className='text-foreground mb-1.5 text-xs font-medium'>
+            {t('Password requirement')}
+          </p>
+          <ul>
+            {requirementRule && (
+              <PasswordRuleItem
+                rule={requirementRule}
+                label={requirementLabel}
+                shouldReduceMotion={shouldReduceMotion}
+              />
+            )}
+          </ul>
+        </div>
+      )}
 
       <div className='mt-3'>
         <p className='text-muted-foreground mb-1.5 text-xs font-medium'>

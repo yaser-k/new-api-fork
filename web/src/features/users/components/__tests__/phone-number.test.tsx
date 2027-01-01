@@ -191,3 +191,27 @@ it('creating a user without a phone number sends none', async () => {
   await waitFor(() => expect(post).toHaveBeenCalledTimes(1))
   expect(post.mock.calls[0][1]).not.toHaveProperty('phone', expect.anything())
 })
+
+it('the users table says whether each phone number is verified', () => {
+  render(
+    <TooltipProvider>
+      <PhoneColumn
+        users={[
+          { ...target, phone_verified_at: 1700000000 },
+          {
+            ...target,
+            id: 3,
+            phone: '+447911654321',
+            phone_display: '07911654321',
+          },
+          { ...target, id: 4, phone: null, phone_display: undefined },
+        ]}
+      />
+    </TooltipProvider>
+  )
+
+  const rows = screen.getAllByRole('row').slice(1)
+  expect(rows[0]).toHaveTextContent('07911123456Verified')
+  expect(rows[1]).toHaveTextContent('07911654321Not verified')
+  expect(rows[2]).not.toHaveTextContent('erified')
+})
