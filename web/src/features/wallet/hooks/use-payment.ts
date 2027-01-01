@@ -21,6 +21,7 @@ import { useState, useCallback } from 'react'
 import { toast } from 'sonner'
 
 import { handleServerError } from '@/lib/handle-server-error'
+import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import {
   calculateAmount,
@@ -85,6 +86,9 @@ export function usePayment() {
   const [amount, setAmount] = useState<number>(0)
   const [calculating, setCalculating] = useState(false)
   const [processing, setProcessing] = useState(false)
+  const epaySameWindow = useSystemConfigStore(
+    (state) => state.config.payment.epaySameWindow === true
+  )
 
   // Calculate payment amount
   const calculatePaymentAmount = useCallback(
@@ -142,7 +146,7 @@ export function usePayment() {
         if (!isStripe && response.data) {
           const url = (response as unknown as { url?: string }).url
           if (url) {
-            submitPaymentForm(url, response.data)
+            submitPaymentForm(url, response.data, epaySameWindow)
             toast.success(i18next.t('Redirecting to payment page...'))
             return true
           }
@@ -156,7 +160,7 @@ export function usePayment() {
         setProcessing(false)
       }
     },
-    []
+    [epaySameWindow]
   )
 
   return {

@@ -135,6 +135,7 @@ function readPaymentDisplay(data: StatusData): PaymentDisplayConfig {
     helpLink: readSiteLink(data.purchase_help_link),
     noticeLink: readSiteLink(data.purchase_notice_link),
     planTabs: readPlanTabs(data.subscription_plan_tabs),
+    epaySameWindow: data.epay_same_window === true,
   }
 }
 
