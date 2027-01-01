@@ -6780,6 +6780,7 @@
     "The gateway rejected this plugin": "The gateway rejected this plugin",
     "The guide must start with a level-1 heading": "The guide must start with a level-1 heading",
     "The installed plugin or the marketplace release changed after review.": "The installed plugin or the marketplace release changed after review.",
+    "The key uses your account's group, and moves with it when that group changes.": "The key uses your account's group, and moves with it when that group changes.",
     "The keys and API addresses of the channels that use it": "The keys and API addresses of the channels that use it",
     "The language in the metadata does not match the file": "The language in the metadata does not match the file",
     "The legacy token stops working on {{date}}. Create a new token to replace it.": "The legacy token stops working on {{date}}. Create a new token to replace it.",
