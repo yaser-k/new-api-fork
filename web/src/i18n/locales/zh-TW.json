@@ -3299,6 +3299,7 @@
     "How long an invitation link works, from 1 to 720 hours.": "邀請連結的有效時長，範圍為 1 到 720 小時。",
     "How model mapping works": "模型映射如何運作",
     "How much to charge for each US dollar of balance (Epay)": "每美元餘額（Epay）的收費金額",
+    "How purchasing works": "購買說明",
     "How requests to the upstream are authenticated.": "向上游發送請求時使用的驗證方式。",
     "How this model name should match requests": "此模型名稱應如何匹配請求",
     "How to deliver the resulting image": "圖像結果的返回方式",
