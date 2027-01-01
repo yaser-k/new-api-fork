@@ -95,16 +95,26 @@ func T(c *gin.Context, key string, args ...map[string]any) string {
 }
 
 // Translate translates a message key for the specified language. An empty
-// language means the reader stated none and gets common.DefaultLanguage.
+// language means the reader stated none and gets common.DefaultLanguage. A text
+// the operator set for the message in that language (TextOverridesOptionKey)
+// is written instead of the shipped one.
 func Translate(lang, key string, args ...map[string]any) string {
-	loc := GetLocalizer(messageLang(lang))
+	lang = messageLang(lang)
+	var data map[string]any
+	if len(args) > 0 {
+		data = args[0]
+	}
+	if text, ok := overriddenText(lang, key, data); ok {
+		return text
+	}
+	loc := GetLocalizer(lang)
 
 	config := &i18n.LocalizeConfig{
 		MessageID: key,
 	}
 
-	if len(args) > 0 && args[0] != nil {
-		config.TemplateData = args[0]
+	if data != nil {
+		config.TemplateData = data
 	}
 
 	msg, err := loc.Localize(config)
