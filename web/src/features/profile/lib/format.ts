@@ -44,6 +44,15 @@ export function getDisplayName(user?: UserProfile): string {
 }
 
 /**
+ * The name of the user's group: the display name the operator gave it, in the
+ * interface language, else in English, else the group's key.
+ */
+export function getGroupName(user: UserProfile, language: string): string {
+  const labels = user.group_labels
+  return labels?.[language] || labels?.en || user.group
+}
+
+/**
  * Get user initials for avatar
  */
 export function getUserInitials(user?: UserProfile): string {
