@@ -36,6 +36,10 @@ func (p ChatCompletionsToResponsesPolicy) IsChannelEnabled(channelID int, channe
 }
 
 type GlobalSettings struct {
+	// AnswerRequestedModelName makes every answer name the model the client
+	// asked for in the member that declares the answer's model, instead of
+	// the id the channel sent upstream or the one the upstream declared.
+	AnswerRequestedModelName  bool     `json:"answer_requested_model_name"`
 	PassThroughRequestEnabled bool     `json:"pass_through_request_enabled"`
 	ThinkingModelBlacklist    []string `json:"thinking_model_blacklist"`
 	// EffortTailModelIDs lists real model IDs that sit inside the GPT/o-series
