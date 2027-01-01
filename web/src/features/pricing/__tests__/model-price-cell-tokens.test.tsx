@@ -179,16 +179,16 @@ describe('other listed prices on a site that counts balance in quota', () => {
     expect(screen.getByText('2,062')).toBeVisible()
   })
 
-  it('leaves a currency its decimals from 1,000 up', () => {
+  it('leaves a currency of less than 1,000 to the dollar its decimals from 1,000 up', () => {
     useSystemConfigStore.getState().setConfig({
       currency: {
         ...DEFAULT_CURRENCY_CONFIG,
         quotaDisplayType: 'CUSTOM',
         customCurrencySymbol: 'L',
-        customCurrencyExchangeRate: 500_000,
+        customCurrencyExchangeRate: 500,
       },
     })
-    renderCell(pricingModel({ model_ratio: 0.0032175 }))
+    renderCell(pricingModel({ model_ratio: 3.2175 }))
 
     expect(screen.getByText('3,217.5')).toBeVisible()
   })

@@ -356,7 +356,7 @@ export function SummaryCards() {
           </div>
 
           <Button className='justify-between' render={<Link to='/billing' />}>
-            <span>{t('Wallet')}</span>
+            <span>{t('Wallet_nav', { defaultValue: t('Wallet') })}</span>
             <ArrowRight data-icon='inline-end' className='rtl:rotate-180' />
           </Button>
         </div>
