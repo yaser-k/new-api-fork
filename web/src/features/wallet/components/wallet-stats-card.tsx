@@ -81,21 +81,26 @@ export function WalletStatsCard(props: WalletStatsCardProps) {
   return (
     <div className='grid grid-cols-3 divide-x rounded-lg border'>
       {stats.map((item) => (
-        <div key={item.label} className='min-w-0 px-2.5 py-2.5 sm:px-5 sm:py-4'>
+        <div
+          key={item.label}
+          className='flex min-w-0 flex-col justify-between px-2.5 py-2.5 sm:px-5 sm:py-4'
+        >
           <div className='flex items-center gap-1.5 sm:gap-2.5'>
             <IconBadge tone={item.tone} size='stat'>
               <item.icon />
             </IconBadge>
-            <div className='text-muted-foreground truncate text-[11px] font-medium tracking-wider uppercase sm:text-xs'>
+            <div className='text-muted-foreground min-w-0 text-[11px] leading-tight font-medium tracking-wider break-words uppercase sm:text-xs'>
               {item.label}
             </div>
           </div>
 
-          <div className='text-foreground mt-1.5 font-mono text-sm font-bold tracking-tight break-normal tabular-nums sm:mt-2.5 sm:text-2xl'>
-            {item.value}
-          </div>
-          <div className='text-muted-foreground/60 mt-1 hidden text-xs md:block'>
-            {item.description}
+          <div>
+            <div className='text-foreground mt-1.5 font-mono text-sm font-bold tracking-tight break-normal tabular-nums sm:mt-2.5 sm:text-2xl'>
+              {item.value}
+            </div>
+            <div className='text-muted-foreground/60 mt-1 hidden text-xs md:block'>
+              {item.description}
+            </div>
           </div>
         </div>
       ))}
